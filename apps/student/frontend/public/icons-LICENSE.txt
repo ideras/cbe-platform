@@ -16,6 +16,7 @@ Tabler Icons (github.com/tabler/tabler-icons/blob/main/LICENSE):
   close.svg: x
   copy.svg: copy
   delete-exam.svg: trash
+  dice.svg: dice-5
   done.svg: circle-check
   dots.svg: dots
   download.svg: download
