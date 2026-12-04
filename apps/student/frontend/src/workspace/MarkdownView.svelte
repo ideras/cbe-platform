@@ -1,8 +1,8 @@
 <script>
   import { onMount, onDestroy, tick, untrack } from 'svelte';
   import { basename, dirname, isInside } from './paths.js';
-  import { isSvgPath, looksLikeSvg, svgDataUri } from './picture.js';
-  import { isMarkdownPath, prepareDocument, pictureFromData, pictureProblem } from './markdown.js';
+  import { isMarkdownPath, prepareDocument } from './markdown.js';
+  import { readPicture } from './image.js';
 
   // A Markdown file of the workspace shown as a document (docs/workspace/student-ide.md, "Editor"): the editor's text (unsaved edits
   // too), made HTML by the application (`render`, the Markdown of the exam's instructions) and taken the rest of the way by markdown.js.
@@ -62,22 +62,10 @@
 
   // ----- pictures ------------------------------------------------------------------------------------------------------------------
 
-  async function readPicture(at) {
-    try {
-      if (isSvgPath(at)) {
-        const reply = await model.call('fs.read', { path: at });
-        if (!reply.ok) return { problem: pictureProblem(reply), retry: reply.code === 'UNAVAILABLE' };
-        return looksLikeSvg(reply.content) ? { src: svgDataUri(reply.content) } : { problem: 'it is not an SVG picture' };
-      }
-      const reply = await model.call('fs.read_bytes', { path: at });
-      if (!reply.ok) return { problem: pictureProblem(reply), retry: reply.code === 'UNAVAILABLE' };
-      return pictureFromData(reply.data);
-    } catch {
-      return { problem: 'the workspace is not connected', retry: true };
-    }
-  }
+  // Each picture is read as the IDE reads one opened from the file tree (image.js): an SVG as text, any other in pieces of bytes.
+  const call = (type, fields) => model.call(type, fields);
   function picture(at) {
-    if (!pictures.has(at)) pictures.set(at, readPicture(at).then(result => { if (result.retry) pictures.delete(at); return result; }));
+    if (!pictures.has(at)) pictures.set(at, readPicture(call, at).then(result => { if (result.retry) pictures.delete(at); return result; }));
     return pictures.get(at);
   }
   // A picture that cannot be shown leaves its words in its place: what it was (its alt text) and why it is not there.

@@ -1027,7 +1027,7 @@ test('nor do the other changes the page shows: a TODO tick, a terminal opening, 
 });
 
 test('a trip to another tab keeps each file\'s cursor and scroll, also through a file that is not text', async ({ page }) => {
-  await start(page, { files: { ...project, 'big.txt': bigFile, 'photo.png': '\u0089PNG\r\n\u001a\n\0\0\0\rIHDR' } }, { width: 1366, height: 768 });
+  await start(page, { files: { ...project, 'big.txt': bigFile, 'lexer.o': '\u007fELF\u0002\u0001\u0001\0\0\0' } }, { width: 1366, height: 768 });
   const editor = await openFile(page, 'big.txt');
   await editor.click();
   await page.keyboard.press('Control+Home');
@@ -1044,7 +1044,7 @@ test('a trip to another tab keeps each file\'s cursor and scroll, also through a
   await page.getByRole('tab', { name: /big\.txt/ }).click();
   await expect.poll(where).toEqual(before);
   // A file that is not text hides the editor while it is in front.
-  await page.getByRole('treeitem', { name: 'photo.png', exact: true }).click();
+  await page.getByRole('treeitem', { name: 'lexer.o', exact: true }).click();
   await expect(page.getByText('This file is not text, so it cannot be shown or edited here.')).toBeVisible();
   await page.getByRole('tab', { name: /big\.txt/ }).click();
   await expect.poll(where).toEqual(before);

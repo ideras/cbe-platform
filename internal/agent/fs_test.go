@@ -128,28 +128,78 @@ func TestReadBytes(t *testing.T) {
 	png := "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
 	write(t, filepath.Join(work, "docs", "dfa.png"), png)
 	write(t, filepath.Join(work, "hello.txt"), "héllo")
-	write(t, filepath.Join(work, "exact"), strings.Repeat("x", agentproto.MaxFileBytes))
-	write(t, filepath.Join(work, "big"), strings.Repeat("x", agentproto.MaxFileBytes+1))
+	write(t, filepath.Join(work, "empty"), "")
+	write(t, filepath.Join(work, "exact"), strings.Repeat("x", agentproto.MaxPictureBytes))
+	write(t, filepath.Join(work, "big"), strings.Repeat("x", agentproto.MaxPictureBytes+1))
 	write(t, filepath.Join(work, "dir", "inner.txt"), "inner")
 	_ = syscall.Mkfifo(filepath.Join(work, "pipe"), 0o644)
 
-	data, version, err := files.ReadBytes("docs/dfa.png")
-	if err != nil || string(data) != png || version != version2(png) {
-		t.Fatalf("dfa.png = %q, %q, %v", data, version, err)
+	data, size, version, err := files.ReadBytes("docs/dfa.png", 0, 0)
+	if err != nil || string(data) != png || size != int64(len(png)) || !strings.HasPrefix(version, "stat:") {
+		t.Fatalf("dfa.png = %q, %d, %q, %v", data, size, version, err)
 	}
-	if data, _, err := files.ReadBytes("hello.txt"); err != nil || string(data) != "héllo" {
+	if data, _, _, err := files.ReadBytes("hello.txt", 0, 0); err != nil || string(data) != "héllo" {
 		t.Fatalf("hello.txt = %q, %v", data, err)
 	}
-	if _, _, err := files.ReadBytes("exact"); err != nil {
-		t.Fatalf("a file of exactly the limit: %v", err)
+	if data, size, _, err := files.ReadBytes("empty", 0, 0); err != nil || len(data) != 0 || size != 0 {
+		t.Fatalf("empty = %q, %d, %v", data, size, err)
+	}
+	// A piece is what was asked for, fewer bytes at the end of the file, none past it.
+	if data, size, _, err := files.ReadBytes("docs/dfa.png", 4, 3); err != nil || string(data) != png[4:7] || size != int64(len(png)) {
+		t.Fatalf("a piece = %q, %d, %v", data, size, err)
+	}
+	if data, _, _, err := files.ReadBytes("docs/dfa.png", 10, 100); err != nil || string(data) != png[10:] {
+		t.Fatalf("the last piece = %q, %v", data, err)
+	}
+	if data, size, _, err := files.ReadBytes("docs/dfa.png", 100, 0); err != nil || len(data) != 0 || size != int64(len(png)) {
+		t.Fatalf("past the end = %q, %d, %v", data, size, err)
+	}
+	// A file of the largest size comes in pieces of at most MaxFileBytes, all of the same version.
+	var whole []byte
+	first := ""
+	for offset := int64(0); offset < agentproto.MaxPictureBytes; {
+		piece, size, version, err := files.ReadBytes("exact", offset, 0)
+		if err != nil || size != agentproto.MaxPictureBytes || len(piece) != agentproto.MaxFileBytes {
+			t.Fatalf("piece at %d: %d bytes of %d, %v", offset, len(piece), size, err)
+		}
+		if first == "" {
+			first = version
+		} else if version != first {
+			t.Fatalf("the version changed from %q to %q while nothing wrote the file", first, version)
+		}
+		whole = append(whole, piece...)
+		offset += int64(len(piece))
+	}
+	if string(whole) != strings.Repeat("x", agentproto.MaxPictureBytes) {
+		t.Fatal("the pieces are not the file")
+	}
+	if piece, _, _, err := files.ReadBytes("exact", 0, 5*agentproto.MaxFileBytes); err != nil || len(piece) != agentproto.MaxFileBytes {
+		t.Fatalf("a piece larger than the limit = %d bytes, %v", len(piece), err)
+	}
+	// A file that changed, or another file put in its place, has another version.
+	path := filepath.Join(work, "docs", "dfa.png")
+	write(t, path, strings.Replace(png, "IHDR", "IDAT", 1))
+	later := time.Now().Add(time.Minute)
+	if err := os.Chtimes(path, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, changed, err := files.ReadBytes("docs/dfa.png", 0, 0); err != nil || changed == version {
+		t.Fatalf("a changed file has the version %q it had (%v)", changed, err)
+	}
+	write(t, filepath.Join(work, "docs", "next.png"), png)
+	if err := os.Rename(filepath.Join(work, "docs", "next.png"), path); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, replaced, err := files.ReadBytes("docs/dfa.png", 0, 0); err != nil || replaced == version {
+		t.Fatalf("a file put in the place of another has its version %q (%v)", replaced, err)
 	}
 	for path, want := range map[string]string{"big": agentproto.CodeTooLarge, "missing": agentproto.CodeNotFound, "dir": agentproto.CodeBadPath,
 		"dir/inner.txt/x": agentproto.CodeBadPath, "../outside/secret.txt": agentproto.CodeBadPath, "/etc/passwd": agentproto.CodeBadPath} {
-		_, _, err := files.ReadBytes(path)
+		_, _, _, err := files.ReadBytes(path, 0, 0)
 		code(t, err, want)
 	}
 	done := make(chan error, 1)
-	go func() { _, _, err := files.ReadBytes("pipe"); done <- err }()
+	go func() { _, _, _, err := files.ReadBytes("pipe", 0, 0); done <- err }()
 	select {
 	case err := <-done:
 		code(t, err, agentproto.CodeBadPath)

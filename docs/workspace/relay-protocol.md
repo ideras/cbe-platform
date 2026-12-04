@@ -18,7 +18,7 @@ and `code` and `message` when `ok` is false. Messages with no `id` are events.
 
 | Type | Fields | Notes |
 |---|---|---|
-| `fs.list`, `fs.read`, `fs.read_bytes`, `fs.write`, `fs.create`, `fs.mkdir`, `fs.rename`, `fs.delete` | as in `agent-protocol.md` | Paths are from `/work` down, no `..`. `fs.write` needs the `base_version` of what was read, or the reply is `CONFLICT` with the current version. |
+| `fs.list`, `fs.read`, `fs.read_bytes`, `fs.write`, `fs.create`, `fs.mkdir`, `fs.rename`, `fs.delete` | as in `agent-protocol.md` | Paths are from `/work` down, no `..`. `fs.write` needs the `base_version` of what was read, or the reply is `CONFLICT` with the current version. A picture is read with `fs.read_bytes` in pieces of at most 1 MiB, one request each, so that its bytes take turns with the terminals' output under the output limit. |
 | `pty.open` | `cols`, `rows`, optionally `cwd` | A shell. `DENIED` when the exam has no terminal. **A `cmd` is `DENIED`**: programs are started with `run.start`. The reply has `term`. |
 | `pty.attach`, `pty.list`, `pty.resize`, `pty.close` | `term`, `cols`, `rows` | A new connection lists the student's terminals and attaches them: the last 64 KiB of output comes first. At most 4 terminals; a finished one makes room for a new one (P3-9). |
 | `run.start` | `which` (`run` or `check`), optionally `cols`, `rows` | Runs the command the exam names, in a terminal, and replies with `term`. `NOT_FOUND` if the exam has no such command. The student never sends the command. |

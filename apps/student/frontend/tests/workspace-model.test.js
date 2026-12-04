@@ -85,6 +85,52 @@ test('files that are not text or too big are said so, not shown', async () => {
   assert.match(h.model.tab('big.txt').message, /1 MiB/);
 });
 
+test('a picture that is not text opens as a picture unread, and each change of its file is counted for its view to read it again', async () => {
+  const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
+  const h = setup({ server: { files: { 'out/salida.png': png, 'notes.txt': 'hi\n' } } });
+  await h.connect();
+  await h.model.openFile('out/salida.png');
+  const tab = h.model.tab('out/salida.png');
+  assert.equal(tab.state, 'picture');
+  assert.equal(h.model.snapshot().tabs[0].state, 'picture');
+  const first = tab.change;
+  h.server.externalWrite('out/salida.png', Uint8Array.from([...png, 2]));
+  await h.time.advance(REFRESH_MS + 10);
+  assert.equal(tab.change, first + 1, 'a program saved it again');
+  h.server.externalDelete('out/salida.png');
+  await h.time.advance(REFRESH_MS + 10);
+  assert.equal(tab.change, first + 2, 'deleted: its view says so');
+  await h.drop();
+  await h.back();
+  assert.equal(tab.change, first + 3, 'the connection is back: what changed meanwhile is read again');
+  assert.equal(await h.model.save('out/salida.png'), true, 'nothing to save');
+  assert.equal(await h.model.closeTab('out/salida.png'), true);
+  assert.deepEqual(h.server.requests.filter(request => request.path === 'out/salida.png').map(request => request.type), [], 'the model never reads it');
+});
+
+test('a PPM written as text opens as text; in bytes it is a picture, and a program that writes it as text again shows that text', async () => {
+  const p6 = (...pixel) => Uint8Array.from([...Buffer.from('P6 1 1 255\n'), ...pixel]);
+  const h = setup({ server: { files: { 'p3.ppm': 'P3 1 1 255\n255 0 0\n', 'p6.ppm': p6(255, 0, 0) } } });
+  await h.connect();
+  const e = await open(h, 'p3.ppm');
+  const tab = h.model.tab('p3.ppm');
+  assert.equal(tab.state, 'ready');
+  await h.model.openFile('p6.ppm');
+  assert.equal(h.model.tab('p6.ppm').state, 'picture');
+  h.server.externalWrite('p3.ppm', p6(0, 0, 255));
+  await h.time.advance(REFRESH_MS + 10);
+  assert.equal(tab.state, 'picture');
+  const change = tab.change;
+  h.server.externalWrite('p3.ppm', p6(0, 255, 0));
+  await h.time.advance(REFRESH_MS + 10);
+  assert.equal(tab.change, change + 1);
+  h.server.externalWrite('p3.ppm', 'P3 1 1 255\n0 0 255\n');
+  await h.time.advance(REFRESH_MS + 10);
+  assert.equal(tab.state, 'ready');
+  assert.equal(e.value, 'P3 1 1 255\n0 0 255\n', 'the editor shows the text the file has now');
+  assert.equal(tab.dirty, false);
+});
+
 test('an edit is saved after one second of idle, and typing keeps postponing it', async () => {
   const h = setup();
   await h.connect();

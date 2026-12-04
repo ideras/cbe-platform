@@ -39,7 +39,7 @@ are P4-1 to P4-13 in `DECISIONS.md`.
   the pointer or the keys, Enter or a double click for half and half. The tree marks open files L or R (a dot with one pane) and files
   with unsaved changes. Below 900 px the two panes are one above the other.
 - A file that is not text, or over
-  1 MiB, is named and not opened. It has all the room the window leaves, and its own **A−** and **A+** (the size of the code only,
+  1 MiB, is named and not opened, unless it is a picture (below). It has all the room the window leaves, and its own **A−** and **A+** (the size of the code only,
   seven steps from 85 % to 200 %, also Ctrl and + − 0), on top of the toolbar's A− and A+ (which size the whole workspace, files,
   buttons and terminals too).
 - **SVG pictures** (SVG-1..SVG-5 in [DECISIONS.md](DECISIONS.md)): an `.svg` file whose text starts as an SVG (what `dot -Tsvg automaton.gv -o
@@ -52,18 +52,29 @@ are P4-1 to P4-13 in `DECISIONS.md`.
   caught half written says "This file cannot be drawn as a picture yet", with a button to its source, until the next change. Edits made in
   Source show in the picture before they are saved. An SVG the student is typing stays in Source until they ask for the picture. The
   picture is an `<img>` from a `data:` address, so nothing in the file runs or is fetched (a test with a script, handlers, a frame and
-  addresses elsewhere holds this). **A PNG or PDF file opened from the tree is not shown** (it is not text); a PNG in a Markdown document is.
+  addresses elsewhere holds this). A PNG, a JPEG and the others open as pictures too (**Pictures**, below); a PDF does not.
 - **Markdown documents** (MD-1..MD-6 in [DECISIONS.md](DECISIONS.md)): a `.md` or `.markdown` file opens as the **document** it is, with
   **Preview** and **Source** in the tab row, as an SVG has Picture and Source; an empty one opens in Source, to be written. The application
   makes the HTML with the Markdown of the instructions (`RenderMarkdown`, shared/examdoc's `RenderDocument`: tables, code, strikethrough,
   GitHub's heading ids), from the editor's text, so edits not yet saved show; the pane's A− and A+ size it. **Links** to a heading scroll to
   it (the keyboard goes on from the heading), links to another file open it in a tab (a Markdown one scrolled to the heading the link names),
   and a link to a file that is not there, or to a folder, says so in a notice and opens nothing; **a link to the Internet is text** whose
-  title says where it pointed, never followed. **Pictures** of the workspace (SVG through `fs.read`; PNG, JPEG, GIF and WebP through
-  `fs.read_bytes`, at most 1 MiB) are shown from `data:` addresses, and drawn again when a program writes them; one that is missing, too
+  title says where it pointed, never followed. **Pictures** of the workspace (SVG through `fs.read`; every other kind as one opened from
+  the tree, below, at most 10 MiB) are shown from `data:` addresses, and drawn again when a program writes them; one that is missing, too
   large, not a picture or on the Internet leaves a line that says why. An image built before `fs.read_bytes` shows the SVG ones only, and
   says so for the others. The document keeps where it was scrolled while another tab is in front, and holds its place while its pictures
   come in.
+- **Pictures** (IMG-1..IMG-7 in [DECISIONS.md](DECISIONS.md)): a **PNG, JPEG, GIF, WebP, BMP or ICO** file, and a **PBM, PGM or PPM**
+  (netpbm, P1 to P6), opens from the tree as the **picture** it is, in the SVG's view (Fit, the zoom, the scroll, the white ground), with
+  what it is beside the zoom: `PNG · 473 KB · 512 × 512 px`. These are what a program in the container saves, since it cannot open a
+  window (`cv2.imwrite`, `plt.savefig`, a PPM a C program writes): **saved again, a picture is drawn again by itself**, at its zoom, the one
+  on the page staying until the new one is ready. It is read as bytes, in pieces of 1 MiB (`fs.read_bytes`), **at most 10 MiB**, and a
+  large one says how much of it has come. A tab keeps what it read while another is in front or it moves to the other pane, and reads it
+  again only if the file changed (or the connection came back). The webview draws the first six (a GIF plays); the page reads a netpbm
+  picture itself and draws the same pixels as a BMP, which keeps each value exact (a 16-bit one in 8 bits). A PPM, PGM or PBM written as
+  text (P1 to P3) has **Picture** and **Source**, as an SVG does. A picture caught half written says "cannot be drawn yet" until the next
+  change; one deleted stays on the page, with a notice; one that is not a picture, is too large, or is in a workspace whose image is older
+  than this says why, in words. No TIFF: no webview draws it. Nothing is written to the student's computer.
 - **Terminals**: dark (WS-6): the navy of the text as the ground, the sidebar's light text, and ANSI colors lifted from the palette so
   that each reads at least 4.5:1 on it. Up to four, plus a tab for the last Run and the last Check. Run and Check save every file first. **They take no room
   until one is wanted** (P5-12): Run, Check, or the **Terminal** button (which opens a terminal if there is none) show the panel, about a
@@ -128,10 +139,12 @@ which reads the code for any of those APIs.
 
 | Where | What |
 |---|---|
-| `apps/student/frontend/tests/workspace-*.test.js`, `paste-guard.test.js` | The model (43), paths, the tree's rows, the paste guard, the no-storage check. Run with the others by `npm test`. |
+| `apps/student/frontend/tests/workspace-*.test.js`, `paste-guard.test.js` | The model (45, a picture's tab and a PPM that turns text, bytes and text again among them), paths, the tree's rows, the paste guard, the no-storage check. Run with the others by `npm test`. |
 | `apps/student/frontend/tests/workspace-picture.test.js` | Which files are pictures, whether a text starts as an SVG, the `data:` address (a `#`, a `%`, accents, 1 MiB), Fit and the zoom steps, and that the picture is an `<img>` and never the SVG put into the page. |
 | `tests/ui/workspace-picture.spec.js` (Playwright, 16) | SVG files: the picture and its source, each keeping its place behind the other and while another tab is in front, a file made again in the terminal, a half-written one (a notice, no error), **that nothing in an SVG runs or is fetched**, Fit, the zoom and the scroll (buttons, keys, Ctrl and the wheel), a picture in the other pane beside the code (drawn again there; its zoom kept when it moves), the window's size, the white ground, other files as before, unsaved edits in the picture, an SVG being typed, the connection lost, that ticks, Run and other files do not draw the picture again or move it, the keyboard, axe, no storage. Run in Chromium and in WebKit. |
-| `apps/student/frontend/tests/markdown.test.js` | Which files are Markdown, where an address leads (relative, from `/work`, a heading, a folder, the Internet, above `/work`, percent-encoded), a picture's kind from its bytes, the `data:` address made from the agent's bytes, and what a picture that cannot be read says. |
+| `apps/student/frontend/tests/markdown.test.js` | Which files are Markdown, and where an address leads (relative, from `/work`, a heading, a folder, the Internet, above `/work`, percent-encoded). |
+| `apps/student/frontend/tests/image.test.js`, `netpbm.test.js` | Which files are pictures, a picture's kind from its bytes (PNG, JPEG, GIF, WebP, BMP, ICO, netpbm), base64 of any size, the `data:` address and what a picture that cannot be read says; the reading in pieces (all of one version, read again from the start when the file changes, too large, missing, an old agent, the workspace starting or away); PBM, PGM and PPM as text and in bytes (comments, 16 bits, rows of a PBM, files cut short, values over the largest) and the BMP each becomes, read back by rules of the test's own. |
+| `tests/ui/workspace-image.spec.js` (Playwright, 9) | Pictures from the tree: a PNG (what it is, its zoom, no editor, one read as bytes), JPEG, GIF, WebP, BMP, ICO, PPM, PGM and PBM (their pixels read back), a PPM written as text and its source (edits drawn), saved again at its zoom, half written, deleted, a picture in pieces with its progress and one over 10 MiB, two panes and a tab that comes back without a second read, a file that is not a picture, an old agent, a Markdown document's PPM, BMP and large PNG, axe, no storage. Run in Chromium and in WebKit. |
 | `tests/ui/workspace-markdown.spec.js` (Playwright, 9) | Markdown files: the document and its source (unsaved edits shown, A− and A+), links to a heading, to another document's heading, to a code file (and with Enter), to a missing file and to a folder, the scroll kept while another tab is in front (with pictures still coming in), SVG, PNG and JPEG pictures, a missing one and one on the Internet, a picture drawn again, an agent without `fs.read_bytes`, **that nothing in a document runs, loads or takes an id of the page** (raw HTML through the stand-in renderer), an empty file, a renderer that refuses, code copied into a file, axe, no storage. Run in Chromium and in WebKit (the clipboard test in Chromium only). |
 | `shared/examdoc/document_test.go`, `apps/student/internal/client/markdown_test.go` | The renderer: the instructions' Markdown, links and pictures kept as written, raw HTML and `javascript:` addresses never written, GitHub's heading ids, UTF-8 and the 1 MiB limit. |
 | `tests/ui/workspace.spec.js` (Playwright, 58) | The whole page against the in-memory stand-in (`tests/fake-workspace-server.js` and the workspace part of `tests/fake-api.js`): editing and autosave, the instructions' tab (in front at the start, a file beside them, closed and opened again, never closed by Close all, axe with them and with an empty pane), the TODO list in the column (its heading in view, its splitter), closing tabs (Ctrl+W, and not in a terminal; a middle click; the ⋯ menu with the mouse and the keyboard), two panes (opening on the other side, the pane last used, the tree's marks, a moved tab's unsaved text, undo, cursor and scroll, a file changed in the terminal in the right pane, Ctrl+1, Ctrl+2, Ctrl+Page Down and Up, F6, the splitter), a tab's cursor and scroll after a trip to another tab, Ctrl+S, Run and Check, terminals, the tree's operations, conflicts, TODO, Save, the drop and the return of the connection (also with a 30-second drop on a fake clock), pastes, keyboard, no terminal, lock and unlock, no storage, accessibility (axe), sizes, text size (the toolbar's and the editor's), the terminal panel's showing and hiding, F6, that an autosave (or a tick, a Run, a file changed elsewhere) does not draw the editor again, move its scroll or move what is around it, and that the arrow keys and a click land on the right line after any change of the text size. Run in Chromium (`npm run test:ui`) and in WebKit. |

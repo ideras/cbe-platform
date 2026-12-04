@@ -1,5 +1,6 @@
 import { dirname, basename, join, isInside, moved, sortEntries } from './paths.js';
 import { DEFAULT_ZOOM, DEFAULT_SHARE, stepZoom, clampShare, clampSide, DEFAULT_TODO, clampTodo, DEFAULT_PANE, clampPane } from './sizes.js';
+import { isBinaryImagePath, isNetpbmPath } from './image.js';
 
 // The state and the rules of a student's workspace: the files they have open, what is saved and what is not, the terminals, the TODO
 // ticks. It knows nothing of the page; the components show its snapshot and call its methods. Everything it does to the workspace is
@@ -201,7 +202,8 @@ export class WorkspaceModel {
   async openFile(path, { side = false } = {}) {
     const existing = this.tab(path);
     if (existing) { if (side) this.moveTab(path); else this.activate(path); return; }
-    const tab = { id: (this.tabSeq += 1), path, state: 'loading', version: '', savedText: '', initial: '', dirty: false, conflict: null, missing: false, message: '' };
+    // `change` counts the changes of a picture's file (state 'picture'), which the model does not read: its view reads it again at each.
+    const tab = { id: (this.tabSeq += 1), path, state: 'loading', version: '', savedText: '', initial: '', dirty: false, conflict: null, missing: false, message: '', change: 0 };
     this.tabs.push(tab);
     const other = side || this.panes[this.activePane]?.active === INSTRUCTIONS;
     this.place(path, other ? this.ensurePane(1 - this.activePane) : this.activePane);
@@ -209,12 +211,22 @@ export class WorkspaceModel {
     await this.readInto(tab);
   }
 
+  // A picture that is not text (a PNG, a PPM in bytes) is a tab of state 'picture': its view reads the file as bytes, in pieces (image.js),
+  // and the model never holds them. A PNG is one without being read; a PBM, a PGM or a PPM may be text, which opens as text does (shown as
+  // its picture, with its source a click away), and is a picture tab when the agent says it is not text or too large to be.
   async readInto(tab) {
+    if (isBinaryImagePath(tab.path)) { this.becomePicture(tab); return; }
     try {
       const reply = await this.call('fs.read', { path: tab.path });
       if (!this.tab(tab.path)) return;
       if (reply.ok) {
         tab.state = 'ready'; tab.version = reply.version; tab.savedText = reply.content; tab.initial = reply.content; tab.missing = false; tab.message = '';
+        // A tab that was text before (a PPM a program wrote in bytes, then as text again) shows the text it has now.
+        const buffer = this.buffers.get(tab.id);
+        if (buffer && buffer.text() !== reply.content) buffer.replace(reply.content);
+      } else if ((reply.code === 'BINARY' || reply.code === 'TOO_LARGE') && isNetpbmPath(tab.path)) {
+        this.becomePicture(tab);
+        return;
       } else if (reply.code === 'BINARY') {
         tab.state = 'binary'; tab.message = 'This file is not text, so it cannot be shown or edited here.';
       } else if (reply.code === 'TOO_LARGE') {
@@ -230,6 +242,14 @@ export class WorkspaceModel {
       if (!this.tab(tab.path)) return;
       tab.state = 'error'; tab.message = 'The file cannot be opened now. Try again when the connection is back.';
     }
+    this.changed();
+  }
+
+  // A tab whose file is a picture: its view reads the file again at every change of `change`.
+  becomePicture(tab) {
+    tab.state = 'picture'; tab.missing = false; tab.message = ''; tab.conflict = null; tab.dirty = false;
+    this.cancelAutosave(tab.path);
+    tab.change += 1;
     this.changed();
   }
 
@@ -467,14 +487,17 @@ export class WorkspaceModel {
   }
 
   // A file that may have been changed from outside (the terminal, a build): read it, and take the change or ask.
+  // A picture that is never text is not read here: its view reads it again (a program that saved it anew, a file deleted, a connection back).
   async refreshFile(path) {
     const tab = this.tab(path);
     if (!tab || tab.state === 'loading') return;
+    if (tab.state === 'picture' && !isNetpbmPath(path)) { tab.change += 1; this.changed(); return; }
     try {
       const reply = await this.call('fs.read', { path });
       if (!this.tab(path)) return;
       if (!reply.ok) {
-        if (reply.code === 'NOT_FOUND') { tab.missing = true; tab.message = 'This file no longer exists.'; this.changed(); }
+        if (tab.state === 'picture' || ((reply.code === 'BINARY' || reply.code === 'TOO_LARGE') && isNetpbmPath(path))) this.becomePicture(tab);
+        else if (reply.code === 'NOT_FOUND') { tab.missing = true; tab.message = 'This file no longer exists.'; this.changed(); }
         else if (reply.code === 'BINARY' || reply.code === 'TOO_LARGE') { tab.state = reply.code === 'BINARY' ? 'binary' : 'toolarge'; this.changed(); }
         return;
       }

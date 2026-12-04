@@ -6,10 +6,12 @@
   import { editorTheme } from '../editor-theme.js';
   import { basename, dirname } from './paths.js';
   import { ZOOMS, DEFAULT_ZOOM, stepZoom } from './sizes.js';
-  import { isSvgPath, looksLikeSvg } from './picture.js';
+  import { isSvgPath, looksLikeSvg, svgDataUri } from './picture.js';
   import { isMarkdownPath } from './markdown.js';
+  import { isImagePath, isNetpbmPath, pictureFromBytes, formatSize } from './image.js';
   import { access, sizing, sizeTheme, accessConfig } from './editor-store.js';
   import PictureView from './PictureView.svelte';
+  import ImageView from './ImageView.svelte';
   import MarkdownView from './MarkdownView.svelte';
   import MenuButton from './MenuButton.svelte';
   import RichText from '../RichText.svelte';
@@ -26,7 +28,8 @@
   // other pane. The exam's instructions are a tab too (`instructions`, their HTML): read-only, shown as the exam's text and not in the
   // editor, sized by the pane's A− and A+, and never closed by Close all, Close others or Close saved. `instructionsOpen` says whether they
   // are open in a pane, and `onOpenInstructions` opens them again (an empty pane offers it). A Markdown file is shown as a document, made
-  // HTML by `renderMarkdown` (the application's); `onOpenFile` opens the file one of its links leads to.
+  // HTML by `renderMarkdown` (the application's); `onOpenFile` opens the file one of its links leads to. A picture that is not text (a PNG,
+  // a JPEG, a PPM in bytes: a tab of state 'picture') is read and shown by ImageView, with nothing in the editor behind it.
   let { model, store, paneId, tabs, allTabs = tabs, activePath, readOnly, side = '', used = true, canMove = false,
     instructions = '', instructionsOpen = true, onOpenInstructions = () => {},
     renderMarkdown = async () => '', onOpenFile = () => {},
@@ -43,8 +46,9 @@
   const named = text => (side ? `${text} (${side})` : text);
 
   const active = $derived(tabs.find(tab => tab.path === activePath) ?? null);
-  const showing = $derived(active?.state === 'ready');
+  const showing = $derived(active?.state === 'ready' || active?.state === 'picture');
   let picture = $state(null);
+  let imageView = $state(null);
   let documentView = $state(null);
   const label = tab => tab.path === INSTRUCTIONS ? 'Instructions'
     : allTabs.some(other => other.id !== tab.id && basename(other.path) === basename(tab.path)) ? `${basename(tab.path)} (${dirname(tab.path) || '/'})` : basename(tab.path);
@@ -100,7 +104,11 @@
   // where its picture was (its zoom and its scroll), for when the tab comes to the front again: the picture is made anew for it.
   const views = untrack(() => store.views); // the pane keeps the same editor store for its lifetime
   const placeOf = id => { if (!store.pictures.has(id)) store.pictures.set(id, {}); return store.pictures.get(id); };
+  // Where the picture a tab read from its file is kept: bound to the tab's id when its view is made (a prop is read when it is used).
+  const keepFor = id => entry => store.images.set(id, entry);
   const activeSvg = $derived(activePath !== null && isSvgPath(activePath));
+  // A PBM, a PGM or a PPM written as text (P1 to P3) is shown as an SVG is: its picture, or its source in the editor.
+  const activeNetpbm = $derived(activePath !== null && isNetpbmPath(activePath));
   const activeMarkdown = $derived(activePath !== null && isMarkdownPath(activePath));
   const activeVersion = $derived(active?.version ?? '');
   const activeSaved = $derived(active?.savedText ?? '');
@@ -110,16 +118,22 @@
   // (a dot that made it again, a reload), when it is saved and when the view changes, and from the tab's primitives only, never at every
   // snapshot.
   const frontText = $derived.by(() => {
-    if (!(activeSvg || activeMarkdown) || activeState !== 'ready') return '';
+    if (!(activeSvg || activeNetpbm || activeMarkdown) || activeState !== 'ready') return '';
     const id = activeId;
     const saved = activeSaved;
     activeVersion; activeDirty; activeView;
     return untrack(() => model.buffers.get(id)?.text() ?? saved);
   });
-  const pictureLike = $derived(activeSvg && looksLikeSvg(frontText));
-  // A file that looks like an SVG opens as a picture, and stays one when it is half written for a moment.
-  const pictureShown = $derived(activeSvg && activeState === 'ready' && (activeView === 'picture' || (activeView === undefined && pictureLike)));
-  const choosing = $derived(activeSvg && activeState === 'ready' && (pictureLike || activeView === 'picture'));
+  const netpbmBytes = $derived(activeNetpbm && /^P[1-6][\s#]/.test(frontText) ? new TextEncoder().encode(frontText) : null);
+  const netpbmPicture = $derived(netpbmBytes ? pictureFromBytes(netpbmBytes) : null);
+  const pictureLike = $derived(activeSvg ? looksLikeSvg(frontText) : netpbmPicture !== null);
+  const pictureAddress = $derived(activeSvg ? (pictureLike ? svgDataUri(frontText) : '') : (netpbmPicture?.src ?? ''));
+  const pictureDetails = $derived(netpbmPicture?.src ? `${netpbmPicture.format} · ${formatSize(netpbmBytes.length)}` : '');
+  // A file that looks like a picture opens as one, and stays one when it is half written for a moment.
+  const pictureShown = $derived((activeSvg || activeNetpbm) && activeState === 'ready' && (activeView === 'picture' || (activeView === undefined && pictureLike)));
+  const choosing = $derived((activeSvg || activeNetpbm) && activeState === 'ready' && (pictureLike || activeView === 'picture'));
+  // A picture that is not text has no source to show, and nothing in the editor.
+  const imageShown = $derived(activeState === 'picture');
   $effect(() => { if (pictureShown && untrack(() => !views.has(activeId))) views.set(activeId, 'picture'); });
   // A Markdown file opens as its document, unless it is empty (a file just made, to be written): that one opens in the editor, and stays
   // there while the student writes it, until they choose Preview.
@@ -161,8 +175,10 @@
   export function focus() {
     const front = model.panes.find(pane => pane.id === paneId)?.active ?? null;
     if (front === INSTRUCTIONS) { requestAnimationFrame(() => tick().then(() => reading?.focus())); return; }
-    if (!pictureShown && !documentShown && !isSvgPath(front ?? '') && !isMarkdownPath(front ?? '')) { view?.focus(); return; }
-    requestAnimationFrame(() => tick().then(() => { if (pictureShown) picture?.focus(); else if (documentShown) documentView?.focus(); else view?.focus(); }));
+    if (!pictureShown && !documentShown && !imageShown && !isSvgPath(front ?? '') && !isMarkdownPath(front ?? '') && !isImagePath(front ?? '')) { view?.focus(); return; }
+    requestAnimationFrame(() => tick().then(() => {
+      if (pictureShown) picture?.focus(); else if (documentShown) documentView?.focus(); else if (imageShown) imageView?.focus(); else view?.focus();
+    }));
   }
 
   // The tab with the keyboard is the one in front (the arrows bring the next one to the front), so Ctrl+W, which the page takes wherever
@@ -223,7 +239,7 @@
     {/if}
     <!-- The names start with what is drawn on the buttons, as WCAG's "label in name" asks (a person who says "A plus" to a voice control must reach it).
          They size the code text, so a picture, which has its own zoom, does not show them. -->
-    {#if !pictureShown}
+    {#if !pictureShown && !imageShown}
       <div class="zoom" role="group" aria-label={named('Code text size')}>
         <button type="button" aria-label="A− Smaller code text" title="Smaller code text (Ctrl and −)" disabled={zoomIndex === 0} onclick={event => zoomClick(-1, event)}>A−</button>
         <button type="button" aria-label="A+ Larger code text" title="Larger code text (Ctrl and +)" disabled={zoomIndex === ZOOMS.length - 1} onclick={event => zoomClick(1, event)}>A+</button>
@@ -250,10 +266,17 @@
     <!-- The picture and the editor lie one over the other, and the one not shown keeps its place (the editor its scroll, the picture its zoom),
          out of sight and out of reach. -->
     <div class="stage" hidden={!showing}>
-      <div class="host" class:behind={pictureShown || documentShown} bind:this={host}></div>
+      <div class="host" class:behind={pictureShown || documentShown || imageShown} bind:this={host}></div>
       {#if choosing || pictureShown}
         {#key activeId}
-          <div class="front" class:behind={!pictureShown}><PictureView bind:this={picture} name={basename(activePath)} text={frontText} place={placeOf(activeId)} onSource={() => choose('source')} /></div>
+          <div class="front" class:behind={!pictureShown}><PictureView bind:this={picture} name={basename(activePath)} address={pictureAddress} details={pictureDetails}
+            place={placeOf(activeId)} onSource={() => choose('source')} /></div>
+        {/key}
+      {/if}
+      {#if imageShown}
+        {#key activeId}
+          <div class="front"><ImageView bind:this={imageView} {model} path={activePath} change={active.change} name={basename(activePath)} place={placeOf(activeId)}
+            kept={store.images.get(activeId)} keep={keepFor(activeId)} /></div>
         {/key}
       {/if}
       {#if documentShown}

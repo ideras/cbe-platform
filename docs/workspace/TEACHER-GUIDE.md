@@ -67,6 +67,12 @@ The full specification, with every rule the compiler enforces, is [`docs/workspa
   `[uso](#uso-del-lexer)`) and pictures next to it (`![El autómata](img/dfa.svg)`; SVG, PNG and JPEG). Links to the Internet are shown as text and
   never opened. PNG and JPEG pictures need the exam's image built after the server was upgraded to this release (the proctor's **Image** button
   builds it again with the new agent, see [images.md](images.md)); in an image built before, the document says so and shows its SVG pictures only.
+- **Pictures the students' programs make** are shown in the IDE: a program in the container cannot open a window (`cv2.imshow`,
+  `plt.show`), so it saves its result (`cv2.imwrite("salida.png", img)`, `plt.savefig("histograma.png")`, a PPM written by hand in C)
+  and the student opens the file from the tree. PNG, JPEG, GIF, WebP, BMP, ICO, PBM, PGM and PPM, up to 10 MiB; it is drawn again each
+  time the program saves it, so `entrada.png` in one pane and `salida.png` in the other show each run's result. As for the documents'
+  pictures, the exam's image must be built after the server was upgraded to this release (the **Image** button); in one built before,
+  the IDE says it cannot show pictures yet.
 - **Check it before you hand it in:** `build/examc lab-listas/` lists every problem at once. A package that compiles can be imported.
 
 ### The `grade` contract

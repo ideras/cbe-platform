@@ -40,11 +40,23 @@ export class FakeWorkspaceServer {
     this.failNext = null; // { type, code, message }
     this.delay = 0;
     this.oldAgent = false; // an image built before fs.read_bytes: its agent answers BAD_REQUEST
+    this.pieceDelay = 0; // ms each piece of fs.read_bytes takes, as over a slow connection
   }
 
   put(path, content) {
     for (let at = parent(path); at !== ''; at = parent(at)) this.dirs.add(at);
     this.files.set(path, content);
+  }
+  // The agent's version of a file read in pieces: which file, and when it last changed. Here a count that moves on when the content a
+  // path holds is another value than the one last counted, however it was written.
+  stampOf(path) {
+    this.stamps ??= new Map();
+    const content = this.files.get(path);
+    const known = this.stamps.get(path);
+    if (known && known.content === content) return known.stamp;
+    this.stampCount = (this.stampCount ?? 0) + 1;
+    this.stamps.set(path, { content, stamp: this.stampCount });
+    return this.stampCount;
   }
   emit(kind, path, isDir = false, from) { queueMicrotask(() => this.onMessage({ type: 'fs.event', kind, path, is_dir: isDir, ...(from ? { from } : {}) })); }
 
@@ -64,6 +76,7 @@ export class FakeWorkspaceServer {
     if (!this.online) throw new Error('The workspace is not connected.');
     this.requests.push({ type, ...fields });
     if (this.delay) await new Promise(resolve => setTimeout(resolve, this.delay));
+    if (this.pieceDelay && type === 'fs.read_bytes') await new Promise(resolve => setTimeout(resolve, this.pieceDelay));
     if (!this.online) throw new Error('The workspace connection was lost; the request may or may not have been done.');
     const failure = this.failNext && this.failNext.type === type ? this.failNext : null;
     if (failure) { this.failNext = null; return { ok: false, type, code: failure.code, message: failure.message ?? failure.code }; }
@@ -86,13 +99,16 @@ export class FakeWorkspaceServer {
         if (encoder.encode(content).length > (1 << 20)) return this.fail('TOO_LARGE');
         return { ok: true, content, version: versionOf(content), size: encoder.encode(content).length };
       }
-      // The bytes of a file, whatever they are (the pictures a Markdown document shows); an agent older than the request does not know it.
+      // A piece of the bytes of a file, whatever they are (a picture), of at most 10 MiB: `length` bytes from `offset`, at most 1 MiB, with
+      // the whole size and a version that changes with the file. An agent older than the request does not know it.
       case 'fs.read_bytes': {
         if (this.oldAgent) return this.fail('BAD_REQUEST', 'unknown request type "fs.read_bytes"');
         if (!this.files.has(f.path)) return this.fail('NOT_FOUND');
         const bytes = bytesOf(this.files.get(f.path));
-        if (bytes.length > (1 << 20)) return this.fail('TOO_LARGE');
-        return { ok: true, data: btoa(latin1(bytes)), version: versionOf(latin1(bytes)), size: bytes.length };
+        if (bytes.length > 10 * (1 << 20)) return this.fail('TOO_LARGE');
+        const offset = f.offset ?? 0;
+        const piece = bytes.subarray(offset, offset + Math.min(f.length || (1 << 20), 1 << 20));
+        return { ok: true, ...(piece.length ? { data: btoa(latin1(piece)) } : {}), version: `stat:${this.stampOf(f.path)}`, ...(bytes.length ? { size: bytes.length } : {}) };
       }
       case 'fs.write': {
         if (!this.files.has(f.path)) return this.fail('NOT_FOUND');

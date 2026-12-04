@@ -378,9 +378,10 @@ test('the picture has a white ground, with a dark preference of the system too',
   await expect(regionOf(page, 'automaton.svg')).not.toHaveCSS('background-color', 'rgb(255, 255, 255)');
 });
 
-test('other files open as before: a picture that is not text, a text file, code, and an .svg that is not an SVG', async ({ page }) => {
-  const problems = await start(page, { files: { ...project, 'photo.png': '\u0089PNG\r\n\u001a\n\0\0\0\rIHDR', 'notes.svg': 'Just notes, saved under the wrong name.\n' } });
-  await open(page, 'photo.png');
+test('other files open as before: a file that is not text, a text file, code, and an .svg that is not an SVG', async ({ page }) => {
+  // (A PNG is a picture of its own now: tests/ui/workspace-image.spec.js.)
+  const problems = await start(page, { files: { ...project, 'lexer.o': '\u007fELF\u0002\u0001\u0001\0\0\0', 'notes.svg': 'Just notes, saved under the wrong name.\n' } });
+  await open(page, 'lexer.o');
   await expect(page.getByText('This file is not text, so it cannot be shown or edited here.')).toBeVisible();
   await expect(page.getByRole('group', { name: /^Show .* as$/ })).toHaveCount(0);
   await expect(page.getByRole('img', { name: /^Picture drawn by/ })).toHaveCount(0);
