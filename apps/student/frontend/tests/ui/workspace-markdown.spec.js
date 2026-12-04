@@ -309,6 +309,65 @@ test('code copied from a document can be pasted into a file', async ({ page, bro
   await expect(toast(page, 'Pasting text from outside the exam is not allowed')).toHaveCount(0);
 });
 
+// The table of an exam's reference sheet (Procesamiento Multimedia, 2026-12-04): a column of text between two of code.
+const apiRows = [
+  ['`cv2.imread(ruta, modo)`', 'Lee una imagen. `IMREAD_COLOR` da tres canales en orden BGR. Si no puede leerla, devuelve `None`.', '`foto = cv2.imread("mapa.jpg", cv2.IMREAD_COLOR)`'],
+  ['`cv2.imwrite(ruta, imagen)`', 'Guarda una imagen; la extensión indica el formato. Devuelve un booleano y no crea carpetas.', '`guardada = cv2.imwrite("dibujo.bmp", dibujo)`'],
+  ['`cv2.resize(imagen, dsize, interpolation=...)`', 'Devuelve una imagen del tamaño pedido. `INTER_AREA` es útil al reducir.', '`muestra = cv2.resize(poster, (90, 60), interpolation=cv2.INTER_AREA)`'],
+];
+const apiTable = `| Función | Qué hace | Ejemplo |\n|---|---|---|\n${apiRows.map(row => `| ${row.join(' | ')} |`).join('\n')}\n`;
+const codeHTML = text => text.replace(/`([^`]*)`/g, (_, code) => `<code>${code.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;')}</code>`);
+const apiTableHTML = `<h3>Imágenes</h3><table><thead><tr><th>Función</th><th>Qué hace</th><th>Ejemplo</th></tr></thead><tbody>${apiRows.map(row => `<tr>${row.map(cell => `<td>${codeHTML(cell)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+// How a table is laid out: the width of each column, and whether it is wider than its room.
+const layoutOf = table => table.evaluate(element => ({
+  columns: [...element.querySelectorAll('th')].map(cell => Math.round(cell.getBoundingClientRect().width)),
+  room: element.clientWidth, needs: element.scrollWidth,
+  // The lines of each cell of text: its words' height (the cell is as tall as its row, which the code beside it may make taller).
+  lines: [...element.querySelectorAll('td:nth-child(2)')].map(cell => {
+    const range = document.createRange();
+    range.selectNodeContents(cell);
+    return Math.round(range.getBoundingClientRect().height / parseFloat(getComputedStyle(cell).lineHeight));
+  }),
+}));
+function expectReadable(layout, lines) {
+  // The table fits its room, and its column of text is not squeezed to a word a line by the code beside it.
+  expect(layout.needs).toBeLessThanOrEqual(layout.room + 1);
+  expect(layout.columns[1]).toBeGreaterThan(0.25 * layout.columns.reduce((a, b) => a + b, 0));
+  for (const count of layout.lines) expect(count).toBeLessThanOrEqual(lines);
+}
+// How many lines a piece of a cell's code is drawn on.
+const linesOf = (code, text) => code.evaluate((element, piece) => {
+  const node = element.firstChild;
+  const range = document.createRange();
+  range.setStart(node, node.data.indexOf(piece));
+  range.setEnd(node, node.data.indexOf(piece) + piece.length);
+  return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size;
+}, text);
+
+test('a table of code examples wraps its code, so its column of text keeps its room, in a document and in the instructions', async ({ page }) => {
+  const files = { ...project, 'Consulta.md': `## Consulta\n\n### Imágenes\n\n${apiTable}` };
+  await start(page, { files });
+  await open(page, 'Consulta.md');
+  const doc = documentOf(page, 'Consulta.md');
+  await expect(doc.locator('table code').first()).toHaveText('cv2.imread(ruta, modo)');
+  expectReadable(await layoutOf(doc.locator('table')), 3);
+  // With room, the code is wrapped at its spaces, never inside a name.
+  const example = doc.locator('td code').filter({ hasText: 'INTER_AREA)' });
+  await expect(example).toHaveText('muestra = cv2.resize(poster, (90, 60), interpolation=cv2.INTER_AREA)');
+  expect(await linesOf(example, 'muestra = cv2.resize(poster, (90, 60), interpolation=cv2.INTER_AREA)')).toBeGreaterThan(1);
+  expect(await linesOf(example, 'interpolation=cv2.INTER_AREA)')).toBe(1);
+
+  // The instructions, and then the document beside them: two panes, each half as wide, where the table still fits.
+  await start(page, { instructions: apiTableHTML, files });
+  const reading = page.getByRole('region', { name: 'Instructions', exact: true });
+  await expect(reading.locator('table code').first()).toHaveText('cv2.imread(ruta, modo)');
+  expectReadable(await layoutOf(reading.locator('table')), 3);
+  await open(page, 'Consulta.md');
+  await expect(documentOf(page, 'Consulta.md').locator('table')).toBeVisible();
+  expectReadable(await layoutOf(reading.locator('table')), 6);
+  expectReadable(await layoutOf(documentOf(page, 'Consulta.md').locator('table')), 6);
+});
+
 test('a document has no critical accessibility problems, and nothing is written to the student\'s computer', async ({ page }) => {
   await start(page);
   await open(page, 'README.md');

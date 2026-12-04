@@ -356,8 +356,11 @@
   .doc :global(h2) { margin: 1.3em 0 .45em; padding-bottom: .25em; border-bottom: 1px solid var(--border-subtle); color: var(--action-hover); font-size: 1.15em; }
   .doc :global(h3) { margin: 1.1em 0 .35em; color: var(--action-hover); font-size: 1.02em; }
   .doc :global(p), .doc :global(ul), .doc :global(ol) { margin: 0 0 .7em; }
-  /* A table wider than the pane scrolls on its own, and its words are not broken in two. */
+  /* A table wider than the pane scrolls on its own, and its words are not broken in two. Its code wraps at its spaces, as the text does,
+     and a name too long for its column is broken where it must be: kept on one line, code made its columns as wide as their longest
+     example, and the text beside it was left a word a line (two panes side by side had it too with the code wrapped at its spaces). */
   .doc :global(table) { display: block; max-width: 100%; overflow-x: auto; }
   .doc :global(th), .doc :global(td) { overflow-wrap: normal; }
-  .doc :global(td code) { white-space: nowrap; }
+  .doc :global(td code) { overflow-wrap: anywhere; }
+  .doc :global(:not(pre) > code) { -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 </style>

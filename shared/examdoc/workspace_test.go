@@ -602,6 +602,37 @@ func TestPicturesNextToWorkspaceMdAreEmbedded(t *testing.T) {
 	if !strings.Contains(exam.Content.Instructions, `<img src="data:image/png;base64,`) || !strings.Contains(exam.Content.Instructions, `alt="A grey pixel"`) {
 		t.Fatalf("instructions = %q", exam.Content.Instructions)
 	}
+	// Beside workspace.md, a picture's name needs nothing more than any file's (a hidden one works too), and it may sit in project/,
+	// where the students also get it.
+	for _, name := range []string{"diagram.png", ".diagram.png", "project/diagram.png", "Diagrama de flujo.png"} {
+		written := name
+		if strings.Contains(name, " ") {
+			written = "<" + name + ">"
+		}
+		exam, _ := compileWorkspace(t, pkg(okFront, "Text\n![Diagram]("+written+")\n\n[ ] a\n", fstest.MapFS{name: {Data: tinyPNG(t)}}))
+		if !strings.Contains(exam.Content.Instructions, `<img src="data:image/png;base64,`) {
+			t.Errorf("%s: instructions = %q", name, exam.Content.Instructions)
+		}
+	}
+}
+
+// A picture beside workspace.md that the instructions do not show is told how to show it, not to take a name that starts with a dot.
+func TestAPictureTheInstructionsDoNotShowIsToldHowTo(t *testing.T) {
+	for name, want := range map[string]string{
+		"diagram.png":     "diagram.png: the instructions do not show this picture; show it with ![what it shows](diagram.png) in workspace.md, put it in project/ for the students to open, or move it out of the package",
+		"Foto Final.JPEG": "show it with ![what it shows](<Foto Final.JPEG>) in workspace.md",
+		"notes.txt":       "notes.txt: a workspace package holds only workspace.md, project/, grading/, image/ and the pictures the instructions use; move it out of the package, or into project/ if the students need it (.git, .DS_Store and other hidden files are left out)",
+	} {
+		_, _, err := CompileWorkspaceFS(pkg(okFront, "[ ] a\n", fstest.MapFS{name: {Data: tinyPNG(t)}}))
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v, want %q", name, err, want)
+		}
+	}
+	// A folder of pictures the instructions do not use is not one picture: it gets the package's rule.
+	_, _, err := CompileWorkspaceFS(pkg(okFront, "[ ] a\n", fstest.MapFS{"img/a.png": {Data: tinyPNG(t)}}))
+	if err == nil || !strings.Contains(err.Error(), "img: a workspace package holds only") {
+		t.Errorf("folder: err = %v", err)
+	}
 }
 
 // Heading attributes belong to question exams: in a workspace exam the braces stay text.

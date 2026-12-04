@@ -109,7 +109,7 @@ One `key: value` per line. A value may be in quotes. A line that starts with `#`
 
 Everything after the front matter that is not a TODO item is the **instructions** panel. The question-exam rules for the text apply: Markdown with headings, lists, tables, quotes, code blocks, bold, italics, inline code and strikethrough; **no links** (following one would leave the exam window) and **no raw HTML**. `##` and `###` are ordinary headings here, not exercises or items, and `{#id}` after a heading is just text. `#` is refused: the title belongs in the front matter. `{{blank}}` fields and `answer` blocks belong to question exams and are refused.
 
-Pictures are written `![alt text](diagram.svg)` and are looked up next to `workspace.md` or in a folder under the package. The rules and the size limits are those of [question exams](exam-format.md#images). A picture cannot come from `grading/`.
+Pictures are written `![alt text](diagram.svg)` and are looked up next to `workspace.md` or in a folder under the package. Their names need nothing special: `diagram.png` beside `workspace.md` is found as it is. A picture in `project/` (`![El autómata](project/dfa.png)`) is shown in the instructions and is in every student's `/work` too. The rules and the size limits are those of [question exams](exam-format.md#images). A picture cannot come from `grading/`.
 
 ### TODO items
 
@@ -144,7 +144,7 @@ The instructions the student reads do not contain the TODO list; it is shown in 
 A Markdown file in `project/` (a name that ends in `.md` or `.markdown`) is shown to the student as a document, with the Markdown of the
 instructions (CommonMark, GitHub's tables, strikethrough), and with what the instructions may not have: **links** (to another file of
 `/work`, relative to the document or from `/work` with a leading `/`, and to a heading with `#`, written as GitHub writes heading ids) and
-**pictures** (SVG, PNG, JPEG, GIF or WebP files of `/work`, at most 1 MiB each). Raw HTML is left out, and a link or a picture on the Internet
+**pictures** (SVG, PNG, JPEG, GIF, WebP, BMP, ICO, PBM, PGM or PPM files of `/work`, at most 10 MiB each). Raw HTML is left out, and a link or a picture on the Internet
 is shown as text, never opened or fetched. The compiler does not read these files: they are starter files like any other.
 
 What a folder may hold: folders, regular files and **symbolic links that stay inside the folder**. Device files, named pipes and sockets are refused. A link may not be absolute and may not climb above the folder; `..` may only come at the start of its target (`../include` is fine, `src/../../x` is not). File names must be valid UTF-8 without control characters, at most 255 bytes a name and 4,096 a path.
@@ -200,7 +200,8 @@ The bytes themselves travel next to the document when an exam is imported. `exam
 
 | Problem | Fix |
 |---------|-----|
-| `a workspace package holds only workspace.md, project/, grading/, image/ and the pictures…` | Move the file or folder out of the package, or check the spelling of `grading/`. |
+| `a workspace package holds only workspace.md, project/, grading/, image/ and the pictures…` | Move the file or folder out of the package (or into `project/` if the students need it), or check the spelling of `grading/`. |
+| `the instructions do not show this picture` | Show it with `![what it shows](diagram.png)` in `workspace.md`, put it in `project/` for the students to open, or move it out of the package. Its name is fine as it is. |
 | `a TODO item must start its line` | Write `[ ] text` or `- [ ] text` at the start of the line, outside lists and quotes. |
 | `the exam has no TODO items` | List the tasks as `[ ] text` lines. |
 | `TODO id "t2" is already used` | An item named `t2` by hand collides with the default ID of the second item; rename it. |
