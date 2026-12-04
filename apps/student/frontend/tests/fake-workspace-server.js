@@ -12,6 +12,10 @@ export function versionOf(text) {
   return `sha256:${hash.toString(16).padStart(8, '0')}${text.length.toString(16).padStart(8, '0')}`;
 }
 
+// A file's content is a string (text) or a Uint8Array (a picture, a program: the agent's fs.read says BINARY for it).
+const bytesOf = content => (typeof content === 'string' ? encoder.encode(content) : content);
+const latin1 = bytes => { let text = ''; for (const byte of bytes) text += String.fromCharCode(byte); return text; };
+
 const parent = path => { const i = path.lastIndexOf('/'); return i < 0 ? '' : path.slice(0, i); };
 const nameOf = path => path.slice(path.lastIndexOf('/') + 1);
 
@@ -35,6 +39,7 @@ export class FakeWorkspaceServer {
     this.loseNextReply = false;
     this.failNext = null; // { type, code, message }
     this.delay = 0;
+    this.oldAgent = false; // an image built before fs.read_bytes: its agent answers BAD_REQUEST
   }
 
   put(path, content) {
@@ -51,7 +56,7 @@ export class FakeWorkspaceServer {
     const entries = [];
     const seen = new Set();
     for (const dir of this.dirs) if (dir !== '' && parent(dir) === path && !seen.has(dir)) { seen.add(dir); entries.push({ name: nameOf(dir), kind: 'dir', size: 0, mtime: 0 }); }
-    for (const [file, content] of this.files) if (parent(file) === path) entries.push({ name: nameOf(file), kind: 'file', size: encoder.encode(content).length, mtime: 0 });
+    for (const [file, content] of this.files) if (parent(file) === path) entries.push({ name: nameOf(file), kind: 'file', size: bytesOf(content).length, mtime: 0 });
     return entries.sort((a, b) => (a.name < b.name ? -1 : 1));
   }
 
@@ -77,9 +82,17 @@ export class FakeWorkspaceServer {
       case 'fs.read': {
         if (!this.files.has(f.path)) return this.fail('NOT_FOUND');
         const content = this.files.get(f.path);
-        if (content.includes('\0')) return this.fail('BINARY');
+        if (typeof content !== 'string' || content.includes('\0')) return this.fail('BINARY');
         if (encoder.encode(content).length > (1 << 20)) return this.fail('TOO_LARGE');
         return { ok: true, content, version: versionOf(content), size: encoder.encode(content).length };
+      }
+      // The bytes of a file, whatever they are (the pictures a Markdown document shows); an agent older than the request does not know it.
+      case 'fs.read_bytes': {
+        if (this.oldAgent) return this.fail('BAD_REQUEST', 'unknown request type "fs.read_bytes"');
+        if (!this.files.has(f.path)) return this.fail('NOT_FOUND');
+        const bytes = bytesOf(this.files.get(f.path));
+        if (bytes.length > (1 << 20)) return this.fail('TOO_LARGE');
+        return { ok: true, data: btoa(latin1(bytes)), version: versionOf(latin1(bytes)), size: bytes.length };
       }
       case 'fs.write': {
         if (!this.files.has(f.path)) return this.fail('NOT_FOUND');

@@ -47,6 +47,7 @@ it) the agent follows no symbolic link at all, and says `slow_paths` in its hell
 |---------|--------|-------|
 | `fs.list` | `path` | `entries`: `name`, `kind` (`file`, `dir`, `link`, `other`), `size`, `mtime` (ms). Sorted by name. Names the protocol cannot carry are left out. At most 5,000 names (`LIMIT`). |
 | `fs.read` | `path` | `content`, `version`, `size`. Text files of at most 1 MiB: bigger is `TOO_LARGE`, not UTF-8 or with a NUL is `BINARY`. A symbolic link is followed. |
+| `fs.read_bytes` | `path` | `data` (the file's bytes, base64), `version`, `size`. Any regular file of at most 1 MiB (bigger is `TOO_LARGE`), text or not; a symbolic link is followed as by `fs.read`. For the pictures a Markdown document shows in the student's IDE (PNG, JPEG). An agent older than this request answers `BAD_REQUEST`: an image built before it keeps its agent until it is built again. |
 | `fs.write` | `path`, `content`, `base_version` | `version`. Replaces an existing regular file if `base_version` is its version, else `CONFLICT` with the current `version` in the reply. The content goes to a temporary file and is renamed over the file: a reader never sees half a write, a full disk leaves the old content, permissions are kept. A symbolic link is not written through (`BAD_PATH`). |
 | `fs.create` | `path`, `content?` | `version`. A new regular file; `EXISTS` if there is anything at the path, `NOT_FOUND` if the folder is missing. |
 | `fs.mkdir` | `path` | One folder in an existing one. |

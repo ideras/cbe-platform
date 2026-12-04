@@ -435,6 +435,7 @@
             <EditorPane bind:this={editors[pane.id]} {model} {store} paneId={pane.id} allTabs={snap.tabs}
               tabs={pane.items.map(path => (path === INSTRUCTIONS ? instructionsTab : tabsByPath.get(path))).filter(Boolean)}
               instructions={workspace.instructions} instructionsOpen={instructionsPane >= 0} onOpenInstructions={showInstructions}
+              renderMarkdown={source => api.RenderMarkdown(source)} onOpenFile={path => open(path)}
               activePath={pane.active} side={twoPanes ? (index === 0 ? 'left' : 'right') : ''} used={!twoPanes || index === snap.activePane}
               canMove={twoPanes || pane.items.length > 1} readOnly={disabled} onClose={path => model.closeTab(path)} onCloseMany={paths => model.closeTabs(paths)}
               onMove={path => { model.moveTab(path); focusEditor(); }} />

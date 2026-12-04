@@ -141,6 +141,12 @@ The instructions the student reads do not contain the TODO list; it is shown in 
 | Size and files | 20 MiB, 2,000 files | 20 MiB, 2,000 files |
 | Must hold | – | an executable `grade` |
 
+A Markdown file in `project/` (a name that ends in `.md` or `.markdown`) is shown to the student as a document, with the Markdown of the
+instructions (CommonMark, GitHub's tables, strikethrough), and with what the instructions may not have: **links** (to another file of
+`/work`, relative to the document or from `/work` with a leading `/`, and to a heading with `#`, written as GitHub writes heading ids) and
+**pictures** (SVG, PNG, JPEG, GIF or WebP files of `/work`, at most 1 MiB each). Raw HTML is left out, and a link or a picture on the Internet
+is shown as text, never opened or fetched. The compiler does not read these files: they are starter files like any other.
+
 What a folder may hold: folders, regular files and **symbolic links that stay inside the folder**. Device files, named pipes and sockets are refused. A link may not be absolute and may not climb above the folder; `..` may only come at the start of its target (`../include` is fine, `src/../../x` is not). File names must be valid UTF-8 without control characters, at most 255 bytes a name and 4,096 a path.
 
 ### The `grade` program

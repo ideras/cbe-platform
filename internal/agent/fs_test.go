@@ -122,6 +122,42 @@ func TestList(t *testing.T) {
 	code(t, err, agentproto.CodeLimit)
 }
 
+// ReadBytes is Read for a picture: any regular file of at most the limit, text or not, with the same paths and the same refusals.
+func TestReadBytes(t *testing.T) {
+	files, work, _ := newFS(t, true)
+	png := "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+	write(t, filepath.Join(work, "docs", "dfa.png"), png)
+	write(t, filepath.Join(work, "hello.txt"), "héllo")
+	write(t, filepath.Join(work, "exact"), strings.Repeat("x", agentproto.MaxFileBytes))
+	write(t, filepath.Join(work, "big"), strings.Repeat("x", agentproto.MaxFileBytes+1))
+	write(t, filepath.Join(work, "dir", "inner.txt"), "inner")
+	_ = syscall.Mkfifo(filepath.Join(work, "pipe"), 0o644)
+
+	data, version, err := files.ReadBytes("docs/dfa.png")
+	if err != nil || string(data) != png || version != version2(png) {
+		t.Fatalf("dfa.png = %q, %q, %v", data, version, err)
+	}
+	if data, _, err := files.ReadBytes("hello.txt"); err != nil || string(data) != "héllo" {
+		t.Fatalf("hello.txt = %q, %v", data, err)
+	}
+	if _, _, err := files.ReadBytes("exact"); err != nil {
+		t.Fatalf("a file of exactly the limit: %v", err)
+	}
+	for path, want := range map[string]string{"big": agentproto.CodeTooLarge, "missing": agentproto.CodeNotFound, "dir": agentproto.CodeBadPath,
+		"dir/inner.txt/x": agentproto.CodeBadPath, "../outside/secret.txt": agentproto.CodeBadPath, "/etc/passwd": agentproto.CodeBadPath} {
+		_, _, err := files.ReadBytes(path)
+		code(t, err, want)
+	}
+	done := make(chan error, 1)
+	go func() { _, _, err := files.ReadBytes("pipe"); done <- err }()
+	select {
+	case err := <-done:
+		code(t, err, agentproto.CodeBadPath)
+	case <-time.After(5 * time.Second):
+		t.Fatal("reading a named pipe blocked")
+	}
+}
+
 func TestRead(t *testing.T) {
 	files, work, _ := newFS(t, true)
 	write(t, filepath.Join(work, "hello.txt"), "héllo\r\nwörld")

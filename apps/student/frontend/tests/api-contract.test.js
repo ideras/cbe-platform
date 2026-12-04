@@ -7,7 +7,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 const source = name => readFileSync(new URL(name, import.meta.url), 'utf8');
 // api.Name( is required — the host must offer it; api.Name?.( is optional — a host may lack it, like the
 // student's session-logging calls that the preview host has no use for.
-const used = new Set(readdirSync(new URL('../src/', import.meta.url)).filter(name => /\.(svelte|js)$/.test(name))
+// Every file of src/, its folders too (the workspace's IDE is in src/workspace).
+const used = new Set(readdirSync(new URL('../src/', import.meta.url), { recursive: true }).filter(name => /\.(svelte|js)$/.test(name))
   .flatMap(name => [...source(`../src/${name}`).matchAll(/\bapi\.([A-Za-z]+)\(/g)].map(match => match[1])));
 // The calculator is a shared component (shared/theme/calculator) that takes the host's api as a prop: its
 // calls must be offered by this app's exports and stand-in too.

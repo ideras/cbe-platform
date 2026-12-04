@@ -52,7 +52,18 @@ are P4-1 to P4-13 in `DECISIONS.md`.
   caught half written says "This file cannot be drawn as a picture yet", with a button to its source, until the next change. Edits made in
   Source show in the picture before they are saved. An SVG the student is typing stays in Source until they ask for the picture. The
   picture is an `<img>` from a `data:` address, so nothing in the file runs or is fetched (a test with a script, handlers, a frame and
-  addresses elsewhere holds this). **PNG and PDF are not shown** (they are not text, and the workspace's file channel carries text only).
+  addresses elsewhere holds this). **A PNG or PDF file opened from the tree is not shown** (it is not text); a PNG in a Markdown document is.
+- **Markdown documents** (MD-1..MD-6 in [DECISIONS.md](DECISIONS.md)): a `.md` or `.markdown` file opens as the **document** it is, with
+  **Preview** and **Source** in the tab row, as an SVG has Picture and Source; an empty one opens in Source, to be written. The application
+  makes the HTML with the Markdown of the instructions (`RenderMarkdown`, shared/examdoc's `RenderDocument`: tables, code, strikethrough,
+  GitHub's heading ids), from the editor's text, so edits not yet saved show; the pane's A− and A+ size it. **Links** to a heading scroll to
+  it (the keyboard goes on from the heading), links to another file open it in a tab (a Markdown one scrolled to the heading the link names),
+  and a link to a file that is not there, or to a folder, says so in a notice and opens nothing; **a link to the Internet is text** whose
+  title says where it pointed, never followed. **Pictures** of the workspace (SVG through `fs.read`; PNG, JPEG, GIF and WebP through
+  `fs.read_bytes`, at most 1 MiB) are shown from `data:` addresses, and drawn again when a program writes them; one that is missing, too
+  large, not a picture or on the Internet leaves a line that says why. An image built before `fs.read_bytes` shows the SVG ones only, and
+  says so for the others. The document keeps where it was scrolled while another tab is in front, and holds its place while its pictures
+  come in.
 - **Terminals**: dark (WS-6): the navy of the text as the ground, the sidebar's light text, and ANSI colors lifted from the palette so
   that each reads at least 4.5:1 on it. Up to four, plus a tab for the last Run and the last Check. Run and Check save every file first. **They take no room
   until one is wanted** (P5-12): Run, Check, or the **Terminal** button (which opens a terminal if there is none) show the panel, about a
@@ -98,7 +109,7 @@ Svelte page                                     Go (apps/student/internal/client
   until it is written, and a write always names the version the student last saw.
 - `EditorPane.svelte` is one pane: its tabs and one CodeMirror editor, which tells the model when the text changes; the model decides
   when to write, and keeps which files are in which pane (`panes`, `activePane`). What a tab is (its CodeMirror state with the undo
-  history and the cursor, its scroll, an SVG's view and zoom) is in `editor-store.js`, shared by the panes: a pane that shows a tab
+  history and the cursor, its scroll, an SVG's view and zoom, a Markdown file's view and scroll) is in `editor-store.js`, shared by the panes: a pane that shows a tab
   the other pane still shows takes its state from that pane's editor, never an older copy. `TerminalView.svelte` is one xterm.js terminal; what the program prints reaches it through the model,
   which keeps output that comes before the view exists.
 - `paste-guard.js` is the paste control (P4-7). `transport.js` is the page's side of the three calls and the output encoding.
@@ -120,6 +131,9 @@ which reads the code for any of those APIs.
 | `apps/student/frontend/tests/workspace-*.test.js`, `paste-guard.test.js` | The model (43), paths, the tree's rows, the paste guard, the no-storage check. Run with the others by `npm test`. |
 | `apps/student/frontend/tests/workspace-picture.test.js` | Which files are pictures, whether a text starts as an SVG, the `data:` address (a `#`, a `%`, accents, 1 MiB), Fit and the zoom steps, and that the picture is an `<img>` and never the SVG put into the page. |
 | `tests/ui/workspace-picture.spec.js` (Playwright, 16) | SVG files: the picture and its source, each keeping its place behind the other and while another tab is in front, a file made again in the terminal, a half-written one (a notice, no error), **that nothing in an SVG runs or is fetched**, Fit, the zoom and the scroll (buttons, keys, Ctrl and the wheel), a picture in the other pane beside the code (drawn again there; its zoom kept when it moves), the window's size, the white ground, other files as before, unsaved edits in the picture, an SVG being typed, the connection lost, that ticks, Run and other files do not draw the picture again or move it, the keyboard, axe, no storage. Run in Chromium and in WebKit. |
+| `apps/student/frontend/tests/markdown.test.js` | Which files are Markdown, where an address leads (relative, from `/work`, a heading, a folder, the Internet, above `/work`, percent-encoded), a picture's kind from its bytes, the `data:` address made from the agent's bytes, and what a picture that cannot be read says. |
+| `tests/ui/workspace-markdown.spec.js` (Playwright, 9) | Markdown files: the document and its source (unsaved edits shown, A− and A+), links to a heading, to another document's heading, to a code file (and with Enter), to a missing file and to a folder, the scroll kept while another tab is in front (with pictures still coming in), SVG, PNG and JPEG pictures, a missing one and one on the Internet, a picture drawn again, an agent without `fs.read_bytes`, **that nothing in a document runs, loads or takes an id of the page** (raw HTML through the stand-in renderer), an empty file, a renderer that refuses, code copied into a file, axe, no storage. Run in Chromium and in WebKit (the clipboard test in Chromium only). |
+| `shared/examdoc/document_test.go`, `apps/student/internal/client/markdown_test.go` | The renderer: the instructions' Markdown, links and pictures kept as written, raw HTML and `javascript:` addresses never written, GitHub's heading ids, UTF-8 and the 1 MiB limit. |
 | `tests/ui/workspace.spec.js` (Playwright, 58) | The whole page against the in-memory stand-in (`tests/fake-workspace-server.js` and the workspace part of `tests/fake-api.js`): editing and autosave, the instructions' tab (in front at the start, a file beside them, closed and opened again, never closed by Close all, axe with them and with an empty pane), the TODO list in the column (its heading in view, its splitter), closing tabs (Ctrl+W, and not in a terminal; a middle click; the ⋯ menu with the mouse and the keyboard), two panes (opening on the other side, the pane last used, the tree's marks, a moved tab's unsaved text, undo, cursor and scroll, a file changed in the terminal in the right pane, Ctrl+1, Ctrl+2, Ctrl+Page Down and Up, F6, the splitter), a tab's cursor and scroll after a trip to another tab, Ctrl+S, Run and Check, terminals, the tree's operations, conflicts, TODO, Save, the drop and the return of the connection (also with a 30-second drop on a fake clock), pastes, keyboard, no terminal, lock and unlock, no storage, accessibility (axe), sizes, text size (the toolbar's and the editor's), the terminal panel's showing and hiding, F6, that an autosave (or a tick, a Run, a file changed elsewhere) does not draw the editor again, move its scroll or move what is around it, and that the arrow keys and a click land on the right line after any change of the text size. Run in Chromium (`npm run test:ui`) and in WebKit. |
 | `apps/student/cmd/student/menu_test.go` | The macOS menu bar has no key that closes, reloads or zooms the window, and keeps the Edit keys (WS-3). |
 | `apps/student/internal/client/workspace_test.go` | The connection: token, requests and ids, output batching and order, input frames, a dropped connection and the requests waiting on it, 423, 401, the end of the exam, another window, the exam's lock, and the service's own way of telling a workspace from a question exam. |
@@ -128,5 +142,5 @@ which reads the code for any of those APIs.
 ## What it does not do (v1)
 
 No search across files, no more than two editor panes and no file in both, no dragging of tabs, no drag-and-drop in the tree, no language server or autocompletion (highlighting only, as in the
-exam's code answers), no binary or very large files (so no PNG or PDF picture: an SVG is text, and is shown), no graphical programs, no
+exam's code answers), no binary or very large files in the editor (a PNG or a PDF opened from the tree is not shown; a Markdown document's pictures are), no graphical programs, no
 installing packages.

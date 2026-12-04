@@ -6,6 +6,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -211,6 +212,21 @@ func TestTheRelayWorksTheFilesAndRunsTheButtons(t *testing.T) {
 	read := c.Call(map[string]any{"type": "fs.read", "path": "notes.txt"})
 	if !ok(read) || read["content"] != starterFiles["notes.txt"] {
 		t.Fatalf("read = %v", read)
+	}
+	// A picture a Markdown document shows is read as bytes: JSON carries them as base64, through the relay as the agent sent them.
+	picture := "\x89PNG\r\n\x1a\n\x00\xff\xfe"
+	if err := os.WriteFile(filepath.Join(f.runner.Work(login.SessionID), "dfa.png"), []byte(picture), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if text := c.Call(map[string]any{"type": "fs.read", "path": "dfa.png"}); code(text) != "BINARY" {
+		t.Fatalf("fs.read of a picture = %v", text)
+	}
+	raw := c.Call(map[string]any{"type": "fs.read_bytes", "path": "dfa.png"})
+	if !ok(raw) || raw["data"] != base64.StdEncoding.EncodeToString([]byte(picture)) || raw["size"] != float64(len(picture)) {
+		t.Fatalf("fs.read_bytes = %v", raw)
+	}
+	if outside := c.Call(map[string]any{"type": "fs.read_bytes", "path": "../../etc/passwd"}); code(outside) != "BAD_PATH" {
+		t.Fatalf("fs.read_bytes outside /work = %v", outside)
 	}
 	wrote := c.Call(map[string]any{"type": "fs.write", "path": "notes.txt", "content": "changed\n", "base_version": read["version"]})
 	if !ok(wrote) {

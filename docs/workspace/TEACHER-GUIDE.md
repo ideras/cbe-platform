@@ -62,6 +62,11 @@ The full specification, with every rule the compiler enforces, is [`docs/workspa
   of all the students' containers under a budget** (a class of 40 at 1 GiB fits a machine of 64 GiB; a class of 40 at 2 GiB does not). A student
   whose container cannot be made because the budget is used is told the workspace failed and the proctor sees why.
 - **No secrets in `project/`.** Everything in it goes to every student. The solution, the rubric and the hidden tests go in `grading/` only.
+- **Documentation for the students** goes in `project/` as Markdown files (`docs/guía-del-lexer.md`, a `README.md`). The student's IDE opens a
+  `.md` file as a document, with **Preview** and **Source** in its tab row: tables, code, links to the other files (`[el lexer](../src/lexer.cpp)`,
+  `[uso](#uso-del-lexer)`) and pictures next to it (`![El autómata](img/dfa.svg)`; SVG, PNG and JPEG). Links to the Internet are shown as text and
+  never opened. PNG and JPEG pictures need the exam's image built after the server was upgraded to this release (the proctor's **Image** button
+  builds it again with the new agent, see [images.md](images.md)); in an image built before, the document says so and shows its SVG pictures only.
 - **Check it before you hand it in:** `build/examc lab-listas/` lists every problem at once. A package that compiles can be imported.
 
 ### The `grade` contract
