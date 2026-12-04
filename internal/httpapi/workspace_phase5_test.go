@@ -10,7 +10,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -521,6 +524,64 @@ func TestTheProctorReadsFilesAndDownloadsThatMatchTheSnapshot(t *testing.T) {
 	}
 	if w := request(f.router, "GET", "/admin/workspace/session/"+f.login(t, "0034").SessionID+"/report", "", auth); w.Code != 404 {
 		t.Errorf("the report of a student who submitted nothing = %d", w.Code)
+	}
+}
+
+// The review shows a student's pictures: a file is read as it is, text or not, up to the size the student's IDE shows, and only with the
+// proctor's credential.
+func TestTheProctorReadsAFileAsBytesForAPicture(t *testing.T) {
+	f := newWorkspaceFixture(t, nil)
+	login := f.loginReady(t, "0012")
+	c := f.dial(t, login.SessionToken)
+	png := "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+	writeWork(t, f, login.SessionID, "out/salida.png", png)
+	writeWork(t, f, login.SessionID, "out/texto.ppm", "P3\n1 1\n255\n255 0 0\n")
+	writeWork(t, f, login.SessionID, "out/limit.bin", strings.Repeat("\x00", workspace.MaxViewedPicture))
+	writeWork(t, f, login.SessionID, "out/huge.bin", strings.Repeat("\x00", workspace.MaxViewedPicture+1))
+	if err := os.Symlink("salida.png", f.work(login.SessionID)+"/out/link.png"); err != nil {
+		t.Fatal(err)
+	}
+	c.Call(map[string]any{"type": "submit"})
+	sub := submissionsOf(t, f, login.SessionID)[0]
+	auth := "Bearer " + testAdminToken
+	for _, kind := range []string{fmt.Sprintf("submission/%d", sub.ID), fmt.Sprintf("snapshot/%d", sub.SnapshotID)} {
+		read := func(path, auth string) *httptest.ResponseRecorder {
+			return request(f.router, "GET", "/admin/workspace/"+kind+"/bytes?path="+url.QueryEscape(path), "", auth)
+		}
+		w := read("out/salida.png", auth)
+		if w.Code != 200 || w.Body.String() != png {
+			t.Fatalf("%s: salida.png = %d %q", kind, w.Code, w.Body.String())
+		}
+		// The bytes are data: nothing that reads them is to guess what they are, or show them.
+		for header, want := range map[string]string{"Content-Type": "application/octet-stream", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store",
+			"Content-Disposition": "attachment", "Content-Length": strconv.Itoa(len(png))} {
+			if got := w.Header().Get(header); got != want {
+				t.Errorf("%s: %s = %q, want %q", kind, header, got, want)
+			}
+		}
+		if w := read("out/texto.ppm", auth); w.Code != 200 || w.Body.String() != "P3\n1 1\n255\n255 0 0\n" {
+			t.Errorf("%s: a picture written as text = %d %q", kind, w.Code, w.Body.String())
+		}
+		if w := read("out/limit.bin", auth); w.Code != 200 || w.Body.Len() != workspace.MaxViewedPicture {
+			t.Errorf("%s: a file of the limit = %d, %d bytes", kind, w.Code, w.Body.Len())
+		}
+		if w := read("out/huge.bin", auth); w.Code != http.StatusRequestEntityTooLarge {
+			t.Errorf("%s: a file past the limit = %d", kind, w.Code)
+		}
+		for _, path := range []string{"out/link.png", "out", "nothing.png"} {
+			if w := read(path, auth); w.Code != 404 {
+				t.Errorf("%s: %s = %d", kind, path, w.Code)
+			}
+		}
+		if w := request(f.router, "GET", "/admin/workspace/"+kind+"/bytes", "", auth); w.Code != 404 {
+			t.Errorf("%s: no path = %d", kind, w.Code)
+		}
+		if w := read("out/salida.png", "Bearer "+login.SessionToken); w.Code != 401 {
+			t.Errorf("%s: with the student's credential = %d", kind, w.Code)
+		}
+	}
+	if w := request(f.router, "GET", "/admin/workspace/submission/99999/bytes?path=out/salida.png", "", auth); w.Code != 404 {
+		t.Errorf("a submission that is not there = %d", w.Code)
 	}
 }
 

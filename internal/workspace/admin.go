@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"exam-platform/internal/agentproto"
 	"exam-platform/internal/runner"
 )
 
@@ -206,6 +207,46 @@ func find(manifest Manifest, name string) (Entry, bool) {
 		return manifest.Entries[i], true
 	}
 	return Entry{}, false
+}
+
+// MaxViewedPicture is the largest file the proctor's review reads as bytes, to show it as a picture: as large as the student's IDE
+// shows one (agentproto.MaxPictureBytes).
+const MaxViewedPicture = agentproto.MaxPictureBytes
+
+// readBytes reads a regular file of at most MaxViewedPicture whole, text or not; a larger one is ErrTooLarge.
+func (m *Manager) readBytes(entry Entry) ([]byte, error) {
+	if entry.Type != "file" {
+		return nil, ErrNotFound
+	}
+	if entry.Size > MaxViewedPicture {
+		return nil, ErrTooLarge
+	}
+	return m.opts.Blobs.Read(entry.Hash, MaxViewedPicture)
+}
+
+// SnapshotBytes and SubmissionBytes read one file of a snapshot or a submission as bytes: a picture the proctor's review shows.
+func (s *Service) SnapshotBytes(ctx context.Context, id int64, name string) ([]byte, error) {
+	_, manifest, err := s.Manager.Snapshots.Manifest(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	entry, ok := find(manifest, name)
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return s.Manager.readBytes(entry)
+}
+
+func (s *Service) SubmissionBytes(ctx context.Context, id int64, name string) ([]byte, error) {
+	_, manifest, err := s.Manager.SubmissionManifest(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	entry, ok := find(manifest, name)
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return s.Manager.readBytes(entry)
 }
 
 // SnapshotFile and SubmissionFile read one file of a snapshot or a submission.

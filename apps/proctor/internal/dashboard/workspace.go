@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net/http"
@@ -221,6 +222,46 @@ func (s *Service) WorkspaceFile(kind string, id int64, name string) (WorkspaceFi
 		return WorkspaceFile{}, errors.New("Invalid workspace file.")
 	}
 	return out, nil
+}
+
+// maxWorkspacePicture is the largest file the review reads as bytes to show it as a picture: the server's limit
+// (workspace.MaxViewedPicture), which is the size the student's IDE shows.
+const maxWorkspacePicture = 10 << 20
+
+// WorkspacePicture is a file of a snapshot or a submission as it is, its bytes in base64, for the review to show as a picture. What it
+// is (a PNG, a PPM, an SVG, or nothing that can be shown) the viewer finds out from the bytes, not from the file's name.
+type WorkspacePicture struct {
+	Path string `json:"path"`
+	Size int64  `json:"size"`
+	Data string `json:"data"`
+}
+
+// WorkspacePicture reads one file of a snapshot or a submission as bytes, of at most 10 MiB: a picture the review shows.
+func (s *Service) WorkspacePicture(kind string, id int64, name string) (WorkspacePicture, error) {
+	ctx, base, token, link, err := s.linkState()
+	if err != nil {
+		return WorkspacePicture{}, err
+	}
+	path, err := workspaceKindPath(kind, id)
+	if err != nil {
+		return WorkspacePicture{}, err
+	}
+	if name == "" || len(name) > 4096 || !utf8.ValidString(name) {
+		return WorkspacePicture{}, errors.New("Invalid workspace selection.")
+	}
+	resp, err := request(ctx, s.client, base, token, http.MethodGet, path+"/bytes?path="+url.QueryEscape(name), nil)
+	if err != nil {
+		return WorkspacePicture{}, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxWorkspacePicture+1))
+	if err != nil || len(data) > maxWorkspacePicture || resp.Header.Get("Content-Type") != "application/octet-stream" {
+		return WorkspacePicture{}, errors.New("The file could not be read whole, or is larger than 10 MiB.")
+	}
+	if err := s.stillLinked(link); err != nil {
+		return WorkspacePicture{}, err
+	}
+	return WorkspacePicture{Path: name, Size: int64(len(data)), Data: base64.StdEncoding.EncodeToString(data)}, nil
 }
 
 // maxTranscript is the most of a transcript the dashboard reads: the server keeps at most 4 MiB of a terminal's output, which JSON

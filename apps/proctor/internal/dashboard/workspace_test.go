@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"encoding/base64"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -116,6 +117,20 @@ func TestAStudentsWorkspaceIsReadForTheReviewWindow(t *testing.T) {
 				return
 			}
 			reply(w, WorkspaceFile{Path: "src/a.c", Size: 5, Content: "int x;"})
+		case "/admin/workspace/submission/7/bytes":
+			switch r.URL.Query().Get("path") {
+			case "out/a b.png":
+				w.Header().Set("Content-Type", "application/octet-stream")
+				_, _ = w.Write([]byte("\x89PNG\x00\xff"))
+			case "out/huge.png":
+				w.Header().Set("Content-Type", "application/octet-stream")
+				_, _ = w.Write(make([]byte, maxWorkspacePicture+1))
+			case "out/page.png":
+				w.Header().Set("Content-Type", "text/html")
+				_, _ = w.Write([]byte("<p>"))
+			default:
+				http.NotFound(w, r)
+			}
 		case "/admin/workspace/terminal/5/cast":
 			w.Header().Set("Content-Type", "application/x-asciicast")
 			_, _ = w.Write([]byte(cast))
@@ -137,20 +152,29 @@ func TestAStudentsWorkspaceIsReadForTheReviewWindow(t *testing.T) {
 	if err != nil || file.Content != "int x;" {
 		t.Fatalf("file = %+v, %v", file, err)
 	}
+	// A picture comes as its bytes, whatever they are, in base64; its name is asked for as it is.
+	if picture, err := s.WorkspacePicture("submission", 7, "out/a b.png"); err != nil || picture.Path != "out/a b.png" || picture.Size != 6 || picture.Data != base64.StdEncoding.EncodeToString([]byte("\x89PNG\x00\xff")) {
+		t.Fatalf("picture = %+v, %v", picture, err)
+	}
 	if text, err := s.WorkspaceTranscript(5); err != nil || text != cast {
 		t.Fatalf("transcript = %q, %v", text, err)
 	}
 	// What is not a transcript, a file that is not there and a selection that makes no sense are refused here, before or after the server.
 	for name, call := range map[string]func() error{
-		"not a transcript":  func() error { _, err := s.WorkspaceTranscript(6); return err },
-		"a missing file":    func() error { _, err := s.WorkspaceFile("snapshot", 3, "nothing"); return err },
-		"a bad kind":        func() error { _, err := s.WorkspaceTree("download", 7); return err },
-		"a bad id":          func() error { _, err := s.WorkspaceTree("snapshot", 0); return err },
-		"no path":           func() error { _, err := s.WorkspaceFile("snapshot", 3, ""); return err },
-		"a bad session":     func() error { _, err := s.WorkspaceSession("../x"); return err },
-		"a bad transcript":  func() error { _, err := s.WorkspaceTranscript(-1); return err },
-		"another session":   func() error { _, err := s.WorkspaceSession(strings.Replace(sessionID, "2", "9", -1)); return err },
-		"a path that exits": func() error { _, err := s.WorkspaceTree("submission", 8); return err },
+		"not a transcript":     func() error { _, err := s.WorkspaceTranscript(6); return err },
+		"a missing file":       func() error { _, err := s.WorkspaceFile("snapshot", 3, "nothing"); return err },
+		"a missing picture":    func() error { _, err := s.WorkspacePicture("submission", 7, "nothing.png"); return err },
+		"a huge picture":       func() error { _, err := s.WorkspacePicture("submission", 7, "out/huge.png"); return err },
+		"not bytes":            func() error { _, err := s.WorkspacePicture("submission", 7, "out/page.png"); return err },
+		"a picture of no kind": func() error { _, err := s.WorkspacePicture("download", 7, "out/a b.png"); return err },
+		"no picture path":      func() error { _, err := s.WorkspacePicture("submission", 7, ""); return err },
+		"a bad kind":           func() error { _, err := s.WorkspaceTree("download", 7); return err },
+		"a bad id":             func() error { _, err := s.WorkspaceTree("snapshot", 0); return err },
+		"no path":              func() error { _, err := s.WorkspaceFile("snapshot", 3, ""); return err },
+		"a bad session":        func() error { _, err := s.WorkspaceSession("../x"); return err },
+		"a bad transcript":     func() error { _, err := s.WorkspaceTranscript(-1); return err },
+		"another session":      func() error { _, err := s.WorkspaceSession(strings.Replace(sessionID, "2", "9", -1)); return err },
+		"a path that exits":    func() error { _, err := s.WorkspaceTree("submission", 8); return err },
 	} {
 		if call() == nil {
 			t.Errorf("%s was taken", name)

@@ -1,6 +1,6 @@
 import { dirname, basename, join, isInside, moved, sortEntries } from './paths.js';
 import { DEFAULT_ZOOM, DEFAULT_SHARE, stepZoom, clampShare, clampSide, DEFAULT_TODO, clampTodo, DEFAULT_PANE, clampPane } from './sizes.js';
-import { isBinaryImagePath, isNetpbmPath } from './image.js';
+import { isBinaryImagePath, isNetpbmPath } from '../../../../../shared/theme/picture/bytes.js';
 
 // The state and the rules of a student's workspace: the files they have open, what is saved and what is not, the terminals, the TODO
 // ticks. It knows nothing of the page; the components show its snapshot and call its methods. Everything it does to the workspace is

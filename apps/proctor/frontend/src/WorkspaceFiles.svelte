@@ -1,12 +1,17 @@
 <script>
   import { onMount, untrack } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
   import * as api from '$proctor-api';
   import Icon from '../../../../shared/theme/Icon.svelte';
+  import PictureView from '../../../../shared/theme/picture/PictureView.svelte';
+  import { isSvgPath, looksLikeSvg, svgDataUri } from '../../../../shared/theme/picture/picture.js';
+  import { isImagePath, pictureFromBytes, base64ToBytes, formatSize, PICTURE_LIMIT } from '../../../../shared/theme/picture/bytes.js';
   import { localDateTime } from './dates.js';
   import { treeRows, numberedLines, sizeText } from './workspace.js';
 
   // The files of a student's workspace, read-only: as they are in the container (a snapshot), or as they were submitted. The files and
-  // their names are the student's; they are shown as text, never as markup.
+  // their names are the student's; they are shown as text, never as markup. A picture (docs/workspace/proctor-view.md, "Files") is shown
+  // as the student's IDE shows it, with the same viewer: drawn by an <img> from a data: address, which runs no script and loads nothing.
   let { workspace, copy, saving, onDownload } = $props();
   let source = $state(''); // "snapshot:3" or "submission:7"
   let entries = $state([]);
@@ -17,6 +22,14 @@
   let fileError = $state('');
   let treeLoading = $state(false);
   let fileLoading = $state(false);
+  // The chosen file as a picture: { path, size, src, details, pixels, text } (text: an SVG, or a PPM written as text, whose source can be
+  // shown instead), or { path, size, problem, large }. `asText` shows that source; `place` keeps the picture's zoom and scroll meanwhile.
+  let picture = $state(null);
+  let asText = $state(false);
+  let place = {};
+  // Sharp pixels (PictureView): one choice for every picture of this review, while the window is open.
+  const pictureOptions = new SvelteMap([['sharp', false]]);
+  const pictureShown = $derived(!!picture?.src && !asText && !fileError);
   let alive = true;
   let epoch = 0, fileEpoch = 0;
 
@@ -57,7 +70,7 @@
     const mine = ++epoch;
     const previous = chosen;
     ++fileEpoch;
-    treeError = ''; file = null; chosen = ''; fileError = ''; fileLoading = false; entries = [];
+    treeError = ''; file = null; picture = null; asText = false; chosen = ''; fileError = ''; fileLoading = false; entries = [];
     treeLoading = !!source;
     if (!source) return;
     const [kind, id] = source.split(':');
@@ -77,10 +90,44 @@
   }
   async function open(row) {
     const mine = ++fileEpoch;
-    chosen = row.path; file = null; fileError = ''; fileLoading = true;
+    chosen = row.path; file = null; picture = null; asText = false; place = {}; fileError = ''; fileLoading = true;
     const [kind, id] = source.split(':');
+    const current = () => mine === fileEpoch && alive;
     try {
-      const value = await api.WorkspaceFile(kind, Number(id), row.path);
+      if (isImagePath(row.path)) {
+        // A picture that is not text (a PNG, a JPEG, a PPM) is read as bytes, of at most 10 MiB; the tree says its size, which a snapshot
+        // never changes, so a larger one is not asked for.
+        const drawn = row.size > PICTURE_LIMIT ? { problem: 'too large', large: true } : pictureOf(await api.WorkspacePicture(kind, Number(id), row.path));
+        if (current()) picture = { path: row.path, size: row.size, ...drawn };
+      } else {
+        const value = await api.WorkspaceFile(kind, Number(id), row.path);
+        if (!current()) return;
+        file = value;
+        // An SVG is text: it is read as text, and shown as its picture when it is one, its source a click away.
+        if (isSvgPath(value.path) && !value.binary && !value.too_large && looksLikeSvg(value.content)) {
+          picture = { path: value.path, size: value.size, src: svgDataUri(value.content), details: `SVG · ${formatSize(value.size)}`, pixels: false, text: true };
+        }
+      }
+    } catch (err) { if (current()) fileError = `The file could not be read: ${String(err)}`; }
+    finally { if (current()) fileLoading = false; }
+  }
+  // The picture the bytes are, or why they are none. What it is comes from the bytes, not from the file's name.
+  function pictureOf(value) {
+    const bytes = base64ToBytes(value.data);
+    const drawn = bytes ? pictureFromBytes(bytes) : { problem: 'it could not be read' };
+    if (!drawn.src) return { problem: drawn.problem };
+    const svg = drawn.src.startsWith('data:image/svg');
+    return { src: drawn.src, details: `${drawn.format} · ${formatSize(value.size)}`, pixels: !svg, text: svg || /\(P[1-3]\)$/.test(drawn.format ?? '') };
+  }
+  // Picture or Source. The text of a PPM written as text is read the first time it is asked for.
+  async function showSource(on) {
+    asText = on;
+    if (!on || file) return;
+    const mine = fileEpoch;
+    const [kind, id] = source.split(':');
+    fileLoading = true;
+    try {
+      const value = await api.WorkspaceFile(kind, Number(id), chosen);
       if (mine === fileEpoch && alive) file = value;
     } catch (err) { if (mine === fileEpoch && alive) fileError = `The file could not be read: ${String(err)}`; }
     finally { if (mine === fileEpoch && alive) fileLoading = false; }
@@ -111,10 +158,21 @@
       </li>
     {:else}<li class="muted empty-tree" role="none">{treeLoading ? 'Reading files…' : 'No files.'}</li>{/each}
   </ul>
-  <div class="viewer" aria-live="polite">
+  <!-- A picture's pixel readout changes as the mouse moves: the viewer is not a live region while one is shown (the inspector says the
+       pixel it holds itself). -->
+  <div class="viewer" aria-live={pictureShown ? null : 'polite'}>
+    {#snippet switcher()}
+      <div class="switch" role="group" aria-label="Show the file as"><button type="button" aria-pressed={!asText} onclick={() => showSource(false)}>Picture</button><button type="button" aria-pressed={asText} onclick={() => showSource(true)}>Source</button></div>
+    {/snippet}
     {#if fileError}<p role="alert" class="problem">{fileError}</p>
+    {:else if picture && !asText}
+      <div class="vhead"><span class="path mono" title={picture.path}>{picture.path}</span><span class="muted">{sizeText(picture.size)}</span>{#if picture.text}{@render switcher()}{/if}<button class="review-copy" aria-label="Copy file" onclick={() => copy(picture.path, 'Path')}>Copy</button></div>
+      {#if picture.src}
+        {#key picture}<div class="room"><PictureView name={picture.path.split('/').pop()} address={picture.src} details={picture.details} alt="Picture in {picture.path}" {place} pixels={picture.pixels} options={pictureOptions} /></div>{/key}
+      {:else if picture.large}<div class="empty-view">This picture is larger than {PICTURE_LIMIT / (1024 * 1024)} MiB, so it is not shown.</div>
+      {:else}<div class="empty-view">This file cannot be shown as a picture: {picture.problem}.</div>{/if}
     {:else if file}
-      <div class="vhead"><span class="path mono" title={file.path}>{file.path}</span><span class="muted">{sizeText(file.size)}{file.binary ? ' · binary' : file.too_large ? '' : ` · ${lines.length} lines`}</span><button class="review-copy" aria-label="Copy file" onclick={() => copy(file.binary || file.too_large ? file.path : file.content, file.binary || file.too_large ? 'Path' : 'File')}>Copy</button></div>
+      <div class="vhead"><span class="path mono" title={file.path}>{file.path}</span><span class="muted">{sizeText(file.size)}{file.binary ? ' · binary' : file.too_large ? '' : ` · ${lines.length} lines`}</span>{#if picture?.text}{@render switcher()}{/if}<button class="review-copy" aria-label="Copy file" onclick={() => copy(file.binary || file.too_large ? file.path : file.content, file.binary || file.too_large ? 'Path' : 'File')}>Copy</button></div>
       {#if file.binary}<div class="empty-view">This file is not text, so it is not shown.</div>
       {:else if file.too_large}<div class="empty-view">This file is larger than 1 MiB, so it is not shown.</div>
       {:else}
@@ -152,6 +210,13 @@
   .link { display: flex; gap: .3rem; padding: .15rem .4rem; }
   .viewer { min-width: 0; display: flex; flex-direction: column; }
   .viewer .problem { padding: .5rem; }
+  /* The file's header and the picture together fit in the tree's 32rem, so the two columns end together. */
+  .room { display: flex; flex-direction: column; height: 29.5rem; min-height: 0; }
+  .switch { display: inline-flex; flex: none; border: 1px solid var(--control-border); border-radius: 6px; overflow: hidden; }
+  .switch button { margin: 0; padding: .1rem .55rem; min-height: 0; border: 0; border-radius: 0; background: var(--bg-raised); box-shadow: none; color: var(--text-main); font-size: .74rem; font-weight: 700; }
+  .switch button + button { border-inline-start: 1px solid var(--control-border); }
+  .switch button[aria-pressed="true"] { background: var(--selection-fill); }
+  .switch button:focus-visible { outline: 2px solid var(--action-primary); outline-offset: -2px; }
   .code { flex: 1; max-height: 30rem; overflow: auto; background: var(--bg-raised); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.55; }
   .code:focus-visible { outline: 2px solid var(--action-primary); }
   /* Keep the row at document height, separate from the capped scrollport. WebKit otherwise clips the gutter's paint. */
@@ -162,5 +227,5 @@
   .muted { color: var(--text-muted); font-size: .74rem; }
   .comment { color: var(--text-muted); } .string { color: var(--ok-text); }
   .number { color: var(--warn-text); } .keyword { color: var(--action-hover); font-weight: 700; }
-  @media (max-width: 640px) { .files { grid-template-columns: minmax(0, 1fr); } .tree { max-height: 14rem; border-inline-end: 0; border-bottom: 1px solid var(--border-subtle); } }
+  @media (max-width: 640px) { .files { grid-template-columns: minmax(0, 1fr); } .room { height: 24rem; } .tree { max-height: 14rem; border-inline-end: 0; border-bottom: 1px solid var(--border-subtle); } }
 </style>

@@ -634,6 +634,13 @@ export async function WorkspaceFile(kind, id, path) {
   if (!file) throw new Error('Requested record or image is unavailable, missing or purged.');
   return structuredClone(file);
 }
+// A picture of the workspace, in workspaceData.pictures by "kind:id:path": { path, size, data } with its bytes in base64.
+export async function WorkspacePicture(kind, id, path) {
+  calls.workspace.push({ call: 'WorkspacePicture', kind, id, path });
+  const picture = workspaceData?.pictures?.[`${kind}:${id}:${path}`];
+  if (!picture) throw new Error('Requested record or image is unavailable, missing or purged.');
+  return structuredClone(picture);
+}
 export async function WorkspaceTranscript(id) {
   calls.workspace.push({ call: 'WorkspaceTranscript', id });
   const text = workspaceData?.casts?.[id];
