@@ -1,17 +1,19 @@
 <script>
   import { tick, untrack } from 'svelte';
-  import { looksLikeSvg, svgDataUri, FIT, fitScale, stepPictureZoom, zoomLabel } from './picture.js';
+  import { FIT, fitScale, stepPictureZoom, zoomLabel } from './picture.js';
 
-  // An SVG file shown as the picture it draws (docs/workspace/student-ide.md, "Editor"): what Graphviz makes of an automaton, for one.
-  // The picture is an <img> from a data: address and nothing else, never the SVG put into the page: the file comes from the student's
-  // container, and an image runs no script and loads nothing from elsewhere. It starts at Fit; the zoom steps are of the picture's own
-  // size, and a picture larger than the room is moved with the scroll bars, the arrow keys or the wheel. Nothing is written anywhere.
+  // A picture file shown as the picture it is (docs/workspace/student-ide.md, "Editor" and "Pictures"): an SVG's (what Graphviz makes of
+  // an automaton, for one), or a PNG's, a JPEG's, a PPM's that a program saved. `address` is a data: address (picture.js, image.js), drawn
+  // by an <img> and nothing else, never the file put into the page: the file comes from the student's container, and an image runs no
+  // script and loads nothing from elsewhere. It starts at Fit; the zoom steps are of the picture's own size, and a picture larger than the
+  // room is moved with the scroll bars, the arrow keys or the wheel. Nothing is written anywhere. `details` says what the file is ("PNG ·
+  // 473 KB"), shown with the picture's size; `onSource`, when the picture has a text, shows it.
   //
   // A file that is being written while it is read (dot writes it, the IDE reads it about 0.3 s after the change) is a picture that cannot
   // be drawn for a moment: that is a short notice, never an error, and the next change of the file draws it again.
   // place is where this tab's picture was when the tab went to the back ({ zoom, left, top }, kept by the editor pane while the tab is open):
   // the picture comes back at that zoom and scrolled there. It is the object of the tab the view was made for, read once.
-  let { name, text, onSource, place: given = {} } = $props();
+  let { name, address = '', details = '', alt = '', onSource = null, place: given = {} } = $props();
   const place = untrack(() => given);
   let region = $state(null);
   let roomWidth = $state(0);
@@ -19,9 +21,7 @@
   let zoom = $state(place.zoom ?? FIT);
   const GAP = 12; // px around the picture
 
-  const svg = $derived(looksLikeSvg(text));
-  const address = $derived(svg ? svgDataUri(text) : '');
-  // The picture shown is the last one that could be drawn: a new text is tried first in an image of its own, off the page, so the one on
+  // The picture shown is the last one that could be drawn: a new address is tried first in an image of its own, off the page, so the one on
   // the page changes only when the new one is ready (no blank moment, no broken image) and keeps its zoom and its place.
   let drawn = $state(null); // { address, width, height }
   let failed = $state(''); // the address that could not be drawn
@@ -40,7 +40,7 @@
     probe.src = next;
     return () => { current = false; probe.onload = null; probe.onerror = null; };
   });
-  const broken = $derived(!svg || failed === address);
+  const broken = $derived(!address || failed === address);
   const shown = $derived(broken ? null : drawn);
 
   const scale = $derived(shown ? (zoom === FIT ? fitScale(shown.width, shown.height, roomWidth - 2 * GAP, roomHeight - 2 * GAP) : zoom) : 1);
@@ -114,6 +114,7 @@
     <button type="button" aria-label="− Zoom out" aria-disabled={!canStep(-1)} title="Zoom out (−)" onclick={() => step(-1)}>−</button>
     <button type="button" aria-label="+ Zoom in" aria-disabled={!canStep(1)} title="Zoom in (+)" onclick={() => step(1)}>+</button>
     <button type="button" aria-label="100 % Actual size" aria-disabled={!shown || (zoom !== FIT && scale === 1)} title="The picture at its own size" onclick={() => zoomTo(1)}>100 %</button>
+    {#if shown && details}<span class="details">{details} · {shown.width} × {shown.height} px</span>{/if}
     {#if shown}<span class="level">{zoomLabel(scale)}</span>{/if}
   </div>
   <!-- The region takes the keyboard so that the arrow keys scroll a picture larger than the room (a scrolling region a keyboard cannot
@@ -123,10 +124,11 @@
     {#if broken}
       <div class="cannot" role="status">
         <p>This file cannot be drawn as a picture yet.</p>
-        <button type="button" onclick={() => onSource?.()}>Show the source</button>
+        {#if onSource}<button type="button" onclick={() => onSource()}>Show the source</button>
+        {:else}<p class="hint">If a program is writing it, it is drawn when the file changes again.</p>{/if}
       </div>
     {:else if shown}
-      <img src={shown.address} alt="Picture drawn by {name}" draggable="false" style:width="{width}px" style:height="{height}px" />
+      <img src={shown.address} alt={alt || `Picture drawn by ${name}`} draggable="false" style:width="{width}px" style:height="{height}px" />
     {/if}
   </div>
 </div>
@@ -138,6 +140,9 @@
   .bar button[aria-disabled="true"] { opacity: .45; cursor: default; }
   .bar button[aria-disabled="true"]:hover { background: var(--transparent); border-color: var(--transparent); color: var(--text-main); }
   .bar button:focus-visible { outline: 2px solid var(--action-primary); outline-offset: -2px; }
+  /* What the file is goes to the right, before the zoom, and gives way first when the pane is narrow. */
+  .details { align-self: center; min-width: 0; margin-left: auto; padding-left: .75rem; overflow: hidden; color: var(--text-muted); font-size: var(--text-sm); text-overflow: ellipsis; white-space: nowrap; }
+  .details + .level { margin-left: 0; }
   .level { align-self: center; margin-left: auto; padding: 0 .75rem; color: var(--text-main); font-family: var(--font-mono); font-size: var(--text-sm); white-space: nowrap; }
   /* The picture is centred while it is smaller than the room (the auto margins), and scrolls from its edges when it is larger. */
   .region { display: flex; flex: 1 1 0; min-height: 0; overflow: auto; background: var(--bg-secondary); }
@@ -147,5 +152,6 @@
   img { display: block; flex: none; max-width: none; margin: auto; background: var(--figure-bg); box-shadow: 0 0 0 1px var(--border-subtle); -webkit-user-drag: none; user-select: none; }
   .cannot { display: flex; flex-direction: column; align-items: center; gap: var(--space-2); margin: auto; color: var(--text-main); text-align: center; }
   .cannot p { margin: 0; }
+  .cannot .hint { color: var(--text-muted); font-size: var(--text-sm); }
   .cannot button { margin: 0; }
 </style>

@@ -450,8 +450,8 @@ func (c *Conn) file(request agentproto.Request) {
 		content, version, err := files.Read(r.Path)
 		c.reply(head, agentproto.Message{Content: &content, Version: version, Size: int64(len(content))}, err)
 	case *agentproto.FSReadBytes:
-		data, version, err := files.ReadBytes(r.Path)
-		c.reply(head, agentproto.Message{Data: data, Version: version, Size: int64(len(data))}, err)
+		data, size, version, err := files.ReadBytes(r.Path, r.Offset, r.Length)
+		c.reply(head, agentproto.Message{Data: data, Version: version, Size: size}, err)
 	case *agentproto.FSWrite:
 		version, current, err := files.Write(r.Path, r.Content, r.BaseVersion)
 		if err != nil {

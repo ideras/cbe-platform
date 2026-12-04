@@ -33,8 +33,10 @@ const (
 
 // Limits of what a request may hold.
 const (
-	// MaxFileBytes is the largest file the editor opens or saves (plan, Appendix A).
+	// MaxFileBytes is the largest file the editor opens or saves (plan, Appendix A), and the largest piece of a file fs.read_bytes sends.
 	MaxFileBytes = 1 << 20
+	// MaxPictureBytes is the largest file fs.read_bytes reads, in pieces of at most MaxFileBytes: a picture the IDE shows.
+	MaxPictureBytes = 10 << 20
 	// MaxTerminals is how many terminals one student may have open at once.
 	MaxTerminals = 4
 	// MaxCommandBytes is the longest command a terminal may be opened with.
@@ -119,11 +121,17 @@ type FSRead struct {
 	Path string `json:"path"`
 }
 
-// FSReadBytes reads any regular file of at most MaxFileBytes as bytes, text or not: a picture a Markdown document shows. The reply
-// has them in Data, which JSON carries as base64, and the file's version. An agent older than this request answers BAD_REQUEST.
+// FSReadBytes reads a piece of any regular file of at most MaxPictureBytes as bytes, text or not: a picture the IDE shows, opened from
+// the file tree or in a Markdown document. The piece is Length bytes from Offset (Length 0 is MaxFileBytes, the most there may be);
+// a larger file is read in pieces, one request each, so that no one message holds up a terminal's output. The reply has the piece in
+// Data, which JSON carries as base64 (fewer bytes at the end of the file, none past it), the whole file's Size, and a Version made of
+// what the file is and when it last changed: a reader that sees it differ between two pieces reads the file again from the start. An
+// agent older than this request answers BAD_REQUEST, and one older than its pieces does too.
 type FSReadBytes struct {
 	Header
-	Path string `json:"path"`
+	Path   string `json:"path"`
+	Offset int64  `json:"offset,omitempty"`
+	Length int64  `json:"length,omitempty"`
 }
 
 // FSWrite replaces a file's content. It fails with CONFLICT unless BaseVersion is the file's version now.
@@ -249,11 +257,23 @@ func abbreviate(text string) string {
 	return strings.ToValidUTF8(text, "?")
 }
 
-func (r *FSList) Validate() error      { return CheckPath(r.Path) }
-func (r *FSMkdir) Validate() error     { return needPath(r.Path) }
-func (r *FSDelete) Validate() error    { return needPath(r.Path) }
-func (r *FSRead) Validate() error      { return needPath(r.Path) }
-func (r *FSReadBytes) Validate() error { return needPath(r.Path) }
+func (r *FSList) Validate() error   { return CheckPath(r.Path) }
+func (r *FSMkdir) Validate() error  { return needPath(r.Path) }
+func (r *FSDelete) Validate() error { return needPath(r.Path) }
+func (r *FSRead) Validate() error   { return needPath(r.Path) }
+
+func (r *FSReadBytes) Validate() error {
+	if err := needPath(r.Path); err != nil {
+		return err
+	}
+	if r.Offset < 0 || r.Offset > MaxPictureBytes {
+		return bad("the offset must be between 0 and %d", MaxPictureBytes)
+	}
+	if r.Length < 0 || r.Length > MaxFileBytes {
+		return bad("the length must be between 0 and %d", MaxFileBytes)
+	}
+	return nil
+}
 
 func (r *FSWrite) Validate() error {
 	if err := needPath(r.Path); err != nil {
@@ -369,7 +389,7 @@ type Message struct {
 	Code    string `json:"code,omitempty"`
 	Message string `json:"message,omitempty"`
 
-	// fs.list, fs.read, fs.read_bytes, fs.write, fs.create. Data is the file of fs.read_bytes (base64 in JSON).
+	// fs.list, fs.read, fs.read_bytes, fs.write, fs.create. Data is the piece of fs.read_bytes (base64 in JSON), and Size its whole file's.
 	Entries []Entry `json:"entries,omitempty"`
 	Content *string `json:"content,omitempty"`
 	Data    []byte  `json:"data,omitempty"`

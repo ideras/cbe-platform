@@ -213,7 +213,7 @@ func TestTheRelayWorksTheFilesAndRunsTheButtons(t *testing.T) {
 	if !ok(read) || read["content"] != starterFiles["notes.txt"] {
 		t.Fatalf("read = %v", read)
 	}
-	// A picture a Markdown document shows is read as bytes: JSON carries them as base64, through the relay as the agent sent them.
+	// A picture is read as bytes, in pieces: JSON carries them as base64, through the relay as the agent sent them.
 	picture := "\x89PNG\r\n\x1a\n\x00\xff\xfe"
 	if err := os.WriteFile(filepath.Join(f.runner.Work(login.SessionID), "dfa.png"), []byte(picture), 0o644); err != nil {
 		t.Fatal(err)
@@ -224,6 +224,13 @@ func TestTheRelayWorksTheFilesAndRunsTheButtons(t *testing.T) {
 	raw := c.Call(map[string]any{"type": "fs.read_bytes", "path": "dfa.png"})
 	if !ok(raw) || raw["data"] != base64.StdEncoding.EncodeToString([]byte(picture)) || raw["size"] != float64(len(picture)) {
 		t.Fatalf("fs.read_bytes = %v", raw)
+	}
+	piece := c.Call(map[string]any{"type": "fs.read_bytes", "path": "dfa.png", "offset": 8, "length": 2})
+	if !ok(piece) || piece["data"] != base64.StdEncoding.EncodeToString([]byte(picture[8:10])) || piece["size"] != float64(len(picture)) || piece["version"] != raw["version"] {
+		t.Fatalf("a piece of fs.read_bytes = %v", piece)
+	}
+	if past := c.Call(map[string]any{"type": "fs.read_bytes", "path": "dfa.png", "offset": 2 << 20}); !ok(past) || past["data"] != nil {
+		t.Fatalf("fs.read_bytes past the end = %v", past)
 	}
 	if outside := c.Call(map[string]any{"type": "fs.read_bytes", "path": "../../etc/passwd"}); code(outside) != "BAD_PATH" {
 		t.Fatalf("fs.read_bytes outside /work = %v", outside)

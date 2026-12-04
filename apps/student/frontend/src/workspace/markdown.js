@@ -8,7 +8,6 @@
 
 import { sanitizeWith } from '../../../../../shared/exam/sanitize.js';
 import { dirname } from './paths.js';
-import { looksLikeSvg, svgDataUri } from './picture.js';
 
 // A file shown as a document: its name ends in .md or .markdown, in any case.
 export const isMarkdownPath = path => /\.(md|markdown)$/i.test(String(path ?? ''));
@@ -38,7 +37,7 @@ const documentRules = {
 
 const decode = text => { try { return decodeURIComponent(text); } catch { return null; } };
 const scheme = /^[a-z][a-z0-9+.-]*:/i;
-const dataPicture = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
+const dataPicture = /^data:image\/(?:png|jpeg|gif|webp|bmp);base64,[A-Za-z0-9+/]+={0,2}$/;
 
 // Where an address written in the document at `from` leads:
 //   { kind: 'anchor', anchor }        a heading of the same document ('' is its top)
@@ -70,47 +69,6 @@ export function resolveAddress(from, address) {
   const path = parts.join('/');
   if (path === '' || decoded.endsWith('/')) return { kind: 'folder', path };
   return { kind: 'file', path, anchor };
-}
-
-// The kind of picture its first bytes say it is, or ''.
-export function pictureType(bytes) {
-  const b = bytes ?? [];
-  const starts = (...head) => head.every((value, i) => b[i] === value);
-  if (starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return 'image/png';
-  if (starts(0xff, 0xd8, 0xff)) return 'image/jpeg';
-  if (starts(0x47, 0x49, 0x46, 0x38) && (b[4] === 0x37 || b[4] === 0x39) && b[5] === 0x61) return 'image/gif';
-  if (starts(0x52, 0x49, 0x46, 0x46) && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return 'image/webp';
-  return '';
-}
-
-const base64 = /^[A-Za-z0-9+/]*={0,2}$/;
-const fromBase64 = data => { const text = atob(data); const bytes = new Uint8Array(text.length); for (let i = 0; i < text.length; i += 1) bytes[i] = text.charCodeAt(i); return bytes; };
-
-// The address a picture is drawn from, made from the bytes the agent sent (fs.read_bytes, base64): { src } for a PNG, a JPEG, a GIF, a
-// WebP or an SVG, else { problem }.
-export function pictureFromData(data) {
-  const text = String(data ?? '');
-  if (text === '') return { problem: 'the file is empty' };
-  if (text.length % 4 !== 0 || !base64.test(text)) return { problem: 'it could not be read' };
-  const bytes = fromBase64(text);
-  const type = pictureType(bytes);
-  if (type) return { src: `data:${type};base64,${text}` };
-  const svg = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-  if (looksLikeSvg(svg)) return { src: svgDataUri(svg) };
-  return { problem: 'it is not a PNG, JPEG, GIF, WebP or SVG picture' };
-}
-
-// What a picture that could not be read says, from the agent's answer.
-export function pictureProblem(reply) {
-  switch (reply?.code) {
-    case 'NOT_FOUND': return 'the file is not in the workspace';
-    case 'TOO_LARGE': return 'the file is larger than 1 MiB';
-    case 'BINARY': return 'it is not an SVG picture';
-    case 'BAD_PATH': return 'that is not a file';
-    // An image built before the agent could send bytes: its agent does not know fs.read_bytes. Its SVG pictures still show.
-    case 'BAD_REQUEST': return 'this workspace can show SVG pictures only';
-    default: return reply?.message ? String(reply.message) : 'it could not be read';
-  }
 }
 
 // The document's HTML, as the page shows it: sanitized, its headings marked with data-anchor, its links and pictures without their

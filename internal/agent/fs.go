@@ -247,19 +247,83 @@ func (f *FS) Read(rel string) (content string, ver string, err error) {
 	return string(data), version(data), nil
 }
 
-// ReadBytes reads a regular file of at most MaxFileBytes, text or not, through any symbolic link that stays inside /work: a picture
-// a Markdown document in the workspace shows. A file that is too large is TOO_LARGE.
-func (f *FS) ReadBytes(rel string) (data []byte, ver string, err error) {
+// ReadBytes reads a piece of a regular file of at most MaxPictureBytes, text or not, through any symbolic link that stays inside /work:
+// a picture the IDE shows. The piece is length bytes from offset (MaxFileBytes when length is 0 or more than that), fewer at the end of
+// the file and none past it; size is the whole file's. The version says which file it is and when it last changed (its inode, its size
+// and its times), so that a reader who takes a large file in pieces knows when it changed between two of them: hashing the whole file for
+// each piece would read it once a piece. A file that changes while its piece is read is read again; one that keeps changing is CONFLICT,
+// and the reader asks again after its next change. A file that is too large is TOO_LARGE.
+func (f *FS) ReadBytes(rel string, offset, length int64) (data []byte, size int64, ver string, err error) {
+	if length <= 0 || length > agentproto.MaxFileBytes {
+		length = agentproto.MaxFileBytes
+	}
 	fd, err := f.open(rel, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
 	if err != nil {
-		return nil, "", mapErrno(err)
+		return nil, 0, "", mapErrno(err)
 	}
 	defer unix.Close(fd)
-	data, err = readRegular(fd)
-	if err != nil {
-		return nil, "", err
+	for range 3 {
+		before, err := statRegular(fd)
+		if err != nil {
+			return nil, 0, "", err
+		}
+		if before.Size > agentproto.MaxPictureBytes {
+			return nil, 0, "", agentproto.Errorf(agentproto.CodeTooLarge, "the file is larger than %d MiB, which the IDE does not show", agentproto.MaxPictureBytes>>20)
+		}
+		data, err := readAt(fd, offset, min(length, max(0, before.Size-offset)))
+		if err != nil {
+			return nil, 0, "", err
+		}
+		var after unix.Stat_t
+		if err := unix.Fstat(fd, &after); err != nil {
+			return nil, 0, "", mapErrno(err)
+		}
+		if statVersion(&after) == statVersion(&before) {
+			return data, before.Size, statVersion(&before), nil
+		}
 	}
-	return data, version(data), nil
+	return nil, 0, "", agentproto.Errorf(agentproto.CodeConflict, "the file kept changing while it was read")
+}
+
+// readAt reads up to n bytes of an open file from offset: fewer when the file ends first.
+func readAt(fd int, offset, n int64) ([]byte, error) {
+	data := make([]byte, n)
+	read := 0
+	for int64(read) < n {
+		count, err := unix.Pread(fd, data[read:], offset+int64(read))
+		if err == unix.EINTR {
+			continue
+		}
+		if err != nil {
+			return nil, mapErrno(err)
+		}
+		if count == 0 {
+			break
+		}
+		read += count
+	}
+	return data[:read], nil
+}
+
+// statVersion is the version of a file read in pieces: the file (its inode) and its content as the kernel last saw it change.
+func statVersion(st *unix.Stat_t) string {
+	return fmt.Sprintf("stat:%x:%x:%x:%x", st.Ino, st.Size, st.Mtim.Nano(), st.Ctim.Nano())
+}
+
+// statRegular says what an open file is, which must be a regular file.
+func statRegular(fd int) (unix.Stat_t, error) {
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return st, mapErrno(err)
+	}
+	switch st.Mode & unix.S_IFMT {
+	case unix.S_IFREG:
+		return st, nil
+	case unix.S_IFDIR:
+		return st, agentproto.Errorf(agentproto.CodeBadPath, "that is a folder, not a file")
+	default:
+		return st, agentproto.Errorf(agentproto.CodeBadPath, "that is not a regular file")
+	}
 }
 
 // readText reads an open file, which must be a regular file holding UTF-8 text without NUL bytes, of at most MaxFileBytes.
@@ -276,16 +340,9 @@ func readText(fd int) ([]byte, error) {
 
 // readRegular reads an open file, which must be a regular file of at most MaxFileBytes.
 func readRegular(fd int) ([]byte, error) {
-	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
-		return nil, mapErrno(err)
-	}
-	switch st.Mode & unix.S_IFMT {
-	case unix.S_IFREG:
-	case unix.S_IFDIR:
-		return nil, agentproto.Errorf(agentproto.CodeBadPath, "that is a folder, not a file")
-	default:
-		return nil, agentproto.Errorf(agentproto.CodeBadPath, "that is not a regular file")
+	st, err := statRegular(fd)
+	if err != nil {
+		return nil, err
 	}
 	if st.Size > agentproto.MaxFileBytes {
 		return nil, agentproto.Errorf(agentproto.CodeTooLarge, "the file is larger than %d bytes, which the editor does not open", agentproto.MaxFileBytes)
