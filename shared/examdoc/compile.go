@@ -133,6 +133,12 @@ type section struct {
 	nodes   []ast.Node
 }
 
+// markdownExtensions are what the platform's Markdown reads beyond CommonMark: GitHub's tables (alignment as an align attribute)
+// and strikethrough. An exam's text and a workspace document (RenderDocument) read the same Markdown.
+func markdownExtensions() []goldmark.Extender {
+	return []goldmark.Extender{extension.NewTable(extension.WithTableCellAlignMethod(extension.TableCellAlignAttribute)), extension.Strikethrough}
+}
+
 // newMarkdown builds the Markdown reader of the compiler. With headingAttributes, {#id points=N} at the end of a heading is read
 // as its attributes: that is how an exercise or item gets its ID and points, and a workspace exam has neither.
 func (c *compiler) newMarkdown(headingAttributes bool) goldmark.Markdown {
@@ -141,7 +147,7 @@ func (c *compiler) newMarkdown(headingAttributes bool) goldmark.Markdown {
 		options = append(options, parser.WithHeadingAttribute())
 	}
 	return goldmark.New(
-		goldmark.WithExtensions(extension.NewTable(extension.WithTableCellAlignMethod(extension.TableCellAlignAttribute)), extension.Strikethrough),
+		goldmark.WithExtensions(markdownExtensions()...),
 		goldmark.WithParserOptions(options...),
 		goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(slotRenderer{}, 50), util.Prioritized(pictureRenderer{c.pictures}, 50))),
 	)

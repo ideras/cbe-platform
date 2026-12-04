@@ -7,8 +7,10 @@
   import { basename, dirname } from './paths.js';
   import { ZOOMS, DEFAULT_ZOOM, stepZoom } from './sizes.js';
   import { isSvgPath, looksLikeSvg } from './picture.js';
+  import { isMarkdownPath } from './markdown.js';
   import { access, sizing, sizeTheme, accessConfig } from './editor-store.js';
   import PictureView from './PictureView.svelte';
+  import MarkdownView from './MarkdownView.svelte';
   import MenuButton from './MenuButton.svelte';
   import RichText from '../RichText.svelte';
   import { INSTRUCTIONS } from './model.js';
@@ -23,9 +25,11 @@
   // `onClose` closes one tab, `onCloseMany` several (the ⋯ menu's Close all, Close others and Close saved), and `onMove` sends one to the
   // other pane. The exam's instructions are a tab too (`instructions`, their HTML): read-only, shown as the exam's text and not in the
   // editor, sized by the pane's A− and A+, and never closed by Close all, Close others or Close saved. `instructionsOpen` says whether they
-  // are open in a pane, and `onOpenInstructions` opens them again (an empty pane offers it).
+  // are open in a pane, and `onOpenInstructions` opens them again (an empty pane offers it). A Markdown file is shown as a document, made
+  // HTML by `renderMarkdown` (the application's); `onOpenFile` opens the file one of its links leads to.
   let { model, store, paneId, tabs, allTabs = tabs, activePath, readOnly, side = '', used = true, canMove = false,
     instructions = '', instructionsOpen = true, onOpenInstructions = () => {},
+    renderMarkdown = async () => '', onOpenFile = () => {},
     onClose, onCloseMany = () => {}, onMove = () => {} } = $props();
   let host = $state(null);
   let view;
@@ -41,6 +45,7 @@
   const active = $derived(tabs.find(tab => tab.path === activePath) ?? null);
   const showing = $derived(active?.state === 'ready');
   let picture = $state(null);
+  let documentView = $state(null);
   const label = tab => tab.path === INSTRUCTIONS ? 'Instructions'
     : allTabs.some(other => other.id !== tab.id && basename(other.path) === basename(tab.path)) ? `${basename(tab.path)} (${dirname(tab.path) || '/'})` : basename(tab.path);
   // The instructions: shown while their tab is in front, and kept on the page while it is in this pane, so they stay where they were scrolled.
@@ -63,7 +68,7 @@
   const zoom = delta => { zoomIndex = stepZoom(zoomIndex, delta); };
   $effect(() => { zoomIndex; if (view) tick().then(resize); });
   // A click leaves the focus where the student was working (the editor); a key press on the button keeps it on the button.
-  const zoomClick = (delta, event) => { zoom(delta); if (event.detail > 0) (instructionsShown ? reading : view)?.focus(); };
+  const zoomClick = (delta, event) => { zoom(delta); if (event.detail > 0) (instructionsShown ? reading : documentShown ? documentView : view)?.focus(); };
 
   // The tab in front changes: the pane lets go of the one that was, and shows the state of the one that is (taken from the other pane when
   // the tab was just moved from there).
@@ -96,31 +101,37 @@
   const views = untrack(() => store.views); // the pane keeps the same editor store for its lifetime
   const placeOf = id => { if (!store.pictures.has(id)) store.pictures.set(id, {}); return store.pictures.get(id); };
   const activeSvg = $derived(activePath !== null && isSvgPath(activePath));
+  const activeMarkdown = $derived(activePath !== null && isMarkdownPath(activePath));
   const activeVersion = $derived(active?.version ?? '');
   const activeSaved = $derived(active?.savedText ?? '');
   const activeDirty = $derived(active?.dirty ?? false);
   const activeView = $derived(activeId === null ? undefined : views.get(activeId));
-  // What the picture draws: the editor's text, so that edits not yet saved show too; it is read again when the file changes (a dot that
-  // made it again, a reload), when it is saved and when the view changes, and from the tab's primitives only, never at every snapshot.
-  const pictureText = $derived.by(() => {
-    if (!activeSvg || activeState !== 'ready') return '';
+  // What the picture or the document shows: the editor's text, so that edits not yet saved show too; it is read again when the file changes
+  // (a dot that made it again, a reload), when it is saved and when the view changes, and from the tab's primitives only, never at every
+  // snapshot.
+  const frontText = $derived.by(() => {
+    if (!(activeSvg || activeMarkdown) || activeState !== 'ready') return '';
     const id = activeId;
     const saved = activeSaved;
     activeVersion; activeDirty; activeView;
     return untrack(() => model.buffers.get(id)?.text() ?? saved);
   });
-  const pictureLike = $derived(looksLikeSvg(pictureText));
+  const pictureLike = $derived(activeSvg && looksLikeSvg(frontText));
   // A file that looks like an SVG opens as a picture, and stays one when it is half written for a moment.
   const pictureShown = $derived(activeSvg && activeState === 'ready' && (activeView === 'picture' || (activeView === undefined && pictureLike)));
   const choosing = $derived(activeSvg && activeState === 'ready' && (pictureLike || activeView === 'picture'));
   $effect(() => { if (pictureShown && untrack(() => !views.has(activeId))) views.set(activeId, 'picture'); });
+  // A Markdown file opens as its document, unless it is empty (a file just made, to be written): that one opens in the editor, and stays
+  // there while the student writes it, until they choose Preview.
+  const documentShown = $derived(activeMarkdown && activeState === 'ready' && (activeView === 'preview' || (activeView === undefined && frontText.trim() !== '')));
+  $effect(() => { if (documentShown && untrack(() => !views.has(activeId))) views.set(activeId, 'preview'); });
 
   // Showing the other view puts the keyboard in it.
   async function choose(mode) {
     if (activeId === null) return;
     views.set(activeId, mode);
     await tick();
-    if (mode === 'picture') picture?.focus(); else view?.focus();
+    if (mode === 'picture') picture?.focus(); else if (mode === 'preview') documentView?.focus(); else view?.focus();
   }
 
   $effect(() => { const locked = readOnly; if (view) view.dispatch({ effects: access.reconfigure(accessConfig(locked)) }); });
@@ -150,8 +161,8 @@
   export function focus() {
     const front = model.panes.find(pane => pane.id === paneId)?.active ?? null;
     if (front === INSTRUCTIONS) { requestAnimationFrame(() => tick().then(() => reading?.focus())); return; }
-    if (!pictureShown && !isSvgPath(front ?? '')) { view?.focus(); return; }
-    requestAnimationFrame(() => tick().then(() => { if (pictureShown) picture?.focus(); else view?.focus(); }));
+    if (!pictureShown && !documentShown && !isSvgPath(front ?? '') && !isMarkdownPath(front ?? '')) { view?.focus(); return; }
+    requestAnimationFrame(() => tick().then(() => { if (pictureShown) picture?.focus(); else if (documentShown) documentView?.focus(); else view?.focus(); }));
   }
 
   // The tab with the keyboard is the one in front (the arrows bring the next one to the front), so Ctrl+W, which the page takes wherever
@@ -204,6 +215,11 @@
         <button type="button" aria-pressed={pictureShown} onclick={() => choose('picture')}>Picture</button>
         <button type="button" aria-pressed={!pictureShown} onclick={() => choose('source')}>Source</button>
       </div>
+    {:else if activeMarkdown && activeState === 'ready'}
+      <div class="views" role="group" aria-label="Show {basename(active.path)} as">
+        <button type="button" aria-pressed={documentShown} title="The document, as it reads" onclick={() => choose('preview')}>Preview</button>
+        <button type="button" aria-pressed={!documentShown} title="The Markdown text, to edit it" onclick={() => choose('source')}>Source</button>
+      </div>
     {/if}
     <!-- The names start with what is drawn on the buttons, as WCAG's "label in name" asks (a person who says "A plus" to a voice control must reach it).
          They size the code text, so a picture, which has its own zoom, does not show them. -->
@@ -234,10 +250,16 @@
     <!-- The picture and the editor lie one over the other, and the one not shown keeps its place (the editor its scroll, the picture its zoom),
          out of sight and out of reach. -->
     <div class="stage" hidden={!showing}>
-      <div class="host" class:behind={pictureShown} bind:this={host}></div>
+      <div class="host" class:behind={pictureShown || documentShown} bind:this={host}></div>
       {#if choosing || pictureShown}
         {#key activeId}
-          <div class="front" class:behind={!pictureShown}><PictureView bind:this={picture} name={basename(activePath)} text={pictureText} place={placeOf(activeId)} onSource={() => choose('source')} /></div>
+          <div class="front" class:behind={!pictureShown}><PictureView bind:this={picture} name={basename(activePath)} text={frontText} place={placeOf(activeId)} onSource={() => choose('source')} /></div>
+        {/key}
+      {/if}
+      {#if documentShown}
+        {#key activeId}
+          <div class="front"><MarkdownView bind:this={documentView} {model} path={activePath} text={frontText} render={renderMarkdown} place={placeOf(activeId)}
+            anchors={store.anchors} onOpen={onOpenFile} onSource={() => choose('source')} /></div>
         {/key}
       {/if}
     </div>

@@ -10,8 +10,9 @@ import { loadLanguage } from '../languages.js';
 import { languageOf } from './paths.js';
 
 // What the editor panes share about the open files. Each pane has a CodeMirror editor of its own and shows the tab in front of it there;
-// what a tab is (its editor state with its undo history and its cursor, where it was scrolled, and for an SVG whether it shows its picture
-// or its source, and the picture's zoom and scroll) is kept here, by tab id, so a tab moved to the other pane is where it was left.
+// what a tab is (its editor state with its undo history and its cursor, where it was scrolled, for an SVG whether it shows its picture or
+// its source, and the picture's zoom and scroll, and for a Markdown file whether it shows its document or its source, and where the document
+// was scrolled) is kept here, by tab id, so a tab moved to the other pane is where it was left.
 //
 // The rule that keeps an edit from being lost on the way: a tab's state is the state of the editor that shows it now, or the one kept here
 // when none does. A pane that takes a tab the other pane still shows takes its state from that pane's editor (what is kept here may be
@@ -35,8 +36,9 @@ export class EditorStore {
     this.languages = new Map(); // tab id -> its language's extension, for a state made again
     this.buffers = new Map(); // tab id -> the buffer registered with the model
     this.showing = new Map(); // tab id -> the EditorView that shows it now
-    this.views = new SvelteMap(); // tab id -> 'picture' | 'source'
-    this.pictures = new Map(); // tab id -> { zoom, left, top } of its picture
+    this.views = new SvelteMap(); // tab id -> 'picture' | 'source' for an SVG, 'preview' | 'source' for a Markdown file
+    this.pictures = new Map(); // tab id -> { zoom, left, top } of its picture, or { top } of its document
+    this.anchors = new SvelteMap(); // path -> the heading a document's link asked for, until that document is shown
     this.zooms = new WeakMap(); // EditorView -> its pane's zoom(delta): the keys of a state go to the pane that shows it
     this.instructionsScroll = 0; // where the instructions' tab was scrolled, in whichever pane
   }

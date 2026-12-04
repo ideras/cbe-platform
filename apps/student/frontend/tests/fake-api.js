@@ -1,4 +1,5 @@
 import { FakeWorkspaceServer } from './fake-workspace-server.js';
+import { renderMarkdown } from './fake-markdown.js';
 let alertListener = () => {};
 export function OnFocusAlert(listener) { alertListener = listener; return () => alertListener = () => {}; }
 export async function AcknowledgeRules() { record('AcknowledgeRules'); state.rules_accepted = true; }
@@ -228,12 +229,25 @@ export async function WorkspaceInput(term, data) {
   if (!workspaceServer || state.workspace?.connection !== 'connected') throw Error('The workspace is not connected.');
   workspaceServer.input(term, data);
 }
+// The application's Markdown (shared/examdoc) is stood in for by a small renderer; markdownFailure makes it refuse, as for a file
+// that is not UTF-8.
+let markdownFailure = '';
+const markdownSources = [];
+export async function RenderMarkdown(source) {
+  record('RenderMarkdown');
+  markdownSources.push(source);
+  if (markdownFailure) throw new Error(markdownFailure);
+  return renderMarkdown(source);
+}
 export async function WorkspaceReconnect() { record('WorkspaceReconnect'); window.__studentHarness.workspaceConnection('connected'); }
 const base64 = bytes => { let text = ''; for (const byte of bytes) text += String.fromCharCode(byte); return btoa(text); };
 window.__studentHarness = {
   // Makes the exam a workspace exam. `files` is the project; the page then loads an IDE in place of exercises.
   useWorkspace({ files = {}, terminal = true, canRun = true, canCheck = true, instructions = '<p>Build the program and make <code>make check</code> pass.</p>',
     todos = [{ id: 't1', text_html: 'Implement <code>push_front</code>', points: 10 }, { id: 't2', text_html: 'Add a test of your own' }], done = {} } = {}) {
+    // A file given as { base64 } is bytes (a PNG, a program), as the tests cannot send a Uint8Array into the page.
+    const bytes = value => Uint8Array.from(atob(value.base64), c => c.charCodeAt(0));
+    files = Object.fromEntries(Object.entries(files).map(([path, value]) => [path, typeof value === 'string' ? value : bytes(value)]));
     workspaceServer = new FakeWorkspaceServer({ files, terminal, canRun, canCheck });
     workspaceServer.onMessage = message => { for (const listener of messageListeners) listener(JSON.stringify(message)); };
     workspaceServer.onOutput = (term, bytes) => { for (const listener of outputListeners) listener({ term, data: base64(bytes) }); };
@@ -242,6 +256,8 @@ window.__studentHarness = {
       status: { state: 'running', last_snapshot_at: '2035-01-02T03:00:00Z', deadline_at: '2035-01-02T04:00:00Z', seconds_left: 3600, agent_restarts: 0, terminal } };
   },
   get workspaceServer() { return workspaceServer; },
+  markdownFailure(value) { markdownFailure = value; },
+  get markdownSources() { return [...markdownSources]; },
   workspaceConnection(name, note = '') {
     const w = state.workspace; if (!w) return;
     const wasConnected = w.connection === 'connected';

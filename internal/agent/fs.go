@@ -247,8 +247,35 @@ func (f *FS) Read(rel string) (content string, ver string, err error) {
 	return string(data), version(data), nil
 }
 
+// ReadBytes reads a regular file of at most MaxFileBytes, text or not, through any symbolic link that stays inside /work: a picture
+// a Markdown document in the workspace shows. A file that is too large is TOO_LARGE.
+func (f *FS) ReadBytes(rel string) (data []byte, ver string, err error) {
+	fd, err := f.open(rel, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
+	if err != nil {
+		return nil, "", mapErrno(err)
+	}
+	defer unix.Close(fd)
+	data, err = readRegular(fd)
+	if err != nil {
+		return nil, "", err
+	}
+	return data, version(data), nil
+}
+
 // readText reads an open file, which must be a regular file holding UTF-8 text without NUL bytes, of at most MaxFileBytes.
 func readText(fd int) ([]byte, error) {
+	data, err := readRegular(fd)
+	if err != nil {
+		return nil, err
+	}
+	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+		return nil, agentproto.Errorf(agentproto.CodeBinary, "the file is not UTF-8 text, so the editor cannot open it")
+	}
+	return data, nil
+}
+
+// readRegular reads an open file, which must be a regular file of at most MaxFileBytes.
+func readRegular(fd int) ([]byte, error) {
 	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil {
 		return nil, mapErrno(err)
@@ -280,9 +307,6 @@ func readText(fd int) ([]byte, error) {
 			return nil, agentproto.Errorf(agentproto.CodeTooLarge, "the file is larger than %d bytes, which the editor does not open", agentproto.MaxFileBytes)
 		}
 		data = append(data, buffer[:n]...)
-	}
-	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
-		return nil, agentproto.Errorf(agentproto.CodeBinary, "the file is not UTF-8 text, so the editor cannot open it")
 	}
 	return data, nil
 }

@@ -60,6 +60,7 @@ export class WorkspaceModel {
     this.lastSubmit = null;
     this.size = { cols: 100, rows: 24 };
     this.buffers = new Map(); // tab id -> { text(), replace(text) } of the open editors
+    this.fileListeners = new Set(); // who hears each fs.event as it comes (a document's pictures)
     this.tabSeq = 0;
     this.sinks = new Map(); // term -> { write(bytes), reset() } of the open terminal views
     this.held = new Map(); // term -> output that came before its view did
@@ -596,7 +597,12 @@ export class WorkspaceModel {
     }
   }
 
+  // A view that shows files the model does not hold (a document's pictures) hears every change, as it comes; the call returns the way
+  // to stop hearing them.
+  onFileEvent(listener) { this.fileListeners.add(listener); return () => this.fileListeners.delete(listener); }
+
   fileEvent(event) {
+    for (const listener of this.fileListeners) { try { listener(event); } catch { /* a view's mistake is not the model's */ } }
     const path = event.path ?? '';
     if (event.kind === 'overflow') {
       for (const [folder, state] of this.folders) if (state.loaded) this.pendingFolders.add(folder);

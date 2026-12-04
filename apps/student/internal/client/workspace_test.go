@@ -102,6 +102,8 @@ func (f *fakeWorkspace) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			} else {
 				reply["content"], reply["version"] = "hello", "sha256:abc"
 			}
+		case "fs.read_bytes":
+			reply["data"], reply["version"], reply["size"] = "iVBORw==", "sha256:png", 4
 		case "pty.open":
 			reply["term"] = 1
 		}
@@ -238,6 +240,11 @@ func TestTheLinkConnectsWithTheTokenAndAnswersRequests(t *testing.T) {
 	if err != nil || !strings.Contains(reply, `"code":"NOT_FOUND"`) {
 		t.Errorf("reply = %q, %v", reply, err)
 	}
+	// A picture a Markdown document shows is read as bytes.
+	reply, err = link.call(`{"type":"fs.read_bytes","path":"docs/dfa.png"}`)
+	if err != nil || !strings.Contains(reply, `"data":"iVBORw=="`) {
+		t.Errorf("reply = %q, %v", reply, err)
+	}
 	// The page cannot send what the workspace does not take, and nothing of that kind leaves the application.
 	for _, bad := range []string{`not json`, `[]`, `null`, `{}`, `{"type":7}`, `{"type":"agent.hello"}`, `{"type":"ws.status"}`, `{"type":"fs.chmod","path":"a"}`, `{"type":"pty.open","cmd":"x"}`[:0] + `{"type":"exec"}`} {
 		if _, err := link.call(bad); err == nil {
@@ -247,7 +254,7 @@ func TestTheLinkConnectsWithTheTokenAndAnswersRequests(t *testing.T) {
 	f.mu.Lock()
 	sent := len(f.requests)
 	f.mu.Unlock()
-	if sent != 2 {
+	if sent != 3 {
 		t.Errorf("the server got %d requests", sent)
 	}
 }

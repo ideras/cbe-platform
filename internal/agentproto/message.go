@@ -86,24 +86,25 @@ func (h *Header) Head() *Header { return h }
 
 // Message types.
 const (
-	TypeFSList     = "fs.list"
-	TypeFSRead     = "fs.read"
-	TypeFSWrite    = "fs.write"
-	TypeFSCreate   = "fs.create"
-	TypeFSMkdir    = "fs.mkdir"
-	TypeFSRename   = "fs.rename"
-	TypeFSDelete   = "fs.delete"
-	TypeFSEvent    = "fs.event"
-	TypePTYOpen    = "pty.open"
-	TypePTYAttach  = "pty.attach"
-	TypePTYList    = "pty.list"
-	TypePTYResize  = "pty.resize"
-	TypePTYClose   = "pty.close"
-	TypePTYExit    = "pty.exit"
-	TypePing       = "agent.ping"
-	TypeHello      = "agent.hello"
-	TypeHeartbeat  = "agent.hb"
-	TypeSessionErr = "agent.error"
+	TypeFSList      = "fs.list"
+	TypeFSRead      = "fs.read"
+	TypeFSReadBytes = "fs.read_bytes"
+	TypeFSWrite     = "fs.write"
+	TypeFSCreate    = "fs.create"
+	TypeFSMkdir     = "fs.mkdir"
+	TypeFSRename    = "fs.rename"
+	TypeFSDelete    = "fs.delete"
+	TypeFSEvent     = "fs.event"
+	TypePTYOpen     = "pty.open"
+	TypePTYAttach   = "pty.attach"
+	TypePTYList     = "pty.list"
+	TypePTYResize   = "pty.resize"
+	TypePTYClose    = "pty.close"
+	TypePTYExit     = "pty.exit"
+	TypePing        = "agent.ping"
+	TypeHello       = "agent.hello"
+	TypeHeartbeat   = "agent.hb"
+	TypeSessionErr  = "agent.error"
 )
 
 // FSList lists one folder.
@@ -114,6 +115,13 @@ type FSList struct {
 
 // FSRead reads a text file of at most MaxFileBytes. The reply has its content and its version.
 type FSRead struct {
+	Header
+	Path string `json:"path"`
+}
+
+// FSReadBytes reads any regular file of at most MaxFileBytes as bytes, text or not: a picture a Markdown document shows. The reply
+// has them in Data, which JSON carries as base64, and the file's version. An agent older than this request answers BAD_REQUEST.
+type FSReadBytes struct {
 	Header
 	Path string `json:"path"`
 }
@@ -189,19 +197,20 @@ type PTYClose struct {
 type Ping struct{ Header }
 
 var requests = map[string]func() Request{
-	TypeFSList:    func() Request { return new(FSList) },
-	TypeFSRead:    func() Request { return new(FSRead) },
-	TypeFSWrite:   func() Request { return new(FSWrite) },
-	TypeFSCreate:  func() Request { return new(FSCreate) },
-	TypeFSMkdir:   func() Request { return new(FSMkdir) },
-	TypeFSRename:  func() Request { return new(FSRename) },
-	TypeFSDelete:  func() Request { return new(FSDelete) },
-	TypePTYOpen:   func() Request { return new(PTYOpen) },
-	TypePTYAttach: func() Request { return new(PTYAttach) },
-	TypePTYList:   func() Request { return new(PTYList) },
-	TypePTYResize: func() Request { return new(PTYResize) },
-	TypePTYClose:  func() Request { return new(PTYClose) },
-	TypePing:      func() Request { return new(Ping) },
+	TypeFSList:      func() Request { return new(FSList) },
+	TypeFSRead:      func() Request { return new(FSRead) },
+	TypeFSReadBytes: func() Request { return new(FSReadBytes) },
+	TypeFSWrite:     func() Request { return new(FSWrite) },
+	TypeFSCreate:    func() Request { return new(FSCreate) },
+	TypeFSMkdir:     func() Request { return new(FSMkdir) },
+	TypeFSRename:    func() Request { return new(FSRename) },
+	TypeFSDelete:    func() Request { return new(FSDelete) },
+	TypePTYOpen:     func() Request { return new(PTYOpen) },
+	TypePTYAttach:   func() Request { return new(PTYAttach) },
+	TypePTYList:     func() Request { return new(PTYList) },
+	TypePTYResize:   func() Request { return new(PTYResize) },
+	TypePTYClose:    func() Request { return new(PTYClose) },
+	TypePing:        func() Request { return new(Ping) },
 }
 
 func bad(format string, args ...any) error { return Errorf(CodeBadRequest, format, args...) }
@@ -240,10 +249,11 @@ func abbreviate(text string) string {
 	return strings.ToValidUTF8(text, "?")
 }
 
-func (r *FSList) Validate() error   { return CheckPath(r.Path) }
-func (r *FSMkdir) Validate() error  { return needPath(r.Path) }
-func (r *FSDelete) Validate() error { return needPath(r.Path) }
-func (r *FSRead) Validate() error   { return needPath(r.Path) }
+func (r *FSList) Validate() error      { return CheckPath(r.Path) }
+func (r *FSMkdir) Validate() error     { return needPath(r.Path) }
+func (r *FSDelete) Validate() error    { return needPath(r.Path) }
+func (r *FSRead) Validate() error      { return needPath(r.Path) }
+func (r *FSReadBytes) Validate() error { return needPath(r.Path) }
 
 func (r *FSWrite) Validate() error {
 	if err := needPath(r.Path); err != nil {
@@ -359,9 +369,10 @@ type Message struct {
 	Code    string `json:"code,omitempty"`
 	Message string `json:"message,omitempty"`
 
-	// fs.list, fs.read, fs.write, fs.create
+	// fs.list, fs.read, fs.read_bytes, fs.write, fs.create. Data is the file of fs.read_bytes (base64 in JSON).
 	Entries []Entry `json:"entries,omitempty"`
 	Content *string `json:"content,omitempty"`
+	Data    []byte  `json:"data,omitempty"`
 	Version string  `json:"version,omitempty"`
 	Size    int64   `json:"size,omitempty"`
 
