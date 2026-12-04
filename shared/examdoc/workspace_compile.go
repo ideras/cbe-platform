@@ -37,6 +37,8 @@ var (
 	fenceOpenPattern  = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})")
 	cpuPattern        = regexp.MustCompile(`^[0-9]+(?:\.[0-9]{1,2})?$`)
 	sizePattern       = regexp.MustCompile(`^([0-9]{1,6})([mMgG])$`)
+	// picturePattern is the name of a file that is a picture: one beside workspace.md that the instructions do not show is told how to.
+	picturePattern = regexp.MustCompile(`(?i)\.(?:png|jpe?g|gif|svg|webp|bmp)$`)
 )
 
 // workspaceFiles are the entries a package folder may hold.
@@ -104,10 +106,19 @@ func CompileWorkspaceFS(pkg fs.FS) (WorkspaceExam, WorkspaceBundles, error) {
 		}
 		pictureRoots = compileWorkspaceMarkdown(source, pkg, &exam, report, add)
 	}
-	// Anything else in the package must be a picture the instructions use, next to workspace.md or in a folder under the package.
+	// Anything else in the package must be a picture the instructions use, next to workspace.md or in a folder under the package. A
+	// picture they do not show is told how to show it: its name, like any other, needs nothing more.
 	for _, name := range strangers {
-		if !pictureRoots[name] {
-			add("%s: a workspace package holds only workspace.md, project/, grading/, image/ and the pictures the instructions use (names that start with . are ignored); move it out of the package", name)
+		switch {
+		case pictureRoots[name]:
+		case kinds[name].IsRegular() && picturePattern.MatchString(name):
+			written := name
+			if strings.ContainsAny(name, " \t") {
+				written = "<" + name + ">"
+			}
+			add("%s: the instructions do not show this picture; show it with ![what it shows](%s) in workspace.md, put it in project/ for the students to open, or move it out of the package", name, written)
+		default:
+			add("%s: a workspace package holds only workspace.md, project/, grading/, image/ and the pictures the instructions use; move it out of the package, or into project/ if the students need it (.git, .DS_Store and other hidden files are left out)", name)
 		}
 	}
 

@@ -195,7 +195,9 @@
   .note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: var(--space-4); color: var(--text-muted); }
   .note p { margin: 0; }
   .note button { margin: 0; }
-  .doc { max-width: 62rem; padding: 1rem 1.5rem 2rem; line-height: 1.6; overflow-wrap: anywhere; }
+  /* The document takes the pane's width, all of it: a wider window or pane gives its text and its tables more room (a reference sheet's tables
+     want it). A narrower measure is the student's to make, with the pane's splitter. */
+  .doc { padding: 1rem 1.5rem 2rem; line-height: 1.6; overflow-wrap: anywhere; }
   .doc :global(> :first-child) { margin-top: 0; }
   .doc :global(h1) { margin: 0 0 .4em; font-size: 1.6em; line-height: 1.2; }
   .doc :global(h2) { margin: 1.3em 0 .45em; padding-bottom: .25em; border-bottom: 1px solid var(--border-subtle); color: var(--action-hover); font-size: 1.15em; }
@@ -209,14 +211,16 @@
     border: 1px solid var(--border-subtle); border-radius: var(--radius-ctl); font-size: var(--text-sm); line-height: 1.45; overflow-wrap: normal;
   }
   .doc :global(code) { font-family: var(--font-mono); font-size: .92em; }
-  .doc :global(:not(pre) > code) { padding: .05rem .35rem; background: var(--bg-secondary); border-radius: var(--radius-sm); }
-  /* A table wider than the pane scrolls on its own, and its words are not broken in two. */
+  .doc :global(:not(pre) > code) { padding: .05rem .35rem; background: var(--bg-secondary); border-radius: var(--radius-sm); -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+  /* A table wider than the pane scrolls on its own, and its words are not broken in two. Its code wraps at its spaces, as the text does,
+     and a name too long for its column is broken where it must be: kept on one line, code made its columns as wide as their longest
+     example, and the text beside it was left a word a line (two panes side by side had it too with the code wrapped at its spaces). */
   .doc :global(table) { display: block; max-width: 100%; margin: var(--space-3) 0; overflow-x: auto; border-collapse: collapse; }
   .doc :global(th), .doc :global(td) { padding: .35rem .7rem; border: 1px solid var(--border-subtle); vertical-align: middle; overflow-wrap: normal; }
   .doc :global(th) { background: var(--bg-secondary); color: var(--text-main); text-align: left; }
+  .doc :global(td code) { overflow-wrap: anywhere; }
   .doc :global(th[align="center"]), .doc :global(td[align="center"]) { text-align: center; }
   .doc :global(th[align="right"]), .doc :global(td[align="right"]) { text-align: right; }
-  .doc :global(td code) { white-space: nowrap; }
   .doc :global(blockquote) { margin: var(--space-3) 0; padding-left: var(--space-3); border-left: 3px solid var(--accent-cyan-soft); color: var(--text-muted); }
   .doc :global(hr) { margin: 1.2em 0; border: 0; border-top: 1px solid var(--border-subtle); }
   .doc :global(img) { display: block; max-width: 100%; height: auto; margin: .75rem auto; background: var(--figure-bg); -webkit-user-drag: none; user-select: none; }
