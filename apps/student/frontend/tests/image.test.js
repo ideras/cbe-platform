@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isImagePath, isNetpbmPath, isBinaryImagePath, pictureType, pictureFromBytes, pictureProblem, bytesToBase64, base64ToBytes, formatSize,
-  readFileBytes, readPicture, PICTURE_LIMIT, PIECE } from '../src/workspace/image.js';
+import { isImagePath, isNetpbmPath, isBinaryImagePath, pictureType, pictureFromBytes, bytesToBase64, base64ToBytes, formatSize, PICTURE_LIMIT }
+  from '../../../../shared/theme/picture/bytes.js';
+import { pictureProblem, readFileBytes, readPicture, PIECE } from '../src/workspace/image.js';
 
 const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const codes = text => [...text].map(c => c.charCodeAt(0));

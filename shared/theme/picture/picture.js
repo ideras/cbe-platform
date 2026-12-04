@@ -1,8 +1,9 @@
-// An SVG file in the workspace is shown as a picture (docs/workspace/student-ide.md, "Editor"). The rules here are pure, for the tests:
-// which files are pictures, how one becomes the address of an image, the steps of the zoom, and the pixel inspector's.
+// A picture in a student's workspace, as the student's IDE and the proctor's review show it (docs/workspace/student-ide.md, "Editor" and
+// "Pictures"; docs/workspace/proctor-view.md, "Files"). The rules here are pure, for the tests: which files are SVG pictures, how one
+// becomes the address of an image, the steps of the zoom, and the pixel inspector's.
 //
 // The picture is drawn by an <img> from a data: address, never put into the page: the file is written by the student's own container,
-// and an image runs no script and loads nothing from elsewhere. The page's Content-Security-Policy allows data: images and no blob: ones.
+// and an image runs no script and loads nothing from elsewhere. The pages' Content-Security-Policy allows data: images and no blob: ones.
 
 // A file whose name ends in .svg, in any case. Not .svgz, which is compressed and so not text.
 export const isSvgPath = path => /\.svg$/i.test(String(path ?? ''));

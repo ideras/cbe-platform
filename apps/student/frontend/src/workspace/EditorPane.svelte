@@ -6,11 +6,11 @@
   import { editorTheme } from '../editor-theme.js';
   import { basename, dirname } from './paths.js';
   import { ZOOMS, DEFAULT_ZOOM, stepZoom } from './sizes.js';
-  import { isSvgPath, looksLikeSvg, svgDataUri } from './picture.js';
+  import { isSvgPath, looksLikeSvg, svgDataUri } from '../../../../../shared/theme/picture/picture.js';
   import { isMarkdownPath } from './markdown.js';
-  import { isImagePath, isNetpbmPath, pictureFromBytes, formatSize } from './image.js';
+  import { isImagePath, isNetpbmPath, pictureFromBytes, formatSize } from '../../../../../shared/theme/picture/bytes.js';
   import { access, sizing, sizeTheme, accessConfig } from './editor-store.js';
-  import PictureView from './PictureView.svelte';
+  import PictureView from '../../../../../shared/theme/picture/PictureView.svelte';
   import ImageView from './ImageView.svelte';
   import MarkdownView from './MarkdownView.svelte';
   import MenuButton from './MenuButton.svelte';

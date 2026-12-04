@@ -137,6 +137,10 @@ Svelte page                                     Go (apps/student/internal/client
   the other pane still shows takes its state from that pane's editor, never an older copy. `TerminalView.svelte` is one xterm.js terminal; what the program prints reaches it through the model,
   which keeps output that comes before the view exists.
 - `paste-guard.js` is the paste control (P4-7). `transport.js` is the page's side of the three calls and the output encoding.
+- The picture viewer is shared with the proctor's review (IMG-9): `shared/theme/picture/` has `PictureView.svelte` (the view, its zoom and the pixel
+  inspector), `picture.js` (SVG files and the zoom's and the inspector's rules), `bytes.js` (a picture's kind from its bytes, base64, its `data:`
+  address) and `netpbm.js`. What only the IDE does, reading a picture from the workspace in pieces, is `src/workspace/image.js`. The tests of the shared
+  files are the student's (`tests/workspace-picture.test.js`, `image.test.js`, `netpbm.test.js`).
 - `Workspace.svelte` stays mounted while the exam is locked (hidden behind the lock screen), so unsaved text survives the lock.
 - The Go side (`workspace.go`) is a transport, not a second model: it dials, reconnects with backoff (`RetryMin` to `RetryMax`), matches
   answers to requests by id, fails the requests that were waiting when a connection drops (their result is unknown, and the page

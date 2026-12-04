@@ -2,8 +2,9 @@
   import { tick, untrack } from 'svelte';
   import { FIT, PICTURE_ZOOMS, PIXEL_ZOOMS, sharpAt, fitScale, stepPictureZoom, zoomLabel, pixelAt, movePixel, pixelText } from './picture.js';
 
-  // A picture file shown as the picture it is (docs/workspace/student-ide.md, "Editor" and "Pictures"): an SVG's (what Graphviz makes of
-  // an automaton, for one), or a PNG's, a JPEG's, a PPM's that a program saved. `address` is a data: address (picture.js, image.js), drawn
+  // A picture file shown as the picture it is, in the student's IDE and in the proctor's review (docs/workspace/student-ide.md, "Editor"
+  // and "Pictures"; docs/workspace/proctor-view.md, "Files"): an SVG's (what Graphviz makes of an automaton, for one), or a PNG's, a
+  // JPEG's, a PPM's that a program saved. `address` is a data: address (picture.js, bytes.js), drawn
   // by an <img> and nothing else, never the file put into the page: the file comes from the student's container, and an image runs no
   // script and loads nothing from elsewhere. It starts at Fit; the zoom steps are of the picture's own size, and a picture larger than the
   // room is moved with the scroll bars, the arrow keys or the wheel. Nothing is written anywhere. `details` says what the file is ("PNG ·
@@ -18,7 +19,7 @@
   // "Pictures"): the column and row of the pixel under the mouse and its value, as a program reads them; a click holds a pixel (marked on
   // the picture, its value kept while the mouse is elsewhere), Shift and the arrow keys move the held one, Escape lets it go. Its zoom goes
   // on to 3200 %, with sharp pixels past 400 %, or whenever it is enlarged when the student ticks Sharp pixels: `options` (a SvelteMap the
-  // IDE shares among its pictures) keeps that choice as 'sharp'.
+  // application shares among its pictures) keeps that choice as 'sharp'.
   let { name, address = '', details = '', alt = '', onSource = null, place: given = {}, pixels = false, options = null } = $props();
   const place = untrack(() => given);
   let region = $state(null);

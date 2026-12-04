@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { looksLikeNetpbm, netpbmFormat, decodeNetpbm, bmpOf, NetpbmError, NETPBM_MAX_PIXELS } from '../src/workspace/netpbm.js';
+import { looksLikeNetpbm, netpbmFormat, decodeNetpbm, bmpOf, NetpbmError, NETPBM_MAX_PIXELS } from '../../../../shared/theme/picture/netpbm.js';
 
 const bytes = (...parts) => new Uint8Array(parts.flatMap(part => (typeof part === 'string' ? [...Buffer.from(part, 'latin1')] : part)));
 

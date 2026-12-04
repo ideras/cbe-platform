@@ -57,6 +57,12 @@ window's whole width: a wider window gives the history, the files, the grading a
 - **Files:** a source selector (the newest snapshot first, then each submission), a tree, and a read-only viewer. A snapshot is everything in the workspace,
   build products too; a submission is only what the exam submits (`submit` and `ignore`). Files are shown as text with line numbers; a binary file or one over
   1 MiB is described and not shown (it is in the zip). Links are shown as links and not followed.
+  **A picture is shown as the student's IDE shows it** (IMG-9), with the same viewer (`shared/theme/picture/PictureView.svelte`): Fit, the zoom, what it is
+  (`PNG · 473 KB · 512 × 512 px`) and, for a picture of pixels, the **pixel inspector** (the pixel under the mouse and its value, a click holds one, Shift
+  and the arrow keys move it, Escape lets it go), the zoom to 3200 % and **Sharp pixels** (one choice for every picture of the review window). A PNG, JPEG, GIF,
+  WebP, BMP, ICO, PBM, PGM or PPM of at most 10 MiB is read as bytes (`.../bytes?path=`) and shown as what its bytes say it is; a larger one is described
+  without being read. An SVG is read as text and shown as its picture. An SVG and a PPM written as text (P1 to P3) have **Picture** and **Source** in the
+  file's header; the source of a PPM is read when it is asked for.
 - **Grading** (Phase 6, `grading.md`): *Grade this student* (the latest submission, or the one picked), and the student's runs as a grid, newest first (run,
   when it was asked, which submission, its result, whether it is confirmed). The latest run is open to begin with; choosing another row opens it under the grid:
   for each TODO of the exam, *Passed* or *Not passed*, the points of what it is worth, and the log of the grade program; a key of the output that is not a TODO
@@ -103,4 +109,6 @@ All need the admin token. `{id}` is a session, snapshot, submission or terminal 
 
 Everything a student's workspace holds is untrusted text to the proctor application: file names, file contents, transcripts, TODO identifiers and event
 details are drawn as text (the transcript by xterm.js), never as markup, and a test puts a script and an image tag in a file name and a file's content to prove
-it. A transcript that does not start as an asciinema v2 file is refused with a message.
+it. A transcript that does not start as an asciinema v2 file is refused with a message. A picture is drawn by an `<img>` from a `data:` address (the page's
+Content-Security-Policy allows `data:` images): an image runs no script and loads nothing from elsewhere, and a test shows an SVG with a script and an
+`onload` that do not run (`tests/ui/workspace-pictures.spec.js`).

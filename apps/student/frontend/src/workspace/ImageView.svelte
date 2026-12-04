@@ -1,7 +1,8 @@
 <script>
   import { onDestroy, tick, untrack } from 'svelte';
-  import PictureView from './PictureView.svelte';
-  import { readFileBytes, pictureFromBytes, formatSize, PICTURE_LIMIT, PIECE } from './image.js';
+  import PictureView from '../../../../../shared/theme/picture/PictureView.svelte';
+  import { pictureFromBytes, formatSize, PICTURE_LIMIT } from '../../../../../shared/theme/picture/bytes.js';
+  import { readFileBytes, PIECE } from './image.js';
 
   // A picture file that is not text, opened from the file tree (docs/workspace/student-ide.md, "Pictures"): a PNG a program saved
   // (cv2.imwrite, plt.savefig), a JPEG, a GIF (which plays), a WebP, a BMP, an ICO, or a PBM, PGM or PPM in bytes. It is read from the

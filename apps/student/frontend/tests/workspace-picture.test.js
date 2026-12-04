@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { isSvgPath, looksLikeSvg, svgDataUri, FIT, PICTURE_ZOOMS, PIXEL_ZOOMS, SHARP_PAST, sharpAt, fitScale, stepPictureZoom, zoomLabel, pixelAt, movePixel, pixelText }
-  from '../src/workspace/picture.js';
+  from '../../../../shared/theme/picture/picture.js';
 
 // What Graphviz writes (dot -Tsvg), cut short: a declaration, a DOCTYPE, comments, then the svg element.
 const graphviz = `<?xml version="1.0" encoding="UTF-8" standalone="no"?>
@@ -131,7 +131,7 @@ test('a pixel\'s value reads as red, green and blue, in hex, and its alpha only 
 });
 
 test('the picture is an <img> from a data: address, never the SVG put into the page', () => {
-  const view = readFileSync(new URL('../src/workspace/PictureView.svelte', import.meta.url), 'utf8');
+  const view = readFileSync(new URL('../../../../shared/theme/picture/PictureView.svelte', import.meta.url), 'utf8');
   const markup = view.replace(/<script>[\s\S]*?<\/script>|<style>[\s\S]*?<\/style>|<!--[\s\S]*?-->/g, '');
   assert.ok(/<img src=\{shown\.address\}/.test(markup));
   assert.ok(/draggable="false"/.test(markup));
