@@ -224,6 +224,11 @@ func requestJSON(ctx context.Context, httpClient *http.Client, base, token, meth
 				return &apiFailure{code: response.StatusCode, message: openElsewhereMessage(seconds)}
 			}
 		}
+		// A login refused because this address typed a wrong account number or PIN too many times: the server says how long to wait.
+		if response.StatusCode == http.StatusTooManyRequests && path == "/login" {
+			seconds, _ := strconv.Atoi(response.Header.Get("Retry-After"))
+			return &apiFailure{code: response.StatusCode, message: tooManyLoginsMessage(seconds)}
+		}
 		messages := map[int]string{400: "The server rejected the request. Check your input or contact the proctor.", 401: "Credentials were rejected. Check account/PIN or contact the proctor.", 403: "The session is locked or admission is closed.", 410: "This exam has ended. Contact your instructor.", 409: "This session has already been submitted, or it is no longer on that exercise.", 413: "Answer size exceeds the server limit. Shorten the answer and try again.", 423: "Your exam is locked. Call your instructor.", 503: "No exam is available. Contact the proctor."}
 		message := messages[response.StatusCode]
 		if response.StatusCode == http.StatusUnauthorized && token != "" {
@@ -245,6 +250,20 @@ func requestJSON(ctx context.Context, httpClient *http.Client, base, token, meth
 		return &apiFailure{message: "Server response is invalid. Confirmation is unavailable."}
 	}
 	return nil
+}
+
+// tooManyLoginsMessage is what the student reads when the server stopped taking logins from this computer's address for a while.
+func tooManyLoginsMessage(seconds int) string {
+	wait := fmt.Sprintf("%d seconds", seconds)
+	switch {
+	case seconds <= 0:
+		wait = "a moment"
+	case seconds == 1:
+		wait = "1 second"
+	case seconds > 90:
+		wait = fmt.Sprintf("%d minutes", (seconds+59)/60)
+	}
+	return "Too many logins with a wrong account number or PIN came from this computer. Wait " + wait + ", check the account number and the PIN, and try again."
 }
 
 // openElsewhereMessage is what the student reads when the account is open on another computer: when to try again, and who

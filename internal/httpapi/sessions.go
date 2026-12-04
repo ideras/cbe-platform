@@ -72,13 +72,28 @@ type statusResponse struct {
 	NetworkLocksLeft int `json:"network_locks_left"`
 }
 
-func loginHandler(sessions SessionAPI, logger *slog.Logger, workspaces WorkspaceAPI) http.HandlerFunc {
+func loginHandler(sessions SessionAPI, logger *slog.Logger, workspaces WorkspaceAPI, throttle *loginThrottle) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		input, ok := decodeBody[loginRequest](w, r, 8<<10)
 		if !ok {
 			return
 		}
-		result, err := sessions.Login(service.WithRemoteAddr(r.Context(), peerAddress(r)), input.AccountNumber, input.ExamPIN)
+		address := peerAddress(r)
+		// An address that has run out of attempts is not let near the PIN (login_throttle.go). The attempt is spent only when the
+		// account or the PIN was wrong.
+		allowed, wait, first := throttle.take(address)
+		if !allowed {
+			if first {
+				logger.Warn("login refused: too many wrong account numbers or PINs from this address", "remote_addr", address)
+			}
+			w.Header().Set("Retry-After", strconv.FormatInt(retryAfterSeconds(wait), 10))
+			writeError(w, http.StatusTooManyRequests, "too many logins with a wrong account number or PIN from this address; wait and try again")
+			return
+		}
+		result, err := sessions.Login(service.WithRemoteAddr(r.Context(), address), input.AccountNumber, input.ExamPIN)
+		if !errors.Is(err, service.ErrInvalidCredentials) {
+			throttle.refund(address)
+		}
 		if err != nil {
 			serviceError(w, logger, "login", err)
 			return

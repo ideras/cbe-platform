@@ -526,6 +526,14 @@ An account is open on one computer at a time. The exam PIN is the same for the w
 - **Allow new login…** asks for a reason and lets the next login in at once, whatever the heartbeat says. That login replaces the session's token: the application that had the account loses it, cannot save, and tells the student to call the instructor. Compare the address in the notice with the computer shown on the row before allowing it. A release is used by one login; the row says "Next login allowed" until the student logs in.
 - Logging in again after being let in resumes the same session: the same deadline and the last saved answers.
 
+### Wrong PINs are slowed down
+
+The server does not let anyone try PINs as fast as it can answer (`internal/httpapi/login_throttle.go`). Every address logins come from (for IPv6, its /64) has 30 attempts; a login with a wrong PIN, or with an account number that is not on the exam's class roster, spends one, and one comes back every 4 seconds. An address with none left gets `429 Too Many Requests` with `Retry-After`, the PIN is not even compared, and the student application says how long to wait. Only wrong credentials spend attempts: a login that works, closed admission, an ended exam or a server error do not. The server log has one `login refused: too many wrong account numbers or PINs from this address` line, with the address, each time an address runs out.
+
+- Each student computer on the exam LAN has its own address, so a student who mistypes never holds back a classmate.
+- Behind the proxy of the previous section the address is the one in `X-Forwarded-For`. A lab whose students all reach an internet server through one school address shares one budget: 30 mistakes at once, then one every 4 seconds. A login that works gives its attempt back, so correct logins are never held up for long.
+- Guessing a six-digit PIN from one address takes about three weeks on average; the PIN changes with every exam.
+
 ### Native desktop checks
 
 Run these checks on every supported lab OS and display setup:

@@ -30,7 +30,7 @@ func New(clock clock.Clock, sessions SessionAPI, logger *slog.Logger, options ..
 	if cfg.Rules != nil {
 		mux.HandleFunc("GET /rules", rulesHandler(cfg.Rules, logger))
 	}
-	mux.Handle("POST /login", loginHandler(sessions, logger, cfg.Workspace))
+	mux.Handle("POST /login", loginHandler(sessions, logger, cfg.Workspace, newLoginThrottle(clock)))
 	mux.Handle("GET /session-status", StudentAuth(sessions, logger, http.HandlerFunc(statusHandler)))
 	mux.Handle("GET /exam", StudentAuth(sessions, logger, examHandler(sessions, logger)))
 	mux.Handle("POST /autosave", StudentAuth(sessions, logger, answerHandler(sessions, logger, cfg.MaxJSONBytes, false)))

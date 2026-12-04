@@ -58,3 +58,29 @@ func TestAReplacedTokenSaysTheAccountWasOpenedElsewhere(t *testing.T) {
 		t.Fatalf("status error = %q", view.StatusError)
 	}
 }
+
+// A login the server refused because this computer's address typed too many wrong account numbers or PINs says how long to wait,
+// and starts no session.
+func TestALoginThrottledForWrongPINsSaysHowLongToWait(t *testing.T) {
+	for _, test := range []struct{ retryAfter, wait string }{
+		{"1", "Wait 1 second,"},
+		{"4", "Wait 4 seconds,"},
+		{"300", "Wait 5 minutes,"},
+		{"", "Wait a moment,"},
+		{"soon", "Wait a moment,"},
+	} {
+		f := newFixture(t)
+		f.loginCode, f.loginRetryAfter = 429, test.retryAfter
+		s := newClient(t, f, nil)
+		_, err := s.Login(t.Context(), f.server.URL, "00123", f.pin)
+		if err == nil || !strings.Contains(err.Error(), "Too many logins with a wrong account number or PIN") || !strings.Contains(err.Error(), test.wait) {
+			t.Fatalf("Retry-After %q: error = %v", test.retryAfter, err)
+		}
+		if failureCode(err) != 429 {
+			t.Fatalf("the refusal is %d", failureCode(err))
+		}
+		if view := s.Snapshot(); view.Phase == "exam" || view.Exam != nil {
+			t.Fatalf("a refused login started a session: %+v", view.Phase)
+		}
+	}
+}
