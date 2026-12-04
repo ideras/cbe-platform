@@ -88,8 +88,9 @@ All need the admin token. `{id}` is a session, snapshot, submission or terminal 
 | `GET /admin/workspace/exam/{exam}/image/build/{build}` | one build with its log |
 | `POST /admin/exam/{exam}/publish` | **409** when the exam's image is not ready, with the reason in the answer (Phase 7) |
 | `GET /admin/workspace/session/{session}` | the review panel's summary: state, restarts, `done`, `snapshots`, `submissions`, `terminals` |
-| `GET /admin/workspace/snapshot/{id}/tree`, `.../file?path=` | the files of a snapshot |
-| `GET /admin/workspace/submission/{id}/tree`, `.../file?path=`, `.../zip` | the files of a submission, and its zip (regular files only) |
+| `GET /admin/workspace/snapshot/{id}/tree`, `.../file?path=`, `.../bytes?path=` | the files of a snapshot |
+| `GET /admin/workspace/submission/{id}/tree`, `.../file?path=`, `.../bytes?path=`, `.../zip` | the files of a submission, and its zip (regular files only) |
+| `.../bytes?path=` | a regular file as it is, text or not, of at most 10 MiB (the size of a picture the student's IDE shows), for the Files tab to show a picture: `application/octet-stream` with `nosniff` and `attachment`, 413 past 10 MiB, 404 for a folder, a link or a name that is not there |
 | `GET /admin/workspace/session/{session}/report` | the Markdown report of the latest submission |
 | `GET /admin/workspace/terminal/{id}/cast` | the asciinema v2 transcript |
 | `POST /admin/workspace/exam/{exam}/grade` `{"sessions": [...]}` | queue the latest submission of the exam's students, or of those named (none named is all): `202 {queued: [run…], skipped: [{session_id, account_number, reason}]}`; 409 when the exam has no grading folder |

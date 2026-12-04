@@ -30,6 +30,8 @@ type WorkspaceAPI interface {
 	SnapshotFile(ctx context.Context, id int64, path string) (workspace.FileContent, error)
 	SubmissionTree(ctx context.Context, id int64) ([]workspace.TreeEntry, error)
 	SubmissionFile(ctx context.Context, id int64, path string) (workspace.FileContent, error)
+	SnapshotBytes(ctx context.Context, id int64, path string) ([]byte, error)
+	SubmissionBytes(ctx context.Context, id int64, path string) ([]byte, error)
 	SubmissionZip(ctx context.Context, id int64, w io.Writer) error
 	Report(ctx context.Context, session string) (string, error)
 	GradesCSV(ctx context.Context, examID string) ([]byte, error)
@@ -263,6 +265,44 @@ func workspaceFileHandler(api WorkspaceAPI, logger *slog.Logger, submission bool
 			return
 		}
 		writeJSON(w, http.StatusOK, file)
+	}
+}
+
+// workspaceBytesHandler reads one file of a snapshot or a submission as it is, for the review to show as a picture: a regular file of
+// at most workspace.MaxViewedPicture (413 when it is larger). The bytes are the student's: they are sent as data, never to be sniffed
+// or shown by whatever reads them.
+func workspaceBytesHandler(api WorkspaceAPI, logger *slog.Logger, submission bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := idOf(w, r, "id")
+		if !ok {
+			return
+		}
+		query, ok := proctorQuery(w, r, "path")
+		if !ok {
+			return
+		}
+		var data []byte
+		var err error
+		if submission {
+			data, err = api.SubmissionBytes(r.Context(), id, query.Get("path"))
+		} else {
+			data, err = api.SnapshotBytes(r.Context(), id, query.Get("path"))
+		}
+		if errors.Is(err, workspace.ErrTooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, "the file is larger than the review shows")
+			return
+		}
+		if err != nil {
+			workspaceError(w, logger, "bytes", err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Disposition", "attachment")
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
 	}
 }
 
