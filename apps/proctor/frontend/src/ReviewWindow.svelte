@@ -247,7 +247,8 @@
 </main>
 
 <style>
-  .review-window { max-width: 1180px; margin: auto; background: var(--bg-raised); border: 1px solid var(--border-subtle); border-radius: 14px; overflow: hidden; box-shadow: var(--shadow-raised); }
+  /* The review takes the window's whole width: a wider window gives the history, the files, the grading and the terminals more room. */
+  .review-window { background: var(--bg-raised); border: 1px solid var(--border-subtle); border-radius: 14px; overflow: hidden; box-shadow: var(--shadow-raised); }
   .hero { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; padding: .75rem 1rem; background: var(--header-strong); color: var(--on-dark); }
   .avatar { width: 38px; height: 38px; flex: none; border-radius: 10px; display: grid; place-items: center; font-weight: 750; background: var(--side-active); border: 1px solid var(--cyan-chip-border); color: var(--accent-cyan-soft); }
   .identity { min-width: 0; overflow-wrap: anywhere; }

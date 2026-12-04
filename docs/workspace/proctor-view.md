@@ -46,7 +46,8 @@ grades are advisory), then queues one run for each, and says how many were queue
 
 Each student's review window (Review) is the session's summary and, for a workspace's session, **four tabs** (P5-15, P6-9): **History**, **Files**,
 **Terminals** (with the number of terminals) and **Grading** (with the number of runs). A session that is not a workspace's has no tabs, only the history. The tabs go by arrow keys, Home and End;
-every tab stays in the page, so a file that was chosen or a replay that was started is still there when its tab is chosen again.
+every tab stays in the page, so a file that was chosen or a replay that was started is still there when its tab is chosen again. The review takes the
+window's whole width: a wider window gives the history, the files, the grading and the terminals more room.
 
 - **The summary** (above the tabs) adds to the session's own rows the container's state and restarts (and, for a workspace that **failed**, **why**, as text: the exam's image not built, the host's memory budget used, the runtime away; Phase 8), the ticks (as the student's word), and the
   submissions.

@@ -973,6 +973,30 @@ test('the auto-refresh switch pauses background requests but not a manual refres
   await expect.poll(async () => (await requests()).history).toBeGreaterThan(resumed.history);
 });
 
+test('the review takes the window\'s whole width, so a wider window gives the history and a file more room', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await review(page);
+  const panel = page.getByRole('region', { name: 'Session review' });
+  const history = page.locator('table.history');
+  const viewer = page.getByRole('region', { name: 'Contents of src/main.c' });
+  const width = async locator => (await locator.boundingBox()).width;
+  const room = () => page.evaluate(() => document.documentElement.clientWidth);
+  await expect(history).toBeVisible();
+  const narrow = { panel: await width(panel), history: await width(history) };
+  await openTab(page, 'Files');
+  await page.getByRole('treeitem', { name: /^src/ }).click();
+  await page.getByRole('treeitem', { name: /^main\.c/ }).click();
+  await expect(viewer).toContainText('puts(');
+  narrow.viewer = await width(viewer);
+
+  await page.setViewportSize({ width: 1800, height: 900 });
+  await expect.poll(() => width(panel)).toBeGreaterThan(narrow.panel + 400);
+  // Only the window's own margin is left beside the review.
+  expect(await width(panel)).toBeGreaterThan(await room() - 40);
+  expect(await width(viewer)).toBeGreaterThan(narrow.viewer + 400);
+  await openTab(page, 'History');
+  expect(await width(history)).toBeGreaterThan(narrow.history + 400);
+});
 test('the review fits a narrow window and copies real data from each view', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.addInitScript(() => {
