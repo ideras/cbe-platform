@@ -40,6 +40,9 @@ export class EditorStore {
     this.views = new SvelteMap(); // tab id -> 'picture' | 'source' for an SVG, 'preview' | 'source' for a Markdown file
     this.pictures = new Map(); // tab id -> { zoom, left, top } of its picture, or { top } of its document
     this.images = new Map(); // tab id -> { path, change, address, details } of a picture read from its file (ImageView), until it changes
+    // How every picture of pixels is drawn, in both panes, while the IDE is open (never stored on the computer): 'sharp' is the student's
+    // Sharp pixels, each pixel a square whenever the picture is enlarged (PictureView).
+    this.pictureOptions = new SvelteMap([['sharp', false]]);
     this.anchors = new SvelteMap(); // path -> the heading a document's link asked for, until that document is shown
     this.zooms = new WeakMap(); // EditorView -> its pane's zoom(delta): the keys of a state go to the pane that shows it
     this.instructionsScroll = 0; // where the instructions' tab was scrolled, in whichever pane

@@ -81,7 +81,7 @@ const notice = page => page.getByText('This file cannot be drawn as a picture ye
 const drawnText = image => image.evaluate(img => decodeURIComponent(img.getAttribute('src').slice(img.getAttribute('src').indexOf(',') + 1)));
 // How the picture is drawn, and the room it is in.
 const measure = image => image.evaluate(img => {
-  const room = img.parentElement;
+  const room = img.closest('[role="region"]');
   return { width: img.getBoundingClientRect().width, height: img.getBoundingClientRect().height, natural: img.naturalWidth,
     room: room.clientWidth, roomHeight: room.clientHeight, scrollWidth: room.scrollWidth, left: room.scrollLeft, top: room.scrollTop };
 });
@@ -333,6 +333,9 @@ test('Fit, − and +, and 100 % size the picture, and a large one scrolls with t
   expect((await measure(picture)).width).toBe(12000);
   await expect(plus).toHaveAttribute('aria-disabled', 'true');
   await expect(plus).toBeFocused();
+  // An SVG is drawn, not made of pixels: it has no pixel inspector (tests/ui/workspace-image.spec.js) and stops at 400 %.
+  await expect(page.getByText(/^Point at a pixel/)).toHaveCount(0);
+  await expect(page.getByRole('checkbox', { name: 'Sharp pixels' })).toHaveCount(0);
   await zoom.getByRole('button', { name: 'Fit', exact: true }).click();
   expect((await measure(picture)).width).toBe(fit.width);
   await expect(zoom.getByRole('button', { name: '− Zoom out' })).toHaveAttribute('aria-disabled', 'true');
