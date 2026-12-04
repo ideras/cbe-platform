@@ -351,7 +351,8 @@
   .reading:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--focus-halo); }
   .read-only { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: .4rem; margin: 0; padding: .35rem 1rem; background: var(--bg-primary); border-bottom: 1px solid var(--border-subtle); color: var(--text-muted); font-size: var(--text-xs); }
   .read-only strong { color: var(--action-primary); }
-  .doc { max-width: 62rem; padding: 1rem 1.5rem 2rem; line-height: 1.6; }
+  /* The instructions take the pane's width, as a document does (MarkdownView): a wider window gives their text and tables more room. */
+  .doc { padding: 1rem 1.5rem 2rem; line-height: 1.6; }
   .doc :global(h1) { margin: 0 0 .4em; font-size: 1.6em; line-height: 1.2; }
   .doc :global(h2) { margin: 1.3em 0 .45em; padding-bottom: .25em; border-bottom: 1px solid var(--border-subtle); color: var(--action-hover); font-size: 1.15em; }
   .doc :global(h3) { margin: 1.1em 0 .35em; color: var(--action-hover); font-size: 1.02em; }

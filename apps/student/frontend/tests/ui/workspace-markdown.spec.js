@@ -369,6 +369,36 @@ test('a table of code examples wraps its code, so its column of text keeps its r
   expectReadable(await layoutOf(documentOf(page, 'Consulta.md').locator('table')));
 });
 
+// How wide a document's text is, in the region that scrolls it: the pane's room, the text's (the article, without its padding), and the
+// table's (its columns: a table is a block as wide as the text, and its grid is inside it).
+const widthsOf = region => region.evaluate(element => {
+  const article = element.querySelector('article');
+  const style = getComputedStyle(article);
+  return {
+    pane: element.clientWidth, article: article.getBoundingClientRect().width,
+    room: article.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+    table: [...article.querySelectorAll('th')].reduce((sum, cell) => sum + cell.getBoundingClientRect().width, 0),
+  };
+});
+
+test('a document and the instructions take the width of their pane, so a wider window gives their tables more room', async ({ page }) => {
+  const files = { ...project, 'Consulta.md': `## Consulta\n\n### Imágenes\n\n${apiTable}` };
+  for (const where of ['instructions', 'document']) {
+    await start(page, where === 'instructions' ? { instructions: apiTableHTML, files } : { files });
+    let region = page.getByRole('region', { name: 'Instructions', exact: true });
+    if (where === 'document') { await open(page, 'Consulta.md'); region = documentOf(page, 'Consulta.md'); }
+    await expect(region.locator('table')).toBeVisible();
+    const narrow = await widthsOf(region);
+    await page.setViewportSize({ width: 1800, height: 900 });
+    await expect.poll(async () => (await widthsOf(region)).pane).toBeGreaterThan(narrow.pane + 400);
+    const wide = await widthsOf(region);
+    // The text is as wide as its pane, and the table, which wants more than that, has all of it.
+    expect(Math.abs(wide.article - wide.pane), where).toBeLessThanOrEqual(1);
+    expect(wide.table, where).toBeGreaterThan(wide.room - 3);
+    expect(wide.table, where).toBeGreaterThan(narrow.table + 400);
+  }
+});
+
 test('a document has no critical accessibility problems, and nothing is written to the student\'s computer', async ({ page }) => {
   await start(page);
   await open(page, 'README.md');

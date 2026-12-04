@@ -195,7 +195,9 @@
   .note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: var(--space-4); color: var(--text-muted); }
   .note p { margin: 0; }
   .note button { margin: 0; }
-  .doc { max-width: 62rem; padding: 1rem 1.5rem 2rem; line-height: 1.6; overflow-wrap: anywhere; }
+  /* The document takes the pane's width, all of it: a wider window or pane gives its text and its tables more room (a reference sheet's tables
+     want it). A narrower measure is the student's to make, with the pane's splitter. */
+  .doc { padding: 1rem 1.5rem 2rem; line-height: 1.6; overflow-wrap: anywhere; }
   .doc :global(> :first-child) { margin-top: 0; }
   .doc :global(h1) { margin: 0 0 .4em; font-size: 1.6em; line-height: 1.2; }
   .doc :global(h2) { margin: 1.3em 0 .45em; padding-bottom: .25em; border-bottom: 1px solid var(--border-subtle); color: var(--action-hover); font-size: 1.15em; }
