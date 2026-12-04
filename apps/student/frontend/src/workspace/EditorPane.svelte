@@ -270,13 +270,13 @@
       {#if choosing || pictureShown}
         {#key activeId}
           <div class="front" class:behind={!pictureShown}><PictureView bind:this={picture} name={basename(activePath)} address={pictureAddress} details={pictureDetails}
-            place={placeOf(activeId)} onSource={() => choose('source')} /></div>
+            place={placeOf(activeId)} onSource={() => choose('source')} pixels={activeNetpbm} options={store.pictureOptions} /></div>
         {/key}
       {/if}
       {#if imageShown}
         {#key activeId}
           <div class="front"><ImageView bind:this={imageView} {model} path={activePath} change={active.change} name={basename(activePath)} place={placeOf(activeId)}
-            kept={store.images.get(activeId)} keep={keepFor(activeId)} /></div>
+            kept={store.images.get(activeId)} keep={keepFor(activeId)} options={store.pictureOptions} /></div>
         {/key}
       {/if}
       {#if documentShown}

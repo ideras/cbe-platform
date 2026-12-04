@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { isSvgPath, looksLikeSvg, svgDataUri, FIT, PICTURE_ZOOMS, fitScale, stepPictureZoom, zoomLabel } from '../src/workspace/picture.js';
+import { isSvgPath, looksLikeSvg, svgDataUri, FIT, PICTURE_ZOOMS, PIXEL_ZOOMS, SHARP_PAST, sharpAt, fitScale, stepPictureZoom, zoomLabel, pixelAt, movePixel, pixelText }
+  from '../src/workspace/picture.js';
 
 // What Graphviz writes (dot -Tsvg), cut short: a declaration, a DOCTYPE, comments, then the svg element.
 const graphviz = `<?xml version="1.0" encoding="UTF-8" standalone="no"?>
@@ -84,6 +85,49 @@ test('the zoom steps are of the picture\'s own size, end at both ends, and 0 is 
   assert.equal(stepPictureZoom(FIT, 1, 1), 1.5);
   assert.equal(zoomLabel(1), '100 %');
   assert.equal(zoomLabel(1000 / 3000), '33 %');
+});
+
+test('a picture of pixels zooms on to 3200 %, with sharp pixels past 400 %; an SVG stops at 400 %', () => {
+  assert.deepEqual(PIXEL_ZOOMS, [0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32]);
+  assert.equal(SHARP_PAST, 4);
+  assert.equal(stepPictureZoom(4, 4, 1, PIXEL_ZOOMS), 6);
+  assert.equal(stepPictureZoom(4, 4, 1), 4, 'the SVG steps are the default');
+  assert.equal(stepPictureZoom(32, 32, 1, PIXEL_ZOOMS), 32);
+  assert.equal(stepPictureZoom(32, 32, -1, PIXEL_ZOOMS), 24);
+  assert.equal(stepPictureZoom(FIT, 0.3, 1, PIXEL_ZOOMS), 0.5);
+  assert.equal(zoomLabel(32), '3200 %');
+  // Sharp past 400 %; with Sharp pixels, whenever it is enlarged; smaller than its own size, never.
+  assert.equal(sharpAt(4), false);
+  assert.equal(sharpAt(6), true);
+  assert.equal(sharpAt(1.5), false);
+  assert.equal(sharpAt(1.5, true), true);
+  assert.equal(sharpAt(1, true), false);
+  assert.equal(sharpAt(0.5, true), false);
+});
+
+test('the pixel under a point is its column and row from 0, at any zoom, and the last one at the far edges', () => {
+  // A picture of 4 × 2 pixels drawn at 3200 %: 128 × 64.
+  assert.deepEqual(pixelAt(0, 0, 128, 64, 4, 2), { x: 0, y: 0 });
+  assert.deepEqual(pixelAt(31.9, 31.9, 128, 64, 4, 2), { x: 0, y: 0 });
+  assert.deepEqual(pixelAt(32, 32, 128, 64, 4, 2), { x: 1, y: 1 });
+  assert.deepEqual(pixelAt(127.5, 63.5, 128, 64, 4, 2), { x: 3, y: 1 });
+  assert.deepEqual(pixelAt(128, 64, 128, 64, 4, 2), { x: 3, y: 1 }, 'the far edges');
+  assert.deepEqual(pixelAt(-1, -1, 128, 64, 4, 2), { x: 0, y: 0 });
+  // Drawn smaller than its own size (Fit): 1000 × 500 pixels in 100 × 50.
+  assert.deepEqual(pixelAt(50, 25, 100, 50, 1000, 500), { x: 500, y: 250 });
+  assert.equal(pixelAt(1, 1, 0, 0, 4, 2), null, 'nothing drawn yet');
+  assert.equal(pixelAt(1, 1, 10, 10, 0, 0), null);
+});
+
+test('a held pixel moves by one and stays in the picture', () => {
+  assert.deepEqual(movePixel({ x: 1, y: 1 }, 1, 0, 4, 2), { x: 2, y: 1 });
+  assert.deepEqual(movePixel({ x: 3, y: 1 }, 1, 1, 4, 2), { x: 3, y: 1 });
+  assert.deepEqual(movePixel({ x: 0, y: 0 }, -1, -1, 4, 2), { x: 0, y: 0 });
+});
+
+test('a pixel\'s value reads as red, green and blue, in hex, and its alpha only when it is not opaque', () => {
+  assert.deepEqual(pixelText({ r: 255, g: 128, b: 0, a: 255 }), { rgb: 'R 255 · G 128 · B 0', hex: '#FF8000', alpha: '', spoken: 'red 255, green 128, blue 0' });
+  assert.deepEqual(pixelText({ r: 0, g: 10, b: 171, a: 64 }), { rgb: 'R 0 · G 10 · B 171', hex: '#000AAB', alpha: 'A 64', spoken: 'red 0, green 10, blue 171, alpha 64' });
 });
 
 test('the picture is an <img> from a data: address, never the SVG put into the page', () => {

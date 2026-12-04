@@ -11,7 +11,7 @@
   // the new one is ready, as it does when the new one cannot be read (a program still writing it, the file deleted): a short notice says
   // so. What was read is kept in the editor store (`kept` on the way in, `keep` on the way out), so a tab that comes to the front again is
   // drawn at once, and read again only if its file changed meanwhile.
-  let { model, path, change, name, place, kept = null, keep = () => {} } = $props();
+  let { model, path, change, name, place, kept = null, keep = () => {}, options = null } = $props();
 
   const first = untrack(() => kept);
   const save = untrack(() => keep); // the tab's, as it was when this view was made for it
@@ -97,7 +97,8 @@
 <div class="image" tabindex="-1" bind:this={root}>
   {#if address}
     {#if notice}<p class="notice" role="status">{notice}</p>{/if}
-    <div class="room"><PictureView bind:this={picture} {name} {address} {details} alt="Picture in {name}" {place} /></div>
+    <!-- A picture of pixels has the pixel inspector; a file that turned out to be an SVG has not. -->
+    <div class="room"><PictureView bind:this={picture} {name} {address} {details} alt="Picture in {name}" {place} pixels={!address.startsWith('data:image/svg')} {options} /></div>
   {:else if problem}
     <p class="message" role="status">{message}</p>
   {:else}
