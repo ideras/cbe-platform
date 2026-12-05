@@ -141,26 +141,32 @@ function panel(d) {
 const programmerTabs = { keypad: 'Keypad', ieee754: 'IEEE 754', fraction: 'Radix Point' };
 const tabLabel = id => (Object.hasOwn(programmerTabs, id) ? programmerTabs[id] : id ?? '?');
 
+function calcEvaluation(d) {
+  const outcome = d.ok === true ? `= ${d.display}` : `→ ${d.code}`;
+  const context = d.angle_mode ? ` (${d.angle_mode})` : d.word_size ? ` (${panel(d)})` : '';
+  return `${d.view === 'fraction' ? 'radix point: ' : ''}${d.expression} ${outcome}${context}`;
+}
+
+function calcInspection(d) {
+  if (!d.format) return '';
+  const settings = panel(d);
+  return `${d.direction ? `${d.direction} ` : ''}${d.input} → ${d.ok ? d.bits : d.code} (${d.format}${settings ? `; ${settings}` : ''})`;
+}
+
 /** What a calculator row reads (plan Phases 4 and 6A): "sin(30) = 0.5 (deg)", "log(8) → ARITY",
  *  "radix point: 10.625 = 1010.101 (32 bits, dec, signed)", "encode 1.0 → 0x3C00 (binary16; 32 bits, dec, signed)".
  *  Client-supplied details are untrusted text and are only shown as text. */
 export function calcDetail(type, detail) {
   const d = detail?.client ?? {};
-  if (type === 'calc_evaluated') {
-    const outcome = d.ok === true ? `= ${d.display}` : `→ ${d.code}`;
-    const context = d.angle_mode ? ` (${d.angle_mode})` : d.word_size ? ` (${panel(d)})` : '';
-    return `${d.view === 'fraction' ? 'radix point: ' : ''}${d.expression} ${outcome}${context}`;
+  switch (type) {
+    case 'calc_evaluated': return calcEvaluation(d);
+    case 'calc_inspected': return calcInspection(d);
+    case 'calc_opened': return d.mode ? `mode: ${d.mode}` : '';
+    case 'calc_closed': return d.mode ? `open for ${duration(d.open_ms)} · ${d.mode}` : '';
+    case 'calc_mode_changed': return d.from || d.to ? `${d.from ?? '?'} → ${d.to ?? '?'}` : '';
+    case 'calc_tab_changed': return d.from || d.to ? `${tabLabel(d.from)} → ${tabLabel(d.to)}` : '';
+    default: return '';
   }
-  if (type === 'calc_opened') return d.mode ? `mode: ${d.mode}` : '';
-  if (type === 'calc_closed') return d.mode ? `open for ${duration(d.open_ms)} · ${d.mode}` : '';
-  if (type === 'calc_mode_changed') return d.from || d.to ? `${d.from ?? '?'} → ${d.to ?? '?'}` : '';
-  if (type === 'calc_tab_changed') return d.from || d.to ? `${tabLabel(d.from)} → ${tabLabel(d.to)}` : '';
-  if (type === 'calc_inspected') {
-    if (!d.format) return '';
-    const settings = panel(d);
-    return `${d.direction ? `${d.direction} ` : ''}${d.input} → ${d.ok ? d.bits : d.code} (${d.format}${settings ? `; ${settings}` : ''})`;
-  }
-  return '';
 }
 
 function answered(answers) {
@@ -168,67 +174,105 @@ function answered(answers) {
   return { filled: values.filter(text => text.trim() !== '').length, total: values.length };
 }
 
-/** Rows for one history page, in its order. `finalVersionId` marks the designated final answer version. */
-export function historyRows(items, finalVersionId) {
+function focusReturns(items) {
   const returns = new Map();
   for (const item of items) {
     const lost = item.event?.event_type === 'focus_regained' ? item.event.detail?.focus_lost_event_log_id : null;
     if (Number.isSafeInteger(lost)) returns.set(lost, item);
   }
+  return returns;
+}
+
+function answerRow(item, finalVersionId) {
+  const version = item.answer_version;
+  return { id: item.id, at: item.occurred_at, group: 'answers', kind: 'answers', title: 'Answers saved', final: version.version_id === finalVersionId,
+    version, ...answered(version.answers), images: [] };
+}
+
+function describeFocusReturn(row, detail) {
+  row.duration = detail?.unfocused_duration_ms;
+  row.beyond = detail?.threshold_exceeded === true;
+}
+
+function describeAbsence(row, back) {
+  row.kind = 'away';
+  if (back) {
+    row.until = back.occurred_at;
+    describeFocusReturn(row, back.event.detail);
+    row.details.push(back.event);
+  }
+  // The window may have kept its focus, which it cannot tell: the student switched to a text console or to another user. Either
+  // report of the absence can say what took the session off screen, as the window may have lost its focus first.
+  const sessionNote = sessionOffScreenNote(row.event, back?.event);
+  if (sessionNote) row.note = sessionNote;
+}
+
+function refusedLoginNote(detail) {
+  const address = detail?.remote_addr ? ` (${detail.remote_addr})` : '';
+  const wait = Number.isFinite(detail?.retry_after_s) ? ` The session was assumed open for ${detail.retry_after_s} s more.` : '';
+  return `Another computer${address} tried to open this account while it was open.${wait}`;
+}
+
+function describeEvent(row) {
+  const { event_type: type, detail } = row.event;
+  switch (type) {
+    case 'focus_regained':
+      describeFocusReturn(row, detail);
+      break;
+    case 'locked':
+    case 'unlocked':
+      row.note = lockDetail(type, detail, row.at);
+      // The application takes screenshots while a lock the student asked for lasts, so its row says when there are none.
+      row.expectsImages = type === 'locked' && (detail?.reason === 'network' || detail?.reason === 'no_contact');
+      break;
+    case 'remote_changed':
+      row.note = remoteDetail(detail);
+      row.title = remoteTitle(detail);
+      break;
+    case 'capture_failed':
+      // A screen cannot be captured while another user's session has it: when the application says that was the case, it is why.
+      if (detail?.client?.session_reason) row.note = 'The student\'s session was not the one on screen, so the screens could not be captured.';
+      break;
+    case 'login':
+      if (detail?.resumed) row.note = detail.released ? 'Resumed the session after a proctor allowed the login.' : 'Resumed the session.';
+      break;
+    case 'login_refused':
+      row.note = refusedLoginNote(detail);
+      break;
+    case 'login_released':
+      row.note = `A proctor allowed the next login: ${detail?.operator_reason || 'no reason recorded'}.`;
+      break;
+    case 'grace_extended':
+      row.note = `${duration(detail?.extended_ms)} added (${detail?.scope}): ${detail?.operator_reason ?? ''}`;
+      break;
+    case 'end_time_changed':
+      row.note = detail?.ends_at ? `Ends ${new Date(detail.ends_at).toLocaleString()}` : 'End time cleared';
+      break;
+    default:
+      if (type.startsWith('calc_')) row.note = calcDetail(type, detail);
+      else if (isWorkspaceEvent(type)) row.note = workspaceDetail(type, detail);
+  }
+}
+
+/** Rows for one history page, in its order. `finalVersionId` marks the designated final answer version. */
+export function historyRows(items, finalVersionId) {
+  const returns = focusReturns(items);
   const merged = new Set();
   const rows = [];
   for (const item of items) {
     if (item.kind === 'answer_version') {
-      const version = item.answer_version;
-      rows.push({ id: item.id, at: item.occurred_at, group: 'answers', kind: 'answers', title: 'Answers saved', final: version.version_id === finalVersionId,
-        version, ...answered(version.answers), images: [] });
+      rows.push(answerRow(item, finalVersionId));
       continue;
     }
-    const event = item.event;
     if (merged.has(item.id)) continue;
+    const event = item.event;
     const row = { id: item.id, at: item.occurred_at, group: group(event.event_type), kind: 'event', title: label(event.event_type), event, images: event.screenshots ?? [], details: [event] };
     if (event.event_type === 'focus_lost') {
       const back = returns.get(event.event_log_id);
-      row.kind = 'away';
-      if (back) {
-        merged.add(back.id);
-        row.until = back.occurred_at;
-        row.duration = back.event.detail?.unfocused_duration_ms;
-        row.beyond = back.event.detail?.threshold_exceeded === true;
-        row.details.push(back.event);
-      }
-      // The window may have kept its focus, which it cannot tell: the student switched to a text console or to another user. Either
-      // report of the absence can say what took the session off screen, as the window may have lost its focus first.
-      const sessionNote = sessionOffScreenNote(event, back?.event);
-      if (sessionNote) row.note = sessionNote;
-    } else if (event.event_type === 'focus_regained') {
-      row.duration = event.detail?.unfocused_duration_ms;
-      row.beyond = event.detail?.threshold_exceeded === true;
-    } else if (event.event_type === 'locked' || event.event_type === 'unlocked') {
-      row.note = lockDetail(event.event_type, event.detail, item.occurred_at);
-      // The application takes screenshots while a lock the student asked for lasts, so its row says when there are none.
-      row.expectsImages = event.event_type === 'locked' && (event.detail?.reason === 'network' || event.detail?.reason === 'no_contact');
-    } else if (event.event_type === 'remote_changed') {
-      row.note = remoteDetail(event.detail);
-      row.title = remoteTitle(event.detail);
-    } else if (event.event_type === 'capture_failed') {
-      // A screen cannot be captured while another user's session has it: when the application says that was the case, it is why.
-      if (event.detail?.client?.session_reason) row.note = 'The student\'s session was not the one on screen, so the screens could not be captured.';
-    } else if (event.event_type === 'login') {
-      if (event.detail?.resumed) row.note = event.detail.released ? 'Resumed the session after a proctor allowed the login.' : 'Resumed the session.';
-    } else if (event.event_type === 'login_refused') {
-      const wait = Number.isFinite(event.detail?.retry_after_s) ? ` The session was assumed open for ${event.detail.retry_after_s} s more.` : '';
-      row.note = `Another computer${event.detail?.remote_addr ? ` (${event.detail.remote_addr})` : ''} tried to open this account while it was open.${wait}`;
-    } else if (event.event_type === 'login_released') {
-      row.note = `A proctor allowed the next login: ${event.detail?.operator_reason || 'no reason recorded'}.`;
-    } else if (event.event_type === 'grace_extended') {
-      row.note = `${duration(event.detail?.extended_ms)} added (${event.detail?.scope}): ${event.detail?.operator_reason ?? ''}`;
-    } else if (event.event_type === 'end_time_changed') {
-      row.note = event.detail?.ends_at ? `Ends ${new Date(event.detail.ends_at).toLocaleString()}` : 'End time cleared';
-    } else if (event.event_type.startsWith('calc_')) {
-      row.note = calcDetail(event.event_type, event.detail);
-    } else if (isWorkspaceEvent(event.event_type)) {
-      row.note = workspaceDetail(event.event_type, event.detail);
+      if (back) merged.add(back.id);
+      describeAbsence(row, back);
+    } else {
+      describeEvent(row);
     }
     rows.push(row);
   }
