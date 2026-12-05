@@ -789,12 +789,16 @@ test('a workspace that is still starting says so, and one that failed says to ca
 });
 
 test('finishing the exam asks first, saves and submits a copy, and then ends the session', async ({ page }) => {
+  await page.clock.install();
   await start(page);
   const editor = await openFile(page, 'notes.txt');
   await editor.click();
   await page.keyboard.press('Control+End');
+  // Keep the edit pending through the confirmation dialogs rather than racing the idle autosave.
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
   await page.keyboard.type('last words ');
   await page.getByRole('checkbox', { name: /Implement push_front/ }).check();
+  await page.clock.runFor(50); // Render the pending edit and TODO tick without reaching autosave.
   await page.evaluate(() => window.__studentHarness.nativeCallsReset());
   // The button asks; nothing is submitted by it.
   await page.getByRole('button', { name: 'Finish exam…' }).click();
@@ -817,6 +821,7 @@ test('finishing the exam asks first, saves and submits a copy, and then ends the
   // Confirming saves what was typed, takes the copy, and ends the exam.
   await page.getByRole('button', { name: 'Finish exam…' }).click();
   await expect(page.getByRole('dialog', { name: 'Finish your exam now?' })).toContainText('not saved yet');
+  expect(await file(page, 'notes.txt')).not.toContain('last words');
   await page.getByRole('dialog', { name: 'Finish your exam now?' }).getByRole('button', { name: 'Finish my exam' }).click();
   await expect(page.getByText('Submission closed')).toBeVisible();
   expect(await server(page, "server.submits.at(-1).get('notes.txt')")).toContain('last words');
