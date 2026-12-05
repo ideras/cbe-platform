@@ -21,6 +21,37 @@ const HELD_OUTPUT_LIMIT = 256 << 10;
 
 const defaultScheduler = { set: (fn, ms) => setTimeout(fn, ms), clear: id => clearTimeout(id) };
 
+function planFileRefresh(event, folders, tabs) {
+  const { kind } = event;
+  if (kind === 'overflow') {
+    return {
+      folders: [...folders].filter(([, state]) => state.loaded).map(([folder]) => folder),
+      files: tabs.map(tab => tab.path),
+    };
+  }
+
+  const path = event.path ?? '';
+  const { from } = event;
+  // Keep event parents even if not loaded yet; refreshNow checks again when the timer fires.
+  const parents = [dirname(path)];
+  if (from) parents.push(dirname(from));
+  let files = [];
+  switch (kind) {
+    case 'modify':
+    case 'create':
+      if (tabs.some(tab => tab.path === path)) files = [path];
+      break;
+    case 'delete':
+    case 'rename': {
+      const gone = kind === 'delete' ? path : from;
+      if (gone) files = tabs.filter(tab => isInside(tab.path, gone)).map(tab => tab.path);
+      break;
+    }
+    default:
+  }
+  return { folders: parents, files };
+}
+
 export class WorkspaceModel {
   // transport: { request(type, fields) -> Promise<reply>, input(term, data) -> Promise, reconnect() -> Promise }
   // notify({ kind, key, text }) tells the student something (a toast); onChange() says the snapshot changed.
@@ -626,21 +657,9 @@ export class WorkspaceModel {
 
   fileEvent(event) {
     for (const listener of this.fileListeners) { try { listener(event); } catch { /* a view's mistake is not the model's */ } }
-    const path = event.path ?? '';
-    if (event.kind === 'overflow') {
-      for (const [folder, state] of this.folders) if (state.loaded) this.pendingFolders.add(folder);
-      for (const tab of this.tabs) this.pendingFiles.add(tab.path);
-    } else {
-      this.pendingFolders.add(dirname(path));
-      if (event.from) this.pendingFolders.add(dirname(event.from));
-      if (event.kind === 'modify' || event.kind === 'create') if (this.tab(path)) this.pendingFiles.add(path);
-      if (event.kind === 'delete' || event.kind === 'rename') {
-        for (const tab of this.tabs) {
-          const gone = event.kind === 'delete' ? path : event.from;
-          if (gone && isInside(tab.path, gone)) { this.pendingFiles.add(tab.path); }
-        }
-      }
-    }
+    const { folders, files } = planFileRefresh(event, this.folders, this.tabs);
+    for (const folder of folders) this.pendingFolders.add(folder);
+    for (const file of files) this.pendingFiles.add(file);
     if (this.refreshTimer === null) this.refreshTimer = this.scheduler.set(() => this.refreshNow(), REFRESH_MS);
   }
 
