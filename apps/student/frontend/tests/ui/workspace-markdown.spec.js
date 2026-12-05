@@ -244,12 +244,31 @@ test('nothing in a document runs, loads or takes an id of the page', async ({ pa
 <p style="background: url(http://198.51.100.7/bg.png)" onclick="window.__mdRan = 'click'">styled</p>
 <form action="http://198.51.100.7/post"><input name="pin"></form>
 
+[Go to the second heading](#panel-de-terminal)
+
+![Workspace picture](img/tree.png)
+
+![Inline picture](data:image/png;base64,${PNG})
+
+![Outside the workspace](../outside.png)
+
 ## Panel de terminal
 `;
   const problems = await start(page, { files: { ...project, 'hostile.md': hostile } });
   await open(page, 'hostile.md');
   const doc = documentOf(page, 'hostile.md');
   await expect(doc.getByRole('heading', { name: 'Terminal panel' })).toBeVisible();
+  const jump = doc.getByRole('link', { name: 'Go to the second heading' });
+  await expect(jump).toHaveAttribute('data-target', '#panel-de-terminal');
+  await jump.click();
+  await expect(doc.getByRole('heading', { name: 'Panel de terminal' })).toBeFocused();
+  const workspacePicture = doc.getByRole('img', { name: 'Workspace picture' });
+  await expect(workspacePicture).toHaveAttribute('data-path', 'img/tree.png');
+  await expect(workspacePicture).toHaveAttribute('src', /^data:image\/png;base64,/);
+  const inlinePicture = doc.getByRole('img', { name: 'Inline picture' });
+  await expect(inlinePicture).toHaveAttribute('data-src', `data:image/png;base64,${PNG}`);
+  await expect.poll(() => inlinePicture.evaluate(img => img.naturalWidth)).toBe(40);
+  await expect(doc.getByText('Picture not shown: Outside the workspace: its address is not a file of the workspace.')).toBeVisible();
   await doc.getByText('styled').click();
   await doc.getByText('run').click();
   await doc.getByText('away').click();
