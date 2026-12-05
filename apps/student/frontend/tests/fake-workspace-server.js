@@ -89,69 +89,14 @@ export class FakeWorkspaceServer {
 
   handle(type, f) {
     switch (type) {
-      case 'fs.list':
-        if (f.path !== '' && !this.dirs.has(f.path)) return this.fail('NOT_FOUND');
-        return { ok: true, entries: this.list(f.path) };
-      case 'fs.read': {
-        if (!this.files.has(f.path)) return this.fail('NOT_FOUND');
-        const content = this.files.get(f.path);
-        if (typeof content !== 'string' || content.includes('\0')) return this.fail('BINARY');
-        if (encoder.encode(content).length > (1 << 20)) return this.fail('TOO_LARGE');
-        return { ok: true, content, version: versionOf(content), size: encoder.encode(content).length };
-      }
-      // A piece of the bytes of a file, whatever they are (a picture), of at most 10 MiB: `length` bytes from `offset`, at most 1 MiB, with
-      // the whole size and a version that changes with the file. An agent older than the request does not know it.
-      case 'fs.read_bytes': {
-        if (this.oldAgent) return this.fail('BAD_REQUEST', 'unknown request type "fs.read_bytes"');
-        if (!this.files.has(f.path)) return this.fail('NOT_FOUND');
-        const bytes = bytesOf(this.files.get(f.path));
-        if (bytes.length > 10 * (1 << 20)) return this.fail('TOO_LARGE');
-        const offset = f.offset ?? 0;
-        const piece = bytes.subarray(offset, offset + Math.min(f.length || (1 << 20), 1 << 20));
-        return { ok: true, ...(piece.length ? { data: btoa(latin1(piece)) } : {}), version: `stat:${this.stampOf(f.path)}`, ...(bytes.length ? { size: bytes.length } : {}) };
-      }
-      case 'fs.write': {
-        if (!this.files.has(f.path)) return this.fail('NOT_FOUND');
-        if (versionOf(this.files.get(f.path)) !== f.base_version) return { ok: false, code: 'CONFLICT', message: 'the file changed', version: versionOf(this.files.get(f.path)) };
-        if (this.diskFull) return this.fail('QUOTA');
-        this.files.set(f.path, f.content);
-        this.emit('modify', f.path);
-        return { ok: true, version: versionOf(f.content) };
-      }
-      case 'fs.create': {
-        if (this.files.has(f.path) || this.dirs.has(f.path)) return this.fail('EXISTS');
-        if (parent(f.path) !== '' && !this.dirs.has(parent(f.path))) return this.fail('NOT_FOUND');
-        if (this.diskFull) return this.fail('QUOTA');
-        this.files.set(f.path, f.content ?? '');
-        this.emit('create', f.path);
-        return { ok: true, version: versionOf(f.content ?? '') };
-      }
-      case 'fs.mkdir':
-        if (this.files.has(f.path) || this.dirs.has(f.path)) return this.fail('EXISTS');
-        if (parent(f.path) !== '' && !this.dirs.has(parent(f.path))) return this.fail('NOT_FOUND');
-        this.dirs.add(f.path); this.emit('create', f.path, true);
-        return { ok: true };
-      case 'fs.rename': {
-        if (this.files.has(f.to) || this.dirs.has(f.to)) return this.fail('EXISTS');
-        if (this.files.has(f.path)) { this.files.set(f.to, this.files.get(f.path)); this.files.delete(f.path); this.emit('rename', f.to, false, f.path); return { ok: true }; }
-        if (this.dirs.has(f.path)) {
-          for (const dir of [...this.dirs]) if (dir === f.path || dir.startsWith(`${f.path}/`)) { this.dirs.delete(dir); this.dirs.add(f.to + dir.slice(f.path.length)); }
-          for (const [file, content] of [...this.files]) if (file.startsWith(`${f.path}/`)) { this.files.delete(file); this.files.set(f.to + file.slice(f.path.length), content); }
-          this.emit('rename', f.to, true, f.path);
-          return { ok: true };
-        }
-        return this.fail('NOT_FOUND');
-      }
-      case 'fs.delete': {
-        if (this.files.delete(f.path)) { this.emit('delete', f.path); return { ok: true }; }
-        if (this.dirs.has(f.path)) {
-          for (const dir of [...this.dirs]) if (dir === f.path || dir.startsWith(`${f.path}/`)) this.dirs.delete(dir);
-          for (const file of [...this.files.keys()]) if (file.startsWith(`${f.path}/`)) this.files.delete(file);
-          this.emit('delete', f.path, true);
-          return { ok: true };
-        }
-        return this.fail('NOT_FOUND');
-      }
+      case 'fs.list': return this.listFiles(f);
+      case 'fs.read': return this.readFile(f);
+      case 'fs.read_bytes': return this.readFileBytes(f);
+      case 'fs.write': return this.writeFile(f);
+      case 'fs.create': return this.createFile(f);
+      case 'fs.mkdir': return this.createFolder(f);
+      case 'fs.rename': return this.renamePath(f);
+      case 'fs.delete': return this.deletePath(f);
       case 'pty.open': {
         if (!this.terminal) return this.fail('DENIED', 'this exam has no terminal; use the Run and Check buttons');
         return this.openTerminal(f, '');
@@ -192,6 +137,79 @@ export class FakeWorkspaceServer {
       default:
         return this.fail('BAD_REQUEST', `unknown message type ${type}`);
     }
+  }
+
+  listFiles(f) {
+    if (f.path !== '' && !this.dirs.has(f.path)) return this.fail('NOT_FOUND');
+    return { ok: true, entries: this.list(f.path) };
+  }
+
+  readFile(f) {
+    if (!this.files.has(f.path)) return this.fail('NOT_FOUND');
+    const content = this.files.get(f.path);
+    if (typeof content !== 'string' || content.includes('\0')) return this.fail('BINARY');
+    if (encoder.encode(content).length > (1 << 20)) return this.fail('TOO_LARGE');
+    return { ok: true, content, version: versionOf(content), size: encoder.encode(content).length };
+  }
+
+  // A piece of the bytes of a file, whatever they are (a picture), of at most 10 MiB: `length` bytes from `offset`, at most 1 MiB, with
+  // the whole size and a version that changes with the file. An agent older than the request does not know it.
+  readFileBytes(f) {
+    if (this.oldAgent) return this.fail('BAD_REQUEST', 'unknown request type "fs.read_bytes"');
+    if (!this.files.has(f.path)) return this.fail('NOT_FOUND');
+    const bytes = bytesOf(this.files.get(f.path));
+    if (bytes.length > 10 * (1 << 20)) return this.fail('TOO_LARGE');
+    const offset = f.offset ?? 0;
+    const piece = bytes.subarray(offset, offset + Math.min(f.length || (1 << 20), 1 << 20));
+    return { ok: true, ...(piece.length ? { data: btoa(latin1(piece)) } : {}), version: `stat:${this.stampOf(f.path)}`, ...(bytes.length ? { size: bytes.length } : {}) };
+  }
+
+  writeFile(f) {
+    if (!this.files.has(f.path)) return this.fail('NOT_FOUND');
+    if (versionOf(this.files.get(f.path)) !== f.base_version) return { ok: false, code: 'CONFLICT', message: 'the file changed', version: versionOf(this.files.get(f.path)) };
+    if (this.diskFull) return this.fail('QUOTA');
+    this.files.set(f.path, f.content);
+    this.emit('modify', f.path);
+    return { ok: true, version: versionOf(f.content) };
+  }
+
+  createFile(f) {
+    if (this.files.has(f.path) || this.dirs.has(f.path)) return this.fail('EXISTS');
+    if (parent(f.path) !== '' && !this.dirs.has(parent(f.path))) return this.fail('NOT_FOUND');
+    if (this.diskFull) return this.fail('QUOTA');
+    this.files.set(f.path, f.content ?? '');
+    this.emit('create', f.path);
+    return { ok: true, version: versionOf(f.content ?? '') };
+  }
+
+  createFolder(f) {
+    if (this.files.has(f.path) || this.dirs.has(f.path)) return this.fail('EXISTS');
+    if (parent(f.path) !== '' && !this.dirs.has(parent(f.path))) return this.fail('NOT_FOUND');
+    this.dirs.add(f.path); this.emit('create', f.path, true);
+    return { ok: true };
+  }
+
+  renamePath(f) {
+    if (this.files.has(f.to) || this.dirs.has(f.to)) return this.fail('EXISTS');
+    if (this.files.has(f.path)) { this.files.set(f.to, this.files.get(f.path)); this.files.delete(f.path); this.emit('rename', f.to, false, f.path); return { ok: true }; }
+    if (this.dirs.has(f.path)) {
+      for (const dir of [...this.dirs]) if (dir === f.path || dir.startsWith(`${f.path}/`)) { this.dirs.delete(dir); this.dirs.add(f.to + dir.slice(f.path.length)); }
+      for (const [file, content] of [...this.files]) if (file.startsWith(`${f.path}/`)) { this.files.delete(file); this.files.set(f.to + file.slice(f.path.length), content); }
+      this.emit('rename', f.to, true, f.path);
+      return { ok: true };
+    }
+    return this.fail('NOT_FOUND');
+  }
+
+  deletePath(f) {
+    if (this.files.delete(f.path)) { this.emit('delete', f.path); return { ok: true }; }
+    if (this.dirs.has(f.path)) {
+      for (const dir of [...this.dirs]) if (dir === f.path || dir.startsWith(`${f.path}/`)) this.dirs.delete(dir);
+      for (const file of [...this.files.keys()]) if (file.startsWith(`${f.path}/`)) this.files.delete(file);
+      this.emit('delete', f.path, true);
+      return { ok: true };
+    }
+    return this.fail('NOT_FOUND');
   }
 
   openTerminal(f, cmd) {
