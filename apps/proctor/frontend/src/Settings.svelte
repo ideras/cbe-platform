@@ -4,7 +4,7 @@
   import Icon from '../../../../shared/theme/Icon.svelte';
   import SettingsTimeline from './SettingsTimeline.svelte';
   import { message } from './errors.js';
-  import { spoken } from './roster.js';
+  import { spoken } from './duration-format.js';
   import { DEFAULTS, LABELS, RANGES, STEPS, SECTIONS, effectiveCaptures, findProblems, descriptions, fit, heldField, changeText, sectionOf } from './settings-rules.js';
   import { awayTimeline, connectionTimeline } from './settings-timeline.js';
   // The proctor's Settings (owner's mock settings-window.html, 2026-11-08): the monitoring values every student of the next published

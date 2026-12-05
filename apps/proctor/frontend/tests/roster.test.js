@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rosterCounts, filterRoster, sortRoster, needsAttention, virtualMachine, vmLabel, inProgress, isSubmitted, canForce, initials, spoken, lockRule, lockLabel, lowTime, networkBadge, focusBadge, lifecycleBadge, sound, examLength, loginGate, remoteFindings, clockDuration, unlockChecks, appRelease } from '../src/roster.js';
+import { spoken, examLength, clockDuration } from '../src/duration-format.js';
+import { rosterCounts, filterRoster, sortRoster, needsAttention, virtualMachine, vmLabel, inProgress, isSubmitted, canForce, initials, lockRule, lockLabel, lowTime, networkBadge, focusBadge, lifecycleBadge, sound, loginGate, remoteFindings, unlockChecks, appRelease } from '../src/roster.js';
 
 const row = (name, status = 'active', extra = {}) => ({ student_name: name, account_number: name, status,
   presence: { monitoring: status === 'active', connectivity: 'healthy', focus: { state: 'focused' } }, ...extra });

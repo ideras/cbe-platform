@@ -1,7 +1,7 @@
 // The rules of the Settings page, apart from the page so they can be tested: what is wrong with the values, the limits the other values
 // put on a field, what fixes each problem, and how to fit the other values to the one the proctor changed last. Everything is in the
 // form's units: seconds, and counts of screenshots. The server checks the same rules (domain.Policy.Problems) and has the last word.
-import { spoken } from './roster.js';
+import { spoken } from './duration-format.js';
 
 // What the server starts with (domain.DefaultPolicy), which "Restore the defaults" puts back.
 export const DEFAULTS = Object.freeze({
