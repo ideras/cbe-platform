@@ -124,6 +124,30 @@ test('a file that changes between two pieces is read again from the start; one t
   assert.deepEqual((await readFileBytes(call, 'b.png')).bytes, Uint8Array.from(PNG));
 });
 
+test('a premature empty piece restarts the transfer without reporting progress for that piece', async () => {
+  const replies = [
+    { data: 'AQ==', size: 3, version: 'v1' },
+    { size: 3, version: 'v1' },
+    { data: 'Ag==', size: 2, version: 'v2' },
+    { data: 'Aw==', size: 2, version: 'v2' },
+  ];
+  const offsets = [], progress = [];
+  const call = async (_type, { offset }) => { offsets.push(offset); return { ok: true, ...replies.shift() }; };
+  const read = await readFileBytes(call, 'a.png', { tries: 2, onProgress: (got, size) => progress.push([got, size]) });
+  assert.deepEqual(read, { bytes: Uint8Array.of(2, 3), size: 2, version: 'v2' });
+  assert.deepEqual(offsets, [0, 1, 0, 1]);
+  assert.deepEqual(progress, [[1, 3], [1, 2], [2, 2]]);
+});
+
+test('malformed bytes end a read without retrying or reporting progress', async () => {
+  const { call, asked } = workspace({ 'a.png': { ok: true, data: '***', size: 3, version: 'v1' } });
+  const progress = [];
+  assert.deepEqual(await readFileBytes(call, 'a.png', { onProgress: (...piece) => progress.push(piece) }),
+    { code: 'BAD_DATA', problem: 'it could not be read', retry: false });
+  assert.equal(asked.length, 1);
+  assert.deepEqual(progress, []);
+});
+
 test('a file too large, missing, refused by an old agent or out of reach says so', async () => {
   const large = workspace({ 'big.png': { ok: true, data: Buffer.from(PNG).toString('base64'), size: PICTURE_LIMIT + 1, version: 'stat:1' } });
   const big = await readFileBytes(large.call, 'big.png');
