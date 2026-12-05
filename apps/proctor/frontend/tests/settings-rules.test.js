@@ -29,6 +29,43 @@ test('the problems say what they always said', () => {
   assert.deepEqual(messages(form({ graceSeconds: null })), ['Default grace period is empty: type the value you want.']);
 });
 
+test('several settings problems keep their order, fields, messages and suggested changes', () => {
+  const values = form({ heartbeatSeconds: 61, overdueSeconds: 20, alertSeconds: null, captureSeconds: 8,
+    lockAwaySeconds: 8, lockNoContactSeconds: 20, sessionCaptures: 0, graceSeconds: 1.5 });
+  const problem = (kind, fields, message, fixes, involves = fields) => ({ kind, fields, involves, message, fixes });
+  const fix = (label, set) => ({ label, set });
+  assert.deepEqual(findProblems(values), [
+    problem('field', ['alertSeconds'], 'Alarm repeats every is empty: type the value you want.', [fix('Use 2 s', { alertSeconds: 2 })]),
+    problem('field', ['heartbeatSeconds'], 'Heartbeat every must be between 5 and 60 seconds (it is 61).', [fix('Use 1 min', { heartbeatSeconds: 60 })]),
+    problem('conflict', ['overdueSeconds', 'heartbeatSeconds'], 'Connection lost after must be at least two heartbeats: it is 20 s and the heartbeat is 61 s.', [
+      fix('Raise connection lost to 2 min 2 s', { overdueSeconds: 122 }), fix('Lower the heartbeat to 10 s', { heartbeatSeconds: 10 }),
+    ]),
+    problem('conflict', ['lockAwaySeconds', 'focusSeconds', 'captureSeconds'],
+      'Lock after away (8 s) must come after the alarm starts (5 s) plus one screenshot interval (8 s): raise the lock or lower the alarm start.', [
+        fix('Raise the lock to 13 s', { lockAwaySeconds: 13 }), fix('Lower the screenshot interval to 3 s', { captureSeconds: 3 }),
+      ]),
+    problem('conflict', ['lockNoContactSeconds', 'overdueSeconds'], 'Lock after no contact (20 s) must be longer than the connection lost threshold (20 s).', [
+      fix('Raise the lock to 21 s', { lockNoContactSeconds: 21 }),
+    ]),
+    problem('conflict', ['sessionCaptures'], 'Screenshots per student (0) must be at least the per-absence count (1) and at most 2000.', [
+      fix('Raise to 1', { sessionCaptures: 1 }),
+    ], ['sessionCaptures', 'lockAwaySeconds', 'focusSeconds', 'captureSeconds', 'incidentCaptures']),
+    problem('field', ['graceSeconds'], 'Default grace period must be a whole number of seconds between 1 second and 30 minutes (it is 1.5 s).', [
+      fix('Use 2 s', { graceSeconds: 2 }),
+    ]),
+  ]);
+});
+
+test('with both locks off, the per-absence and per-student limits use the entered count', () => {
+  const values = form({ heartbeatSeconds: 5, overdueSeconds: 10, lockAwaySeconds: 0, lockNoContactSeconds: 0,
+    incidentCaptures: 500, sessionCaptures: 500, graceSeconds: 1800 });
+  assert.deepEqual(findProblems(values), []);
+  assert.deepEqual(findProblems({ ...values, incidentCaptures: 501 }).map(({ fields, fixes }) => ({ fields, fixes })), [
+    { fields: ['incidentCaptures'], fixes: [{ label: 'Use 500', set: { incidentCaptures: 500 } }] },
+    { fields: ['sessionCaptures'], fixes: [{ label: 'Raise to 501', set: { sessionCaptures: 501 } }] },
+  ]);
+});
+
 test('a hint names exactly the least the other values allow: one second less is refused, that much is not', () => {
   // The away lock against the alarm start and the screenshot interval.
   for (const [focusSeconds, captureSeconds] of [[5, 5], [1, 3], [60, 7], [600, 60], [1, 60]]) {
