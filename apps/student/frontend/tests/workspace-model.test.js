@@ -320,6 +320,95 @@ test('a build that writes many files is one listing', async () => {
   assert.equal(h.server.requests.filter(r => r.type === 'fs.list').length - before, 1);
 });
 
+test('an overflow refreshes loaded folders and every open file, not unopened folders or files', async () => {
+  const h = setup({ server: { files: { 'notes.txt': 'old\n', 'src/plot.png': Uint8Array.of(0x89), 'unopened/notes.txt': 'untouched\n' } } });
+  await h.connect();
+  await h.model.toggleFolder('src');
+  await h.model.toggleFolder('src'); // Collapsing does not discard the loaded listing.
+  const notes = await open(h, 'notes.txt');
+  await h.model.openFile('src/plot.png');
+  const picture = h.model.tab('src/plot.png');
+  const change = picture.change;
+  const before = h.server.requests.length;
+  // The watcher lost the individual events, so only an overflow reaches the model.
+  h.server.put('src/new.cpp', 'new\n');
+  h.server.put('notes.txt', 'updated\n');
+  h.server.emit('overflow');
+  await h.time.advance(REFRESH_MS);
+  assert.deepEqual(h.server.requests.slice(before), [
+    { type: 'fs.list', path: '' }, { type: 'fs.list', path: 'src' }, { type: 'fs.read', path: 'notes.txt' },
+  ]);
+  assert.ok(h.model.folders.get('src').entries.some(entry => entry.name === 'new.cpp'));
+  assert.equal(notes.value, 'updated\n');
+  assert.equal(picture.change, change + 1);
+});
+
+for (const kind of ['rename', 'delete']) {
+  test(`an external directory ${kind} refreshes the affected descendants without dropping an edit`, async () => {
+    const h = setup({ server: { files: {
+      'left/code/sub/main.cpp': 'saved\n', 'left/code/sub/lib.cpp': 'library\n', 'left/code-old/main.cpp': 'neighbor\n', 'right/readme.txt': 'right\n',
+    } } });
+    await h.connect();
+    await h.model.toggleFolder('left');
+    await h.model.toggleFolder('right');
+    const neighbor = await open(h, 'left/code-old/main.cpp');
+    await open(h, 'left/code/sub/lib.cpp');
+    const path = 'left/code/sub/main.cpp';
+    const edited = await open(h, path);
+    edited.type('unsaved\n');
+    // Ask the fixture to make the change directly, bypassing the model's rename/delete actions.
+    const reply = kind === 'rename'
+      ? await h.server.request('fs.rename', { path: 'left/code', to: 'right/moved' })
+      : await h.server.request('fs.delete', { path: 'left/code' });
+    assert.equal(reply.ok, true);
+    const before = h.server.requests.length;
+    await h.time.advance(REFRESH_MS);
+    assert.deepEqual(h.server.requests.slice(before), [
+      ...(kind === 'rename' ? [{ type: 'fs.list', path: 'right' }] : []), { type: 'fs.list', path: 'left' },
+      { type: 'fs.read', path: 'left/code/sub/lib.cpp' }, { type: 'fs.read', path },
+    ]);
+    assert.ok(!h.model.folders.get('left').entries.some(entry => entry.name === 'code'));
+    assert.equal(h.model.tab('left/code/sub/lib.cpp').missing, true);
+    assert.equal(h.model.activePath, path);
+    assert.equal(h.model.tab(path).missing, true);
+    assert.equal(h.model.tab(path).dirty, true);
+    assert.equal(edited.value, 'unsaved\n');
+    assert.equal(neighbor.value, 'neighbor\n');
+    if (kind === 'rename') assert.equal(h.server.files.get('right/moved/sub/main.cpp'), 'saved\n');
+  });
+}
+
+test('a mixed event burst notifies listeners immediately but refreshes once from the first event', async () => {
+  const h = setup({ server: { files: { 'notes.txt': 'old\n', 'late/old.cpp': 'old\n', 'unopened/old.cpp': 'old\n' } } });
+  await h.connect();
+  const notes = await open(h, 'notes.txt');
+  const seen = [];
+  h.model.onFileEvent(({ kind, path }) => { seen.push(['first', kind, path]); throw new Error('a view failed'); });
+  h.model.onFileEvent(({ kind, path }) => seen.push(['second', kind, path]));
+  const start = h.server.requests.length;
+  h.server.externalWrite('notes.txt', 'first\n');
+  await h.time.advance(REFRESH_MS - 1);
+  h.server.externalWrite('late/new.cpp', 'new\n');
+  h.server.externalDelete('unopened/old.cpp');
+  h.server.externalWrite('notes.txt', 'latest\n');
+  await h.time.advance(0);
+  const events = [['modify', 'notes.txt'], ['create', 'late/new.cpp'], ['delete', 'unopened/old.cpp'], ['modify', 'notes.txt']];
+  assert.deepEqual(seen, events.flatMap(event => [['first', ...event], ['second', ...event]]));
+  assert.deepEqual(h.server.requests.slice(start), []);
+  assert.equal(notes.value, 'old\n');
+
+  // This folder was not loaded at the event, but is loaded by the time the queued refresh runs.
+  await h.model.toggleFolder('late');
+  const before = h.server.requests.length;
+  await h.time.advance(1);
+  assert.deepEqual(h.server.requests.slice(before), [
+    { type: 'fs.list', path: '' }, { type: 'fs.list', path: 'late' }, { type: 'fs.read', path: 'notes.txt' },
+  ]);
+  assert.equal(notes.value, 'latest\n');
+  await h.time.advance(REFRESH_MS);
+  assert.equal(h.server.requests.length, before + 3);
+});
+
 test('creating a file or a folder opens it or shows it, and a name that is taken is refused in words', async () => {
   const h = setup();
   await h.connect();
