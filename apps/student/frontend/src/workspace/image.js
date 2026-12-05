@@ -23,46 +23,54 @@ export function pictureProblem(reply) {
   }
 }
 
+const CHANGED_DURING_READ = Symbol('changed during read');
+
+// Collect one version of the file, or discard the attempt if the pieces no longer agree.
+async function readFileAttempt(call, path, limit, onProgress) {
+  const pieces = [];
+  let got = 0;
+  let version = null;
+  let size = 0;
+  for (;;) {
+    const reply = await call('fs.read_bytes', { path, offset: got, length: PIECE });
+    if (!reply?.ok) {
+      if (reply?.code === 'CONFLICT') return CHANGED_DURING_READ;
+      return { code: reply?.code ?? '', problem: pictureProblem(reply), retry: reply?.code === 'UNAVAILABLE' };
+    }
+    const piece = base64ToBytes(reply.data ?? '');
+    if (piece === null) return { code: 'BAD_DATA', problem: 'it could not be read', retry: false };
+    const total = reply.size ?? 0;
+    if (version === null) {
+      version = reply.version ?? '';
+      size = total;
+      if (size > limit) return { code: 'TOO_LARGE', problem: pictureProblem({ code: 'TOO_LARGE' }), retry: false };
+    } else if ((reply.version ?? '') !== version || total !== size) {
+      return CHANGED_DURING_READ;
+    }
+    if (piece.length === 0) {
+      if (got < size) return CHANGED_DURING_READ;
+      break;
+    }
+    pieces.push(piece);
+    got += piece.length;
+    onProgress(got, size);
+    if (got >= size) break;
+  }
+  const bytes = new Uint8Array(got);
+  let at = 0;
+  for (const piece of pieces) { bytes.set(piece, at); at += piece.length; }
+  return { bytes, size, version };
+}
+
 // Reads a file of at most `limit` bytes from the workspace, in pieces of PIECE bytes: { bytes, size, version }, or { code, problem, retry }
 // (retry: the workspace is starting, or not connected, and asking again later is right). `call(type, fields)` is the model's. Every piece
 // says the file's version; one that differs from the first piece's (the file changed between two of them) starts the read again, and a
-// file that keeps changing is CHANGING: it is read again after its next change. `onProgress(got, size)` follows the pieces.
+// file that keeps changing is CHANGING: it is read again after its next change. `onProgress(got, size)` follows the pieces in each attempt.
 export async function readFileBytes(call, path, { limit = PICTURE_LIMIT, onProgress = () => {}, tries = 3 } = {}) {
   try {
     for (let attempt = 0; attempt < tries; attempt += 1) {
-      const pieces = [];
-      let got = 0;
-      let version = null;
-      let size = 0;
-      let changed = false;
-      for (;;) {
-        const reply = await call('fs.read_bytes', { path, offset: got, length: PIECE });
-        if (!reply?.ok) {
-          if (reply?.code === 'CONFLICT') { changed = true; break; }
-          return { code: reply?.code ?? '', problem: pictureProblem(reply), retry: reply?.code === 'UNAVAILABLE' };
-        }
-        const piece = base64ToBytes(reply.data ?? '');
-        if (piece === null) return { code: 'BAD_DATA', problem: 'it could not be read', retry: false };
-        const total = reply.size ?? 0;
-        if (version === null) {
-          version = reply.version ?? '';
-          size = total;
-          if (size > limit) return { code: 'TOO_LARGE', problem: pictureProblem({ code: 'TOO_LARGE' }), retry: false };
-        } else if ((reply.version ?? '') !== version || total !== size) {
-          changed = true;
-          break;
-        }
-        if (piece.length === 0) { changed = got < size; break; }
-        pieces.push(piece);
-        got += piece.length;
-        onProgress(got, size);
-        if (got >= size) break;
-      }
-      if (changed) continue;
-      const bytes = new Uint8Array(got);
-      let at = 0;
-      for (const piece of pieces) { bytes.set(piece, at); at += piece.length; }
-      return { bytes, size, version };
+      const result = await readFileAttempt(call, path, limit, onProgress);
+      if (result !== CHANGED_DURING_READ) return result;
     }
     return { code: 'CHANGING', problem: pictureProblem({ code: 'CHANGING' }), retry: false };
   } catch {
