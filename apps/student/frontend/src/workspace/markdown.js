@@ -71,16 +71,14 @@ export function resolveAddress(from, address) {
   return { kind: 'file', path, anchor };
 }
 
-// The document's HTML, as the page shows it: sanitized, its headings marked with data-anchor, its links and pictures without their
-// addresses. A link keeps where it goes in data-target (a path from /work and #heading, or #heading); a picture of the workspace keeps
-// its path in data-path, and one written in its address keeps it in data-src. `from` is the document's own path.
-export function prepareDocument(html, from) {
-  const template = sanitizeWith(html, documentRules);
-  const root = template.content;
+function markHeadings(root) {
   for (const heading of root.querySelectorAll('[id]')) {
     heading.dataset.anchor = heading.id;
     heading.removeAttribute('id');
   }
+}
+
+function rewriteLinks(root, from) {
   for (const link of root.querySelectorAll('a')) {
     const target = resolveAddress(from, link.getAttribute('href'));
     link.removeAttribute('href');
@@ -99,6 +97,9 @@ export function prepareDocument(html, from) {
       link.replaceWith(text);
     }
   }
+}
+
+function makePicturePlaceholders(root, from) {
   for (const picture of root.querySelectorAll('img')) {
     const source = resolveAddress(from, picture.getAttribute('src'));
     picture.removeAttribute('src');
@@ -106,5 +107,15 @@ export function prepareDocument(html, from) {
     else if (source.kind === 'data') picture.dataset.src = source.address;
     else picture.dataset.problem = source.kind === 'external' ? 'pictures from the Internet are not shown during the exam' : 'its address is not a file of the workspace';
   }
+}
+
+// Only the sanitized fragment is prepared for the page. A link keeps its destination in data-target (a path from /work and #heading,
+// or #heading); a workspace picture keeps its path in data-path, and an inline picture keeps its address in data-src.
+export function prepareDocument(html, from) {
+  const template = sanitizeWith(html, documentRules);
+  const root = template.content;
+  markHeadings(root);
+  rewriteLinks(root, from);
+  makePicturePlaceholders(root, from);
   return template.innerHTML;
 }
