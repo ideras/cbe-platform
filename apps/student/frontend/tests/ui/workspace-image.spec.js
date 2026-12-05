@@ -268,9 +268,9 @@ async function pixelPoint(picture, x, y) {
 }
 const pointAt = async (page, picture, x, y) => { const at = await pixelPoint(picture, x, y); await page.mouse.move(at.x, at.y); };
 const clickAt = async (page, picture, x, y) => { const at = await pixelPoint(picture, x, y); await page.mouse.click(at.x, at.y); };
-// + until the zoom is `label` (the picture's region has the keyboard).
-async function zoomTo(page, label) {
-  for (let i = 0; i < 16 && !(await zoomGroup(page).textContent()).trim().endsWith(label); i += 1) await page.keyboard.press('+');
+// Press + until the zoom is `label`. After switching pictures, target the new region rather than relying on the focus handoff.
+async function zoomTo(page, label, keys = page.keyboard) {
+  for (let i = 0; i < 16 && !(await zoomGroup(page).textContent()).trim().endsWith(label); i += 1) await keys.press('+');
   await expect(zoomGroup(page)).toContainText(label);
 }
 
@@ -382,16 +382,19 @@ test('past 400 % the pixels are sharp squares, or whenever enlarged with Sharp p
   await expect(picture).toHaveCSS('image-rendering', 'pixelated');
   // The choice is the IDE's, for every picture while it is open: another picture has it, and nothing is stored on the computer.
   await open(page, 'puntos.png');
+  const dots = pictureOf(page, 'puntos.png');
+  await expect.poll(() => drawn(dots)).toEqual([3, 2]);
   await expect(zoomGroup(page).getByRole('checkbox', { name: 'Sharp pixels' })).toBeChecked();
-  await zoomTo(page, '200 %');
-  await expect(pictureOf(page, 'puntos.png')).toHaveCSS('image-rendering', 'pixelated');
+  await zoomTo(page, '200 %', regionOf(page, 'puntos.png'));
+  await expect(dots).toHaveCSS('image-rendering', 'pixelated');
   await zoomGroup(page).getByRole('checkbox', { name: 'Sharp pixels' }).uncheck();
-  await expect(pictureOf(page, 'puntos.png')).toHaveCSS('image-rendering', 'auto');
+  await expect(dots).toHaveCSS('image-rendering', 'auto');
   expect(await page.evaluate(() => window.__storage)).toEqual([]);
   await open(page, 'lena.ppm');
+  await expect.poll(() => drawn(picture)).toEqual([2, 1]);
   await expect(choice).not.toBeChecked();
   await expect(picture).toHaveCSS('image-rendering', 'auto');
-  await zoomTo(page, '3200 %');
+  await zoomTo(page, '3200 %', regionOf(page, 'lena.ppm'));
   // On the screen, a row across the picture (64 pixels wide): red, then blue, and no colour between them.
   const box = await picture.boundingBox();
   const shot = await page.screenshot({ clip: { x: box.x, y: box.y + 16, width: 64, height: 1 } });
