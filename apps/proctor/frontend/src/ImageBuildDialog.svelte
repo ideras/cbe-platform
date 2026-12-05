@@ -3,7 +3,7 @@
   import * as api from '$proctor-api';
   import Modal from './Modal.svelte';
   import Icon from '../../../../shared/theme/Icon.svelte';
-  import { imageChip, shortDigest, buildTime, buildLine, buildFailureLabel, stepProgress, outputAgo, atEnd } from './workspace.js';
+  import { imageChip, shortDigest, buildTime, buildLine, buildFailureLabel, stepProgress, outputAgo, atEnd } from './image-build.js';
   // The image of a workspace exam that has its own (docs/workspace/images.md): its state, a button to build it, and the log of the build,
   // which is what the builder printed: the base image's digest, the steps, what verification said. The build goes on in the background and
   // takes seconds to minutes. While it does, the dialog reads it every second, asking only for the log from where the last look ended, and

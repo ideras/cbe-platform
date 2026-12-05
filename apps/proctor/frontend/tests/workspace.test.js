@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { stepProgress, outputAgo, atEnd, imageChip, publishBlock, shortDigest, buildTime, buildLine, buildFailureLabel, workspaceBadge, activityText, todoText, useText, kindLabel, endText, sizeText, treeRows, parseCast, playbackPlan, numberedLines, plainText, gradeLine, gradingSummary, pointsText, failureLabel, gradeNote } from '../src/workspace.js';
+import { stepProgress, outputAgo, atEnd, imageChip, publishBlock, shortDigest, buildTime, buildLine, buildFailureLabel } from '../src/image-build.js';
+import { workspaceBadge, activityText, todoText, useText, kindLabel, endText, sizeText, treeRows, parseCast, playbackPlan, numberedLines, plainText, gradeLine, gradingSummary, pointsText, failureLabel, gradeNote } from '../src/workspace.js';
 
 test('the roster says what the container is doing in words', () => {
   assert.deepEqual(workspaceBadge({ state: 'ready' }), { text: 'Running', tone: 'active' });

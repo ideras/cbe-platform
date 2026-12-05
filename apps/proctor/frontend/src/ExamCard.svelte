@@ -3,7 +3,7 @@
   import Icon from '../../../../shared/theme/Icon.svelte';
   import { formatTime } from '../../../../shared/exam/timing.js';
   import { localDateTime } from './dates.js';
-  import { imageChip, publishBlock } from './workspace.js';
+  import { imageChip, publishBlock } from './image-build.js';
   let { entry, monitored = false, locked = false, deemphasized = false, monitorable, calculator, logins, admission,
     onMonitor, onPreview, onPublish, onUnpublish, onDownload, onPurge, onDelete, onImage } = $props();
   // A workspace exam (Phase 7) has TODO items where a question exam has exercises, and may have an image of its own, built before it is published.
