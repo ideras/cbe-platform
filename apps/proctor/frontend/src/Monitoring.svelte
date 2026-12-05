@@ -11,7 +11,8 @@
   import Icon from '../../../../shared/theme/Icon.svelte';
   import { todoNote, gradingSummary } from './workspace.js';
   import { localTime } from './dates.js';
-  import { rosterFilters, rosterCounts, sortRoster, filterRoster, initials, duration, spoken, examLength, lockRule, inProgress, appRelease } from './roster.js';
+  import { spoken, examLength } from './duration-format.js';
+  import { rosterFilters, rosterCounts, sortRoster, filterRoster, initials, duration, lockRule, inProgress, appRelease } from './roster.js';
   import './live-roster.css';
   // Inlined on purpose: WebKitGTK cannot play audio through the wails:// scheme.
   import alertURL from './assets/lock-alert.wav?inline';

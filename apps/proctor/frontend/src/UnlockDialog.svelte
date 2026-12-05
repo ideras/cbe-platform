@@ -3,7 +3,8 @@
   import Modal from './Modal.svelte';
   import Icon from '../../../../shared/theme/Icon.svelte';
   import { parseTime } from './dates.js';
-  import { initials, clockDuration, unlockChecks } from './roster.js';
+  import { clockDuration } from './duration-format.js';
+  import { initials, unlockChecks } from './roster.js';
   // Unlocking a student's exam. The dialog says who is locked and why, shows whether the student looks ready (the application reaches
   // the server, the student is in the exam window) and asks for the reason, which is always recorded, and for the exam time. The time
   // given back is the proctor's explicit choice: without it no time is added.

@@ -1,7 +1,7 @@
 // The two timelines of the Settings page, worked out from the form: what happens after a student leaves the exam window, and after a
 // student's computer was last heard from. Positions are percentages of the line, which runs a little past its last event. A timeline
 // whose values do not fit together yet is null: the page says so instead of drawing something the server would refuse.
-import { spoken } from './roster.js';
+import { spoken } from './duration-format.js';
 import { effectiveCaptures } from './settings-rules.js';
 
 const say = seconds => spoken(seconds * 1000);
