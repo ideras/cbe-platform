@@ -1,10 +1,47 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { historyRows, lockDetail, remoteDetail, workspaceDetail, isWorkspaceEvent, groups, label } from '../src/history.js';
+import { historyRows, calcDetail, lockDetail, remoteDetail, workspaceDetail, isWorkspaceEvent, groups, label } from '../src/history.js';
 import { localTime } from '../src/dates.js';
 
 const AT = '2035-01-01T00:00:00Z';
 const event = (id, type, detail) => ({ id: `event:${id}`, kind: 'event', occurred_at: AT, event: { event_log_id: id, event_type: type, detail, screenshots: [] } });
+
+test('a mixed page keeps its row order, pairs focus reports and marks only the final answer version', () => {
+  const lost = event(1, 'focus_lost');
+  lost.event.screenshots = [{ image_id: 10 }];
+  const answer = (id, version_id) => ({ id, kind: 'answer_version', occurred_at: AT, answer_version: { version_id, answers: { a: 'yes', b: ' ' } } });
+  const draft = answer('draft', 11), saved = answer('final', 12);
+  const back = { ...event(2, 'focus_regained', { focus_lost_event_log_id: 1, unfocused_duration_ms: 5000, threshold_exceeded: true }), occurred_at: '2035-01-01T00:00:05Z' };
+  const unpaired = event(3, 'focus_regained', { focus_lost_event_log_id: 999, unfocused_duration_ms: 1000 });
+  const stillAway = event(4, 'focus_lost');
+  const locked = event(5, 'locked', { reason: 'no_contact' });
+  const rows = historyRows([lost, draft, back, saved, unpaired, stillAway, locked], 12);
+
+  assert.deepEqual(rows.map(row => row.id), [lost.id, draft.id, saved.id, unpaired.id, stillAway.id, locked.id]);
+  const [away, draftRow, finalRow, returned, open, lock] = rows;
+  assert.deepEqual([away.kind, away.until, away.duration, away.beyond], ['away', back.occurred_at, 5000, true]);
+  assert.deepEqual(away.details, [lost.event, back.event]);
+  assert.deepEqual(away.images, lost.event.screenshots);
+  assert.deepEqual([draftRow.final, finalRow.final, finalRow.filled, finalRow.total], [false, true, 1, 2]);
+  assert.deepEqual([returned.kind, returned.duration, returned.beyond], ['event', 1000, false]);
+  assert.deepEqual([open.kind, open.until, open.details], ['away', undefined, [stillAway.event]]);
+  assert.equal(lock.expectsImages, true);
+});
+
+test('calculator history keeps current and legacy settings and handles omitted fields', () => {
+  const text = (type, client) => calcDetail(type, { client });
+  assert.equal(text('calc_evaluated', { expression: 'sin(30)', ok: true, display: '0.5', angle_mode: 'deg' }), 'sin(30) = 0.5 (deg)');
+  assert.equal(text('calc_evaluated', { expression: '10.625', ok: true, display: '1010.101', view: 'fraction', word_size: 32, signed: true }),
+    'radix point: 10.625 = 1010.101 (32 bits, signed)');
+  assert.equal(text('calc_evaluated', { expression: 'log(8)', ok: false, code: 'ARITY' }), 'log(8) → ARITY');
+  assert.equal(text('calc_inspected', { direction: 'encode', input: '1.0', ok: true, bits: '0x3C00', format: 'binary16', word_size: 32, input_base: 'dec', signed: false }),
+    'encode 1.0 → 0x3C00 (binary16; 32 bits, dec, unsigned)');
+  assert.equal(text('calc_inspected', { input: '?', ok: false, code: 'INVALID', format: 'binary16' }), '? → INVALID (binary16)');
+  assert.equal(text('calc_inspected', {}), '');
+  assert.equal(text('calc_tab_changed', { to: 'future-tab' }), '? → future-tab');
+  assert.equal(text('calc_closed'), '');
+  assert.equal(historyRows([event(7, 'calc_evaluated', { client: { expression: '1+1', ok: true, display: '2' } })])[0].note, '1+1 = 2');
+});
 
 test('the history says when an account was refused, released and resumed', () => {
   const [login, resumed, afterRelease, refused, released] = historyRows([
