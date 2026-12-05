@@ -64,23 +64,19 @@ export function effectiveCaptures(form) {
 
 const fix = (label, set) => ({ label, set });
 
-// Every problem of the values, each naming the fields it is about and carrying the buttons that would fix it. A `field` problem is a
-// value that is wrong on its own; a `conflict` is values that cannot go together, and names in `involves` all the fields that decide it.
-export function findProblems(form) {
-  const found = [];
-  const add = (kind, fields, message, fixes = [], involves = fields) => found.push({ kind, fields, involves, message, fixes });
-  const { heartbeatSeconds: beat, overdueSeconds: lost, focusSeconds: start, alertSeconds: repeat, captureSeconds: capture,
-    lockAwaySeconds: away, lockNoContactSeconds: noContact, incidentCaptures: perAbsence, sessionCaptures: perStudent, graceSeconds: grace } = form;
-  const show = value => empty(value) ? 'empty' : value;
+// A value outside its range goes to the nearest limit.
+function toRange(field, value, low, high, whole = false) {
+  const target = clamp(whole ? Math.round(value) : value, low, high);
+  return [fix(`Use ${say(field, target)}`, { [field]: target })];
+}
 
-  // A value outside its range goes to the nearest limit.
-  const toRange = (field, value, low, high, whole = false) => {
-    const target = clamp(whole ? Math.round(value) : value, low, high);
-    return [fix(`Use ${say(field, target)}`, { [field]: target })];
-  };
+function addEmptyProblems(form, add) {
   for (const field of Object.keys(LABELS)) {
     if (empty(form[field])) add('field', [field], `${LABELS[field]} is empty: type the value you want.`, [fix(`Use ${say(field, DEFAULTS[field])}`, { [field]: DEFAULTS[field] })]);
   }
+}
+
+function addConnectionProblems({ heartbeatSeconds: beat, overdueSeconds: lost }, add) {
   if (!empty(beat) && (beat < 5 || beat > 60)) add('field', ['heartbeatSeconds'], `Heartbeat every must be between 5 and 60 seconds (it is ${beat}).`, toRange('heartbeatSeconds', beat, 5, 60));
   if (!empty(beat) && !empty(lost) && lost < beat * 2) {
     const fixes = [];
@@ -90,10 +86,16 @@ export function findProblems(form) {
     add('conflict', ['overdueSeconds', 'heartbeatSeconds'], `Connection lost after must be at least two heartbeats: it is ${lost} s and the heartbeat is ${beat} s.`, fixes);
   }
   if (!empty(lost) && lost > 600) add('field', ['overdueSeconds'], `Connection lost after must be at most 10 minutes (it is ${lost} s).`, toRange('overdueSeconds', lost, 1, 600));
+}
+
+function addAlarmAndIntervalProblems({ focusSeconds: start, alertSeconds: repeat, captureSeconds: capture }, add) {
   if (!empty(start) && (start < 1 || start > 600)) add('field', ['focusSeconds'], `Alarm and screenshots start after must be between 1 second and 10 minutes (it is ${start} s).`, toRange('focusSeconds', start, 1, 600));
   if (!empty(repeat) && (repeat < 1 || repeat > 10)) add('field', ['alertSeconds'], `Alarm repeats every must be between 1 and 10 seconds (it is ${repeat} s).`, toRange('alertSeconds', repeat, 1, 10));
   if (!empty(capture) && (capture < 3 || capture > 60)) add('field', ['captureSeconds'], `Screenshot every must be between 3 and 60 seconds (it is ${capture} s).`, toRange('captureSeconds', capture, 3, 60));
-  // A lock is off at zero, otherwise a whole number of seconds from one to an hour.
+}
+
+// A lock is off at zero, otherwise a whole number of seconds from one to an hour.
+function addLockValueProblems({ lockAwaySeconds: away, lockNoContactSeconds: noContact }, add) {
   for (const [field, value, label] of [['lockAwaySeconds', away, 'Lock after away'], ['lockNoContactSeconds', noContact, 'Lock after no contact']]) {
     if (empty(value)) continue;
     const target = value <= 0 ? 0 : Math.min(3600, Math.round(value));
@@ -101,6 +103,9 @@ export function findProblems(form) {
     if (!Number.isInteger(value)) add('field', [field], `${label} must be a whole number of seconds (it is ${value}).`, fixes);
     else if (value !== 0 && (value < 1 || value > 3600)) add('field', [field], `${label} must be off or between 1 second and 60 minutes (it is ${value} s).`, fixes);
   }
+}
+
+function addAwayLockConflict({ lockAwaySeconds: away, focusSeconds: start, captureSeconds: capture }, add) {
   if (lockIn(away) && !empty(start) && !empty(capture) && away < start + capture) {
     const fixes = [];
     const needed = Math.ceil(start + capture);
@@ -110,6 +115,9 @@ export function findProblems(form) {
     add('conflict', ['lockAwaySeconds', 'focusSeconds', 'captureSeconds'],
       `Lock after away (${away} s) must come after the alarm starts (${start} s) plus one screenshot interval (${capture} s): raise the lock or lower the alarm start.`, fixes);
   }
+}
+
+function addNoContactLockConflict({ lockNoContactSeconds: noContact, overdueSeconds: lost, heartbeatSeconds: beat }, add) {
   if (lockIn(noContact) && !empty(lost) && noContact <= lost) {
     const fixes = [];
     const needed = Math.floor(lost) + 1;
@@ -118,6 +126,10 @@ export function findProblems(form) {
     if (sooner >= 1 && sooner <= 600 && (empty(beat) || sooner >= beat * 2)) fixes.push(fix(`Lower connection lost to ${seconds(sooner)}`, { overdueSeconds: sooner }));
     add('conflict', ['lockNoContactSeconds', 'overdueSeconds'], `Lock after no contact (${noContact} s) must be longer than the connection lost threshold (${lost} s).`, fixes);
   }
+}
+
+function addScreenshotLimitProblems(form, add) {
+  const { lockAwaySeconds: away, incidentCaptures: perAbsence, sessionCaptures: perStudent } = form;
   if (!empty(perAbsence) && !away && (perAbsence < 1 || perAbsence > 500)) add('field', ['incidentCaptures'], `Screenshots per absence must be between 1 and 500 (it is ${perAbsence}).`, toRange('incidentCaptures', perAbsence, 1, 500, true));
   const worked = effectiveCaptures(form);
   if (!empty(perStudent) && (perStudent < worked || perStudent > 2000)) {
@@ -129,7 +141,25 @@ export function findProblems(form) {
     add('conflict', ['sessionCaptures'], `Screenshots per student (${perStudent}) must be at least the per-absence count (${worked}) and at most 2000.`, fixes,
       ['sessionCaptures', 'lockAwaySeconds', 'focusSeconds', 'captureSeconds', 'incidentCaptures']);
   }
+}
+
+function addGraceProblem({ graceSeconds: grace }, add) {
   if (!empty(grace) && (grace < 1 || grace > 1800 || !Number.isInteger(grace))) add('field', ['graceSeconds'], `Default grace period must be a whole number of seconds between 1 second and 30 minutes (it is ${grace} s).`, toRange('graceSeconds', grace, 1, 1800, true));
+}
+
+// A `field` problem is a value that is wrong on its own; a `conflict` is values that cannot go together, and names in `involves`
+// all the fields that decide it. The checks append problems in the order the Settings page displays them.
+export function findProblems(form) {
+  const found = [];
+  const add = (kind, fields, message, fixes = [], involves = fields) => found.push({ kind, fields, involves, message, fixes });
+  addEmptyProblems(form, add);
+  addConnectionProblems(form, add);
+  addAlarmAndIntervalProblems(form, add);
+  addLockValueProblems(form, add);
+  addAwayLockConflict(form, add);
+  addNoContactLockConflict(form, add);
+  addScreenshotLimitProblems(form, add);
+  addGraceProblem(form, add);
   return found;
 }
 
