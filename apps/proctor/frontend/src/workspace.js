@@ -160,14 +160,20 @@ export function gradingSummary(students) {
   const out = { waiting: 0, running: 0, done: 0, confirmed: 0, failed: 0, ungraded: 0, submitters: 0, gradable: 0 };
   for (const student of students ?? []) {
     const grade = student.grade;
-    if (student.submissions > 0) out.submitters += 1;
-    if (!grade) { if (student.submissions > 0) out.ungraded += 1; }
-    else if (grade.state === 'queued') out.waiting += 1;
-    else if (grade.state === 'running') out.running += 1;
-    else if (grade.state === 'failed') out.failed += 1;
-    else { out.done += 1; if (grade.confirmed) out.confirmed += 1; }
-    // The students a request to grade the class would queue: those who submitted and are not being graded.
-    if (student.submissions > 0 && !(grade && (grade.state === 'queued' || grade.state === 'running'))) out.gradable += 1;
+    const submitted = student.submissions > 0;
+    if (submitted) out.submitters += 1;
+    // Queued and running grades count toward progress, but cannot be queued again.
+    switch (grade?.state) {
+      case 'queued': out.waiting += 1; continue;
+      case 'running': out.running += 1; continue;
+      case 'failed': out.failed += 1; break;
+      default:
+        if (grade) {
+          out.done += 1;
+          if (grade.confirmed) out.confirmed += 1;
+        } else if (submitted) out.ungraded += 1;
+    }
+    if (submitted) out.gradable += 1;
   }
   return out;
 }
