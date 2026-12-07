@@ -1,0 +1,32 @@
+# golangci-lint v2: copies, long and complex functions, unused code (docs/code-quality.md). `make quality` runs it on what a change
+# adds, `make quality-report` on all the code. golangci-lint finds this file from every Go module below it.
+version: "2"
+run:
+  # The apps embed frontend/dist, which a checkout without built frontends does not have: assets_bindings.go stands in for it.
+  build-tags: [bindings]
+linters:
+  default: none
+  enable:
+    - dupl # a copy of 75 tokens or more (about ten of our lines)
+    - funlen # a function over 60 lines (comments not counted) or 40 statements
+    - gocognit # a function harder to follow than 30 (cognitive complexity)
+    - unused # unexported code nothing uses
+  settings:
+    dupl:
+      threshold: 75
+    funlen:
+      lines: 60
+      statements: 40
+      ignore-comments: true
+    gocognit:
+      min-complexity: 30
+  exclusions:
+    rules:
+      # A test is a scenario, long on purpose: tests are checked for copies and unused code, not for length or complexity.
+      - path: _test\.go
+        linters: [funlen, gocognit]
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  # funlen and gocognit both report on a function's first line, and by default only one finding a line is shown.
+  uniq-by-line: false

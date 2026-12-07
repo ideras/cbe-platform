@@ -1,0 +1,32 @@
+{
+  // fallow, run in this folder (docs/code-quality.md): `make quality` runs `fallow audit` on what a change adds.
+  // The app reaches its Wails bindings through the $student-api alias of vite.config.js: src/api.js in the app, tests/fake-api.js in
+  // the UI tests (--mode ui-test). fallow cannot follow an alias that depends on the mode, so both files are entry points.
+  "entry": ["src/api.js", "tests/fake-api.js"],
+  "supportEntry": ["svelte.config.js"],
+  "ignoreUnresolvedImports": ["$student-api", "/wails/runtime.js"],
+  // A component's exported functions are its instance methods (bind:this), and components share names for them (focus) on purpose.
+  "ignoreExports": [{ "file": "src/**/*.svelte", "exports": ["*"] }],
+  // The styling advice never fails the check: `make quality` leaves it out, `make quality-report` shows it.
+  "audit": { "css": false },
+  "rules": {
+    // A new copy of code fails the check (fallow only warns by default).
+    "introduced-clone-group": "error",
+    // Without a coverage file a CRAP score is the cyclomatic complexity squared: the cyclomatic rule already covers it.
+    "complexity-crap": "off",
+    // Members called from a component's script (store.take, model.resizeTerminal) are not seen as used.
+    "unused-class-members": "warn"
+  },
+  "overrides": [
+    {
+      // A component's template counts as one function, so its cognitive complexity is inflated.
+      "files": ["src/**/*.svelte"],
+      "rules": { "complexity-cognitive": "warn" }
+    },
+    {
+      // Tests are checked for copies and dead code, not for complexity (as the Go tests are, .golangci.yml).
+      "files": ["tests/**"],
+      "rules": { "complexity-cyclomatic": "off", "complexity-cognitive": "off" }
+    }
+  ]
+}
