@@ -24,8 +24,14 @@ func (s Workspaces) CreateGrading(ctx context.Context, session string, submissio
 }
 
 func (s Workspaces) StartGrading(ctx context.Context, id int64, now time.Time) error {
+	return s.startQueued(ctx, `UPDATE workspace_gradings SET state = 'running', started_at = ? WHERE grading_id = ? AND state = 'queued'`, id, now)
+}
+
+// startQueued sets a queued job running with update, which takes the time and the job's id; a job that is no longer queued
+// is workspace.ErrNotFound.
+func (s Workspaces) startQueued(ctx context.Context, update string, id int64, now time.Time) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, `UPDATE workspace_gradings SET state = 'running', started_at = ? WHERE grading_id = ? AND state = 'queued'`, timestamp(now), id)
+		result, err := tx.ExecContext(ctx, update, timestamp(now), id)
 		if err != nil {
 			return err
 		}
@@ -99,10 +105,16 @@ func (s Workspaces) UnconfirmGrading(ctx context.Context, id int64) error {
 }
 
 func (s Workspaces) InterruptGradings(ctx context.Context, now time.Time) (int, error) {
+	return s.failUnfinished(ctx, `UPDATE workspace_gradings SET state = 'failed', failure = ?, failure_text = ?, finished_at = ? WHERE state IN ('queued', 'running')`,
+		workspace.FailInterrupted, "the exam server stopped before this run ended; run it again", timestamp(now))
+}
+
+// failUnfinished marks the jobs that were queued or running as failed with update, which takes args, and says how many
+// there were.
+func (s Workspaces) failUnfinished(ctx context.Context, update string, args ...any) (int, error) {
 	var count int
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, `UPDATE workspace_gradings SET state = 'failed', failure = ?, failure_text = ?, finished_at = ? WHERE state IN ('queued', 'running')`,
-			workspace.FailInterrupted, "the exam server stopped before this run ended; run it again", timestamp(now))
+		result, err := tx.ExecContext(ctx, update, args...)
 		if err != nil {
 			return err
 		}

@@ -111,76 +111,93 @@ func branchAfter(after domain.TimelinePosition, kind string) int64 {
 	return after.ID
 }
 func (t *sessionTransaction) HistoryPage(ctx context.Context, id string, after domain.TimelinePosition, mark domain.TimelineWatermark, limit int) ([]domain.HistoryRecord, error) {
-	records := []domain.HistoryRecord{}
-	key := timelineKey("saved_at")
-	rows, err := t.tx.QueryContext(ctx, `SELECT id,session_id,version_seq,saved_at FROM submission_versions WHERE session_id=? AND id<=? AND (`+key+`,id)>(?,?) ORDER BY `+key+`,id LIMIT ?`, id, mark.VersionID, after.Time, branchAfter(after, "answer_version"), limit)
+	records, err := t.historyVersions(ctx, id, after, mark, limit)
 	if err != nil {
 		return nil, err
 	}
-	for rows.Next() {
-		version, err := scanVersionMetadata(rows)
-		if err != nil {
-			rows.Close()
-			return nil, err
-		}
-		records = append(records, domain.HistoryRecord{Version: &version})
-	}
-	err = rows.Err()
-	rows.Close()
+	events, err := t.historyEvents(ctx, id, after, mark, limit)
 	if err != nil {
 		return nil, err
 	}
-	key = timelineKey("e.occurred_at")
-	rows, err = t.tx.QueryContext(ctx, `SELECT e.id,e.session_id,e.event_type,e.occurred_at,e.detail FROM event_log e WHERE e.session_id=? AND e.id<=? AND (`+key+`,e.id)>(?,?) ORDER BY `+key+`,e.id LIMIT ?`, id, mark.EventID, after.Time, branchAfter(after, "event"), limit)
-	if err != nil {
+	if err := t.addScreenshots(ctx, id, events); err != nil {
 		return nil, err
 	}
-	events := map[int64]*domain.HistoryRecord{}
-	first := len(records)
-	for rows.Next() {
-		event, err := scanEvent(rows)
-		if err != nil {
-			rows.Close()
-			return nil, err
-		}
-		records = append(records, domain.HistoryRecord{Event: &event, Screenshots: []domain.ScreenshotMetadata{}})
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return nil, err
-	}
-	low, high := int64(0), int64(0)
-	for i := first; i < len(records); i++ {
-		events[records[i].Event.ID] = &records[i]
-		if low == 0 || records[i].Event.ID < low {
-			low = records[i].Event.ID
-		}
-		high = max(high, records[i].Event.ID)
-	}
-	if len(events) > 0 {
-		// A focus loss holds a series of captures; they are read separately so each event stays one history record.
-		images, err := t.tx.QueryContext(ctx, `SELECT `+screenshotColumns+` FROM screenshots p JOIN sessions s ON s.session_id=p.session_id WHERE p.session_id=? AND p.event_log_id BETWEEN ? AND ? AND p.state='ready' ORDER BY p.event_log_id,p.capture_index`, id, low, high)
-		if err != nil {
-			return nil, err
-		}
-		defer images.Close()
-		for images.Next() {
-			image, err := scanScreenshot(images)
-			if err != nil {
-				return nil, err
-			}
-			if record := events[image.EventLogID]; record != nil {
-				record.Screenshots = append(record.Screenshots, image.ScreenshotMetadata)
-			}
-		}
-		if err := images.Err(); err != nil {
-			return nil, err
-		}
-	}
+	records = append(records, events...)
 	slices.SortFunc(records, func(a, b domain.HistoryRecord) int { return domain.CompareTimeline(a.Position(), b.Position()) })
 	if len(records) > limit {
 		records = records[:limit]
 	}
 	return records, nil
+}
+
+// historyVersions are the next saved versions of the session id after the position after, up to the watermark and the
+// limit, each a history record.
+func (t *sessionTransaction) historyVersions(ctx context.Context, id string, after domain.TimelinePosition, mark domain.TimelineWatermark, limit int) ([]domain.HistoryRecord, error) {
+	key := timelineKey("saved_at")
+	rows, err := t.tx.QueryContext(ctx, `SELECT id,session_id,version_seq,saved_at FROM submission_versions WHERE session_id=? AND id<=? AND (`+key+`,id)>(?,?) ORDER BY `+key+`,id LIMIT ?`, id, mark.VersionID, after.Time, branchAfter(after, "answer_version"), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	records := []domain.HistoryRecord{}
+	for rows.Next() {
+		version, err := scanVersionMetadata(rows)
+		if err != nil {
+			return nil, err
+		}
+		records = append(records, domain.HistoryRecord{Version: &version})
+	}
+	return records, rows.Err()
+}
+
+// historyEvents are the next events of the session id after the position after, up to the watermark and the limit, each a
+// history record whose screenshots are still to be added.
+func (t *sessionTransaction) historyEvents(ctx context.Context, id string, after domain.TimelinePosition, mark domain.TimelineWatermark, limit int) ([]domain.HistoryRecord, error) {
+	key := timelineKey("e.occurred_at")
+	rows, err := t.tx.QueryContext(ctx, `SELECT e.id,e.session_id,e.event_type,e.occurred_at,e.detail FROM event_log e WHERE e.session_id=? AND e.id<=? AND (`+key+`,e.id)>(?,?) ORDER BY `+key+`,e.id LIMIT ?`, id, mark.EventID, after.Time, branchAfter(after, "event"), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var records []domain.HistoryRecord
+	for rows.Next() {
+		event, err := scanEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		records = append(records, domain.HistoryRecord{Event: &event, Screenshots: []domain.ScreenshotMetadata{}})
+	}
+	return records, rows.Err()
+}
+
+// addScreenshots adds to the events of the session id their screenshots that are ready, in capture order. A focus loss
+// holds a series of captures; they are read separately so each event stays one history record.
+func (t *sessionTransaction) addScreenshots(ctx context.Context, id string, events []domain.HistoryRecord) error {
+	if len(events) == 0 {
+		return nil
+	}
+	byID := make(map[int64]*domain.HistoryRecord, len(events))
+	low, high := int64(0), int64(0)
+	for i := range events {
+		byID[events[i].Event.ID] = &events[i]
+		if low == 0 || events[i].Event.ID < low {
+			low = events[i].Event.ID
+		}
+		high = max(high, events[i].Event.ID)
+	}
+	images, err := t.tx.QueryContext(ctx, `SELECT `+screenshotColumns+` FROM screenshots p JOIN sessions s ON s.session_id=p.session_id WHERE p.session_id=? AND p.event_log_id BETWEEN ? AND ? AND p.state='ready' ORDER BY p.event_log_id,p.capture_index`, id, low, high)
+	if err != nil {
+		return err
+	}
+	defer images.Close()
+	for images.Next() {
+		image, err := scanScreenshot(images)
+		if err != nil {
+			return err
+		}
+		if record := byID[image.EventLogID]; record != nil {
+			record.Screenshots = append(record.Screenshots, image.ScreenshotMetadata)
+		}
+	}
+	return images.Err()
 }

@@ -62,20 +62,7 @@ func (s Workspaces) Submission(ctx context.Context, id int64) (workspace.Submiss
 }
 
 func (s Workspaces) Submissions(ctx context.Context, sessionID string) ([]workspace.SubmissionRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+submissionColumns+` FROM workspace_submissions WHERE session_id = ? ORDER BY submission_id`, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []workspace.SubmissionRecord
-	for rows.Next() {
-		submission, err := scanSubmission(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, submission)
-	}
-	return out, rows.Err()
+	return queryAll(ctx, s.db, scanSubmission, `SELECT `+submissionColumns+` FROM workspace_submissions WHERE session_id = ? ORDER BY submission_id`, sessionID)
 }
 
 func (s Workspaces) RecordTerminal(ctx context.Context, terminal workspace.TerminalRecord) (int64, error) {
@@ -133,20 +120,7 @@ func (s Workspaces) Terminal(ctx context.Context, id int64) (workspace.TerminalR
 }
 
 func (s Workspaces) Terminals(ctx context.Context, sessionID string) ([]workspace.TerminalRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+terminalColumns+` FROM workspace_terminals WHERE session_id = ? ORDER BY terminal_id`, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []workspace.TerminalRecord
-	for rows.Next() {
-		terminal, err := scanTerminal(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, terminal)
-	}
-	return out, rows.Err()
+	return queryAll(ctx, s.db, scanTerminal, `SELECT `+terminalColumns+` FROM workspace_terminals WHERE session_id = ? ORDER BY terminal_id`, sessionID)
 }
 
 func (s Workspaces) Roster(ctx context.Context, examID string) ([]workspace.RosterRow, error) {
