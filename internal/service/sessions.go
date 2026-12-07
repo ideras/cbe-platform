@@ -189,57 +189,13 @@ func (s *Sessions) Login(ctx context.Context, accountNumber, pin string) (LoginR
 	var decisionErr error
 	err := s.repository.WithSessionTransaction(ctx, func(tx SessionTransaction) error {
 		now := s.clock.Now().UTC()
-		examID, classID, err := tx.CurrentExam(ctx)
+		exam, studentName, err := loginExam(ctx, tx, accountNumber, pin)
 		if err != nil {
 			return err
 		}
-		if examID == "" {
-			return ErrNoCurrentExam
-		}
-		exam, err := tx.Exam(ctx, examID)
-		if errors.Is(err, domain.ErrNotFound) {
-			return ErrNoCurrentExam
-		}
+		session, resumed, err := openSession(ctx, tx, exam, accountNumber, now)
 		if err != nil {
 			return err
-		}
-		expected, provided := sha256.Sum256([]byte(exam.PIN)), sha256.Sum256([]byte(pin))
-		if subtle.ConstantTimeCompare(expected[:], provided[:]) != 1 {
-			return ErrInvalidCredentials
-		}
-		studentName, err := tx.ClassStudentName(ctx, classID, accountNumber)
-		if errors.Is(err, domain.ErrNotFound) {
-			return ErrInvalidCredentials
-		}
-		if err != nil {
-			return err
-		}
-		session, err := tx.SessionByAccount(ctx, accountNumber, exam.ID)
-		resumed := err == nil
-		if err != nil && !errors.Is(err, domain.ErrNotFound) {
-			return err
-		}
-		if !resumed {
-			if exam.EndsAt != nil && !now.Before(*exam.EndsAt) {
-				return ErrExamEnded
-			}
-			if (exam.OpensAt != nil && now.Before(*exam.OpensAt)) || (exam.ClosesAt != nil && !now.Before(*exam.ClosesAt)) {
-				return ErrAdmissionClosed
-			}
-			duration, grace, err := examTiming(exam)
-			if err != nil {
-				return err
-			}
-			id, token, err := sessionCredentials()
-			if err != nil {
-				return err
-			}
-			// The session copies the settings the exam was published with: everything about it follows that copy.
-			session = domain.Session{ID: id, AccountNumber: accountNumber, ExamID: exam.ID, Token: token,
-				StartedAt: now, DeadlineAt: now.Add(duration), GraceUntil: now.Add(duration).Add(grace), Status: domain.Active, Policy: exam.Policy, EndsAt: exam.EndsAt}
-			if err := tx.InsertSession(ctx, session); err != nil {
-				return err
-			}
 		}
 		principal, _, err := s.reconcileSession(ctx, tx, session, now)
 		if err != nil {
@@ -252,46 +208,19 @@ func (s *Sessions) Login(ctx context.Context, accountNumber, pin string) (LoginR
 		}
 		released := false
 		if resumed {
-			gate, err := tx.LoginGate(ctx, session.ID)
+			outcome, err := resumeSession(ctx, tx, principal.Session, now)
 			if err != nil {
 				return err
 			}
-			released = gate.ReleasedAt != nil
-			if open := sessionOpenFor(principal.Session, gate, now); open > 0 && !released {
-				// Another computer has this session open. Record the attempt for the proctor and refuse it; the
-				// transaction still commits, as it does for a login to a submitted session.
-				seconds := int64((open + time.Second - 1) / time.Second)
-				refusal, err := json.Marshal(struct {
-					RemoteAddr    string `json:"remote_addr"`
-					RetryAfterSec int64  `json:"retry_after_s"`
-				}{remoteAddrFrom(ctx), seconds})
-				if err != nil {
-					return err
-				}
-				if err := tx.AddEvent(ctx, domain.Event{SessionID: session.ID, Type: "login_refused", OccurredAt: now, Detail: refusal}); err != nil {
-					return err
-				}
-				decisionErr = &SessionOpenError{Seconds: seconds}
+			if outcome.refused != nil {
+				// The refusal is recorded for the proctor: the transaction still commits, as it does for a login to a
+				// submitted session.
+				decisionErr = outcome.refused
 				return nil
 			}
-			// The login is accepted on a session that was used before: whatever still holds its old token is cut off.
-			token, err := newToken()
-			if err != nil {
-				return err
-			}
-			if err := tx.RotateToken(ctx, session.ID, token); err != nil {
-				return err
-			}
-			session.Token = token
+			session.Token, released = outcome.token, outcome.released
 		}
-		detail, err := json.Marshal(struct {
-			Resumed  bool `json:"resumed"`
-			Released bool `json:"released,omitempty"`
-		}{Resumed: resumed, Released: released})
-		if err != nil {
-			return err
-		}
-		if err := tx.AddEvent(ctx, domain.Event{SessionID: session.ID, Type: "login", OccurredAt: now, Detail: detail}); err != nil {
+		if err := recordLogin(ctx, tx, session.ID, resumed, released, now); err != nil {
 			return err
 		}
 		deadline, _ := principal.Session.EffectiveTimes()
@@ -310,6 +239,130 @@ func (s *Sessions) Login(ctx context.Context, accountNumber, pin string) (LoginR
 		return LoginResult{}, decisionErr
 	}
 	return result, nil
+}
+
+// loginExam is the exam a student logs in to, the published one, and the student's name on the roster of its class. The PIN must
+// be the exam's, compared in constant time, and the student must be on the roster: both are refused with the same error.
+func loginExam(ctx context.Context, tx SessionTransaction, accountNumber, pin string) (domain.Exam, string, error) {
+	examID, classID, err := tx.CurrentExam(ctx)
+	if err != nil {
+		return domain.Exam{}, "", err
+	}
+	if examID == "" {
+		return domain.Exam{}, "", ErrNoCurrentExam
+	}
+	exam, err := tx.Exam(ctx, examID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return domain.Exam{}, "", ErrNoCurrentExam
+	}
+	if err != nil {
+		return domain.Exam{}, "", err
+	}
+	expected, provided := sha256.Sum256([]byte(exam.PIN)), sha256.Sum256([]byte(pin))
+	if subtle.ConstantTimeCompare(expected[:], provided[:]) != 1 {
+		return domain.Exam{}, "", ErrInvalidCredentials
+	}
+	studentName, err := tx.ClassStudentName(ctx, classID, accountNumber)
+	if errors.Is(err, domain.ErrNotFound) {
+		return domain.Exam{}, "", ErrInvalidCredentials
+	}
+	if err != nil {
+		return domain.Exam{}, "", err
+	}
+	return exam, studentName, nil
+}
+
+// openSession is the student's session of the exam, and whether an earlier login opened it. The first login opens it, while the exam
+// still admits students.
+func openSession(ctx context.Context, tx SessionTransaction, exam domain.Exam, accountNumber string, now time.Time) (domain.Session, bool, error) {
+	session, err := tx.SessionByAccount(ctx, accountNumber, exam.ID)
+	if err == nil {
+		return session, true, nil
+	}
+	if !errors.Is(err, domain.ErrNotFound) {
+		return domain.Session{}, false, err
+	}
+	session, err = newSession(ctx, tx, exam, accountNumber, now)
+	return session, false, err
+}
+
+// newSession stores a new session of the exam for the student, unless the exam has ended or its admission window is closed.
+func newSession(ctx context.Context, tx SessionTransaction, exam domain.Exam, accountNumber string, now time.Time) (domain.Session, error) {
+	if exam.EndsAt != nil && !now.Before(*exam.EndsAt) {
+		return domain.Session{}, ErrExamEnded
+	}
+	if (exam.OpensAt != nil && now.Before(*exam.OpensAt)) || (exam.ClosesAt != nil && !now.Before(*exam.ClosesAt)) {
+		return domain.Session{}, ErrAdmissionClosed
+	}
+	duration, grace, err := examTiming(exam)
+	if err != nil {
+		return domain.Session{}, err
+	}
+	id, token, err := sessionCredentials()
+	if err != nil {
+		return domain.Session{}, err
+	}
+	// The session copies the settings the exam was published with: everything about it follows that copy.
+	session := domain.Session{ID: id, AccountNumber: accountNumber, ExamID: exam.ID, Token: token,
+		StartedAt: now, DeadlineAt: now.Add(duration), GraceUntil: now.Add(duration).Add(grace), Status: domain.Active, Policy: exam.Policy, EndsAt: exam.EndsAt}
+	if err := tx.InsertSession(ctx, session); err != nil {
+		return domain.Session{}, err
+	}
+	return session, nil
+}
+
+// resumption is how a login to a session an earlier login opened goes: refused, or accepted with the session's new token.
+type resumption struct {
+	// refused says the session is open on another computer; the refusal is already recorded.
+	refused *SessionOpenError
+	token   string
+	// released says a proctor let this login in.
+	released bool
+}
+
+// resumeSession decides a login to a session an earlier login opened. While another computer still has it open, the login is refused
+// and the attempt recorded for the proctor, unless a proctor released the session. An accepted login gets a new token, which cuts off
+// whatever still holds the old one.
+func resumeSession(ctx context.Context, tx SessionTransaction, session domain.Session, now time.Time) (resumption, error) {
+	gate, err := tx.LoginGate(ctx, session.ID)
+	if err != nil {
+		return resumption{}, err
+	}
+	released := gate.ReleasedAt != nil
+	if open := sessionOpenFor(session, gate, now); open > 0 && !released {
+		seconds := int64((open + time.Second - 1) / time.Second)
+		refusal, err := json.Marshal(struct {
+			RemoteAddr    string `json:"remote_addr"`
+			RetryAfterSec int64  `json:"retry_after_s"`
+		}{remoteAddrFrom(ctx), seconds})
+		if err != nil {
+			return resumption{}, err
+		}
+		if err := tx.AddEvent(ctx, domain.Event{SessionID: session.ID, Type: "login_refused", OccurredAt: now, Detail: refusal}); err != nil {
+			return resumption{}, err
+		}
+		return resumption{refused: &SessionOpenError{Seconds: seconds}}, nil
+	}
+	token, err := newToken()
+	if err != nil {
+		return resumption{}, err
+	}
+	if err := tx.RotateToken(ctx, session.ID, token); err != nil {
+		return resumption{}, err
+	}
+	return resumption{token: token, released: released}, nil
+}
+
+// recordLogin records an accepted login in the session's history: whether it resumed the session, and whether a proctor let it in.
+func recordLogin(ctx context.Context, tx SessionTransaction, sessionID string, resumed, released bool, now time.Time) error {
+	detail, err := json.Marshal(struct {
+		Resumed  bool `json:"resumed"`
+		Released bool `json:"released,omitempty"`
+	}{Resumed: resumed, Released: released})
+	if err != nil {
+		return err
+	}
+	return tx.AddEvent(ctx, domain.Event{SessionID: sessionID, Type: "login", OccurredAt: now, Detail: detail})
 }
 
 func (s *Sessions) Authenticate(ctx context.Context, token string) (Principal, error) {
