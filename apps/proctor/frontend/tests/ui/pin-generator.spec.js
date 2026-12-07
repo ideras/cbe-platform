@@ -94,6 +94,8 @@ test('Generate works from the keyboard and keeps the focus', async ({ page }) =>
 test('the workspace package card has the same Generate button', async ({ page }) => {
   const card = await openWorkspaceImport(page);
   const pin = card.getByLabel('Exam PIN', { exact: true });
+  // The field is shared with the question exam's card; only what the exam comes from is named differently.
+  await expect(pin).toHaveAccessibleDescription('Students log in with it. It is not stored in the package.');
   const submit = card.getByRole('button', { name: 'Import workspace exam' });
   await expect(submit).toBeDisabled();
   await card.getByRole('button', { name: 'Generate PIN' }).click();

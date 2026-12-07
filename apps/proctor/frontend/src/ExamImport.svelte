@@ -1,8 +1,8 @@
 <script>
   // Presentation only: the class view retains the preview lifecycle, PIN and import callbacks.
   import PreviewDialog from './PreviewDialog.svelte';
+  import ExamPinField from './ExamPinField.svelte';
   import Icon from '../../../../shared/theme/Icon.svelte';
-  import { generatePin } from './pin.js';
 
   let {
     preview, className, contents, duration, grace, calculator, logins,
@@ -11,9 +11,6 @@
   } = $props();
   const id = $props.id();
   let previewOpen = $state(false);
-  // The PIN Generate made last: the note under the field stays while the field still holds it.
-  let generated = $state('');
-  function generate() { pin = generated = generatePin(); showPin = true; }
 </script>
 
 <div class="import-stack">
@@ -54,18 +51,7 @@
         <h3 id="{id}-access-title">Exam access</h3>
       </header>
       <form class="card-body" onsubmit={event => { event.preventDefault(); if (pin.trim() && !locked) onImport(); }}>
-        <label class="field" for="{id}-pin">Exam PIN</label>
-        <p class="hint" id="{id}-pin-hint">Students log in with it. It is not stored in the file.</p>
-        <div class="pin">
-          <div class="input-wrap">
-            <input id="{id}-pin" type={showPin ? 'text' : 'password'} bind:value={pin} required autocomplete="off" spellcheck="false" maxlength="256" aria-describedby="{id}-pin-hint" />
-            <button type="button" class="icon-btn" onclick={() => showPin = !showPin} aria-label={showPin ? 'Hide PIN' : 'Show PIN'} aria-pressed={showPin} title={showPin ? 'Hide PIN' : 'Show PIN'}>
-              <Icon name={showPin ? 'eyeOff' : 'eye'} size={18} />
-            </button>
-            <button type="button" class="generate" disabled={locked} onclick={generate} aria-label="Generate PIN" title="Generate a random 6-digit PIN"><Icon name="dice" size={16} />Generate</button>
-          </div>
-          <p class="generated" class:shown={generated && pin === generated} aria-live="polite">{generated && pin === generated ? 'A random PIN. You can see it again when you publish the exam.' : ''}</p>
-        </div>
+        <ExamPinField bind:pin bind:showPin {locked} source="file" />
         <label class="check" for="{id}-forward">
           <input id="{id}-forward" type="checkbox" bind:checked={forwardOnly} aria-describedby="{id}-forward-hint" />
           <span><strong>Students cannot go back to an exercise once they move on</strong><small id="{id}-forward-hint">Applies to everyone and cannot be changed after the exam is published.</small></span>
@@ -105,18 +91,10 @@
   /* A time value is a monospace chip on the warm fill. */
   .duration { display: inline-block; background: var(--warn-fill); color: var(--warn-text); border: 1px solid var(--warn-border); font: 700 13.5px/1.3 var(--mono); padding: 1px 8px; border-radius: 5px; }
   .preview-icon { display: inline-flex; flex: none; }
-  .field { display: block; font-weight: 700; }
-  .hint { color: var(--text-muted); font-size: 12.5px; margin: 0 0 6px; }
-  .input-wrap { display: flex; gap: 6px; }
-  .input-wrap input { flex: 1; min-width: 0; min-height: 0; height: var(--control-h); padding: 0 10px; font: 15px var(--mono); letter-spacing: .08em; color: var(--text-main); border: 1px solid var(--control-border); border-radius: var(--radius-ctl); background: var(--bg-primary); }
-  .input-wrap input:focus-visible { outline: 2px solid var(--transparent); outline-offset: 0; border-color: var(--action-primary); background: var(--paper); box-shadow: 0 0 0 3px var(--focus-halo); }
+  /* The same buttons as in ExamPinField, so the card's buttons look alike: change both together. */
   button { min-height: 0; height: var(--control-h); margin: 0; padding: 0 18px; font-size: 14px; font-weight: 700; background: var(--bg-secondary); color: var(--text-main); border: 1px solid var(--border-subtle); border-radius: var(--radius-ctl); }
   button:hover:not(:disabled) { background: var(--selection-fill); border-color: var(--action-primary); color: var(--action-hover); }
   .student-view { margin-top: 10px; display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 0 12px; font-weight: 600; font-size: 13px; line-height: 1.2; }
-  .icon-btn { width: var(--control-h); flex: none; display: grid; place-items: center; padding: 0; }
-  .generate { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 0 12px; font-weight: 600; font-size: 13px; }
-  .generated { margin: 0; color: var(--text-muted); font-size: 12.5px; }
-  .generated.shown { margin-top: 4px; }
   .check { display: flex; align-items: flex-start; gap: 8px; margin-top: 12px; cursor: pointer; }
   .check input { width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--action-primary); flex: none; cursor: pointer; }
   .check strong { display: block; font-size: 14px; font-weight: 600; }

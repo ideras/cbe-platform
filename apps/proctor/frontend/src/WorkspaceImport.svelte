@@ -3,15 +3,12 @@
   import Icon from '../../../../shared/theme/Icon.svelte';
   import { formatTime } from '../../../../shared/exam/timing.js';
   import { pointsText } from './workspace.js';
-  import { generatePin } from './pin.js';
+  import ExamPinField from './ExamPinField.svelte';
 
   let { preview, className, pin = $bindable(''), showPin = $bindable(false), locked, working, onImport, onCancel, onChoose } = $props();
   const id = $props.id();
   const plural = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`;
   const buttons = $derived([preview.run && `Run: ${preview.run}`, preview.check && `Check: ${preview.check}`].filter(Boolean));
-  // The PIN Generate made last: the note under the field stays while the field still holds it.
-  let generated = $state('');
-  function generate() { pin = generated = generatePin(); showPin = true; }
 </script>
 
 <div class="import-stack" data-testid="workspace-import">
@@ -58,18 +55,7 @@
     <section class="import-card" aria-labelledby="{id}-access-title">
       <header class="card-header"><span class="tile"><Icon name="lock" size={14} /></span><h3 id="{id}-access-title">Exam access</h3></header>
       <form class="card-body" onsubmit={event => { event.preventDefault(); if (pin.trim() && !locked) onImport(); }}>
-        <label class="field" for="{id}-pin">Exam PIN</label>
-        <p class="hint" id="{id}-pin-hint">Students log in with it. It is not stored in the package.</p>
-        <div class="pin">
-          <div class="input-wrap">
-            <input id="{id}-pin" type={showPin ? 'text' : 'password'} bind:value={pin} required autocomplete="off" spellcheck="false" maxlength="256" aria-describedby="{id}-pin-hint" />
-            <button type="button" class="icon-btn" onclick={() => showPin = !showPin} aria-label={showPin ? 'Hide PIN' : 'Show PIN'} aria-pressed={showPin} title={showPin ? 'Hide PIN' : 'Show PIN'}>
-              <Icon name={showPin ? 'eyeOff' : 'eye'} size={18} />
-            </button>
-            <button type="button" class="generate" disabled={locked} onclick={generate} aria-label="Generate PIN" title="Generate a random 6-digit PIN"><Icon name="dice" size={16} />Generate</button>
-          </div>
-          <p class="generated" class:shown={generated && pin === generated} aria-live="polite">{generated && pin === generated ? 'A random PIN. You can see it again when you publish the exam.' : ''}</p>
-        </div>
+        <ExamPinField bind:pin bind:showPin {locked} source="package" />
         <div class="note" role="note"><Icon name="info" size={16} /><span>Importing stores the exam in <strong>{className}</strong>. Students cannot log in until you publish it.</span></div>
         <div class="actions">
           <button class="primary" disabled={locked || !pin.trim()} aria-describedby={!pin.trim() ? `${id}-import-hint` : undefined}>Import workspace exam</button>
@@ -101,14 +87,6 @@
   code { font-family: var(--font-mono); font-size: .85rem; }
   .warn { padding: .55rem .75rem; border: 1px solid var(--border-subtle); border-radius: 9px; background: var(--warn-fill); color: var(--warn-text); }
   .warn ul, .problems { margin: .3rem 0 .3rem 1.1rem; padding: 0; }
-  .field { font-weight: 700; }
-  .hint { margin: 0; color: var(--text-muted); font-size: .85rem; }
-  .input-wrap { display: flex; gap: .4rem; align-items: center; }
-  .input-wrap input { flex: 1 1 auto; min-width: 0; }
-  .icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 2.3rem; height: 2.3rem; margin: 0; padding: 0; }
-  .generate { display: inline-flex; flex: none; align-items: center; gap: .35rem; margin: 0; }
-  .generated { margin: 0; color: var(--text-muted); font-size: .85rem; }
-  .generated.shown { margin-top: .3rem; }
   .note { display: flex; align-items: flex-start; gap: .5rem; padding: .5rem .7rem; border: 1px dashed var(--border-subtle); border-radius: 9px; background: var(--bg-primary); color: var(--text-muted); font-size: .85rem; }
   .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
   .actions button { margin: 0; }
