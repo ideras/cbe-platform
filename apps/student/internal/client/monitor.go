@@ -796,114 +796,167 @@ func (m *monitor) incidentLoop() {
 			return
 		case <-ticker.C:
 		}
-		var alert, hook *Incident
-		capture, lockShot, lockShotLimit := -1, -1, 0
-		var lockShotSeq uint64
 		m.mu.Lock()
-		if m.active && !m.closing {
-			now := time.Now()
-			// The student application measures the absence itself, so it can lock the exam even while offline. An absence counts
-			// from the latest unlock, if a proctor unlocked the exam while the student was still away.
-			if !m.locked {
-				reason := ""
-				switch {
-				case m.known && !m.focused && m.incident != nil && m.policy.LockAwayAfterMillis > 0 &&
-					now.Sub(latest(m.incident.ClientLostAt, m.unlockedAt)) >= time.Duration(m.policy.LockAwayAfterMillis)*time.Millisecond:
-					reason = "away"
-				case m.policy.LockNoContactAfterMillis > 0 && !m.lastContact.IsZero() &&
-					now.Sub(m.lastContact) >= time.Duration(m.policy.LockNoContactAfterMillis)*time.Millisecond:
-					reason = "no_contact"
-				}
-				if reason != "" {
-					m.lockLocked(reason, now)
-					if reason == noContactLockReason {
-						m.watchLockLocked(now)
-					}
-				}
-			}
-			// The server is told about a lock it has not reported yet, again every heartbeat interval until it does: a report
-			// lost on the way would otherwise leave the exam locked here and open on the proctor's screen.
-			if m.locked && !m.lockConfirmed && !m.lockReportPending &&
-				(m.lockReportedAt.IsZero() || now.Sub(m.lockReportedAt) >= time.Duration(m.policy.HeartbeatMillis)*time.Millisecond) {
-				m.lockReportedAt = now
-				m.lockReportPending = m.enqueueLocked(&clientEvent{kind: "away_lock", at: now, reason: m.lockReason, lock: m.lockSeq, since: m.lockSince})
-			}
-			// A lock the student asked for is watched by screenshots, the first at once and then every capture interval. The
-			// application holds them until the server has recorded the lock, since the student asked for it while the server was
-			// out of reach.
-			if m.locked && m.shotLock == m.lockSeq && m.policy.CaptureMillis > 0 {
-				due := int(now.Sub(m.shotFrom)/(time.Duration(m.policy.CaptureMillis)*time.Millisecond)) + 1
-				if m.lockCaptures < min(due, m.policy.IncidentCaptures) {
-					lockShot, lockShotSeq, lockShotLimit = due-1, m.lockSeq, m.policy.IncidentCaptures
-					m.lockCaptures = due
-				}
-			}
-			// The alarm of the absence that caused the lock keeps going until the student returns to the window; a later
-			// absence starts neither the alarm nor the screenshots.
-			if m.known && !m.focused && m.incident != nil && (!m.locked || m.lockIncident != 0 && m.lockIncident == m.incident.Sequence) {
-				// The alert repeats every AlertMillis and the screen is captured every CaptureMillis, both counted from the
-				// threshold, until the student returns: focus regained replaces the incident.
-				away := now.Sub(latest(m.incident.ClientLostAt, m.awayFrom))
-				threshold := time.Duration(m.policy.FocusMillis) * time.Millisecond
-				if away > threshold {
-					sustained := away - threshold
-					if beeps := int(sustained/(time.Duration(m.policy.AlertMillis)*time.Millisecond)) + 1; beeps > m.incident.Beep {
-						m.incident.Alerted, m.incident.Beep = true, beeps
-						copy := *m.incident
-						alert = &copy
-					}
-					if !m.locked {
-						due := int(sustained/(time.Duration(m.policy.CaptureMillis)*time.Millisecond)) + 1
-						if m.incident.Captures < min(due, m.policy.IncidentCaptures) {
-							// A capture missed while the computer was busy is not made up later: only the latest due one is asked for.
-							capture = due - 1
-							m.incident.Captures = due
-						}
-					}
-					if m.incident.Alerted && !m.incident.Hooked && m.incident.LossEventID > 0 {
-						m.incident.Hooked = true
-						copy := *m.incident
-						hook = &copy
-					}
-				}
-			}
-		}
-		// The window is small while the student reconnects after asking for it, and full screen at any other time.
-		var bindSeq, endedSeq uint64
-		var bindEvent int64
-		if m.bindEvent > 0 {
-			bindSeq, bindEvent, m.bindSeq, m.bindEvent = m.bindSeq, m.bindEvent, 0, 0
-		}
-		endedSeq, m.endedSeq = m.endedSeq, 0
-		relaxed := m.locked && lockForNetwork(m.lockReason) && !m.closing
-		windowChanged := relaxed != m.windowRelaxed
-		m.windowRelaxed = relaxed
-		var captured Incident
-		if capture >= 0 && m.incident != nil {
-			captured = *m.incident
-		}
+		actions := m.tickLocked(time.Now())
 		m.mu.Unlock()
-		if bindEvent > 0 && m.options.OnLockRecorded != nil {
-			m.options.OnLockRecorded(bindSeq, bindEvent)
+		m.dispatch(actions)
+	}
+}
+
+// tickActions is what one tick of the incident loop asks of the application: worked out under the monitor's lock, and done after
+// it by dispatch.
+type tickActions struct {
+	// alert is the absence to sound the alarm for; hook the one to tell the application about, now that the server has its record.
+	alert, hook *Incident
+	// capture is which screenshot of the absence captured is due, or -1 for none.
+	capture  int
+	captured Incident
+	// lockShot is which screenshot of lock lockShotSeq is due, of at most lockShotLimit, or -1 for none.
+	lockShot      int
+	lockShotSeq   uint64
+	lockShotLimit int
+	// bindEvent is the server's record of lock bindSeq, which its screenshots go under; endedSeq a lock whose screenshots end.
+	bindSeq   uint64
+	bindEvent int64
+	endedSeq  uint64
+	// relaxed says whether the window is small, and windowChanged that it was not before.
+	relaxed, windowChanged bool
+}
+
+// tickLocked works out one tick of the incident loop at now: the application's own lock, its report to the server, the screenshots
+// of the lock, the alarm and screenshots of an absence, and the window.
+func (m *monitor) tickLocked(now time.Time) tickActions {
+	a := tickActions{capture: -1, lockShot: -1}
+	if m.active && !m.closing {
+		m.autoLockLocked(now)
+		m.reportLockLocked(now)
+		m.lockShotLocked(now, &a)
+		m.incidentAlarmLocked(now, &a)
+	}
+	m.windowLocked(&a)
+	if a.capture >= 0 && m.incident != nil {
+		a.captured = *m.incident
+	}
+	return a
+}
+
+// autoLockLocked locks the exam when the student has been away, or out of contact, for as long as the policy allows. The student
+// application measures the absence itself, so it can lock the exam even while offline. An absence counts from the latest unlock,
+// if a proctor unlocked the exam while the student was still away.
+func (m *monitor) autoLockLocked(now time.Time) {
+	if m.locked {
+		return
+	}
+	reason := ""
+	switch {
+	case m.known && !m.focused && m.incident != nil && m.policy.LockAwayAfterMillis > 0 &&
+		now.Sub(latest(m.incident.ClientLostAt, m.unlockedAt)) >= time.Duration(m.policy.LockAwayAfterMillis)*time.Millisecond:
+		reason = "away"
+	case m.policy.LockNoContactAfterMillis > 0 && !m.lastContact.IsZero() &&
+		now.Sub(m.lastContact) >= time.Duration(m.policy.LockNoContactAfterMillis)*time.Millisecond:
+		reason = "no_contact"
+	}
+	if reason == "" {
+		return
+	}
+	m.lockLocked(reason, now)
+	if reason == noContactLockReason {
+		m.watchLockLocked(now)
+	}
+}
+
+// reportLockLocked tells the server about a lock it has not reported yet, again every heartbeat interval until it does: a report
+// lost on the way would otherwise leave the exam locked here and open on the proctor's screen.
+func (m *monitor) reportLockLocked(now time.Time) {
+	if m.locked && !m.lockConfirmed && !m.lockReportPending &&
+		(m.lockReportedAt.IsZero() || now.Sub(m.lockReportedAt) >= time.Duration(m.policy.HeartbeatMillis)*time.Millisecond) {
+		m.lockReportedAt = now
+		m.lockReportPending = m.enqueueLocked(&clientEvent{kind: "away_lock", at: now, reason: m.lockReason, lock: m.lockSeq, since: m.lockSince})
+	}
+}
+
+// lockShotLocked asks for the screenshot of a watched lock that is due: the first at once and then every capture interval. The
+// application holds them until the server has recorded the lock, since the student asked for it while the server was out of reach.
+func (m *monitor) lockShotLocked(now time.Time, a *tickActions) {
+	if !m.locked || m.shotLock != m.lockSeq || m.policy.CaptureMillis <= 0 {
+		return
+	}
+	due := int(now.Sub(m.shotFrom)/(time.Duration(m.policy.CaptureMillis)*time.Millisecond)) + 1
+	if m.lockCaptures < min(due, m.policy.IncidentCaptures) {
+		a.lockShot, a.lockShotSeq, a.lockShotLimit = due-1, m.lockSeq, m.policy.IncidentCaptures
+		m.lockCaptures = due
+	}
+}
+
+// incidentAlarmLocked asks for the alarm and the screenshot of the student's absence that are due. The alert repeats every
+// AlertMillis and the screen is captured every CaptureMillis, both counted from the threshold, until the student returns: focus
+// regained replaces the incident. The alarm of the absence that caused the lock keeps going until the student returns to the
+// window; a later absence starts neither the alarm nor the screenshots.
+func (m *monitor) incidentAlarmLocked(now time.Time, a *tickActions) {
+	alarmed := m.known && !m.focused && m.incident != nil && (!m.locked || m.lockIncident != 0 && m.lockIncident == m.incident.Sequence)
+	if !alarmed {
+		return
+	}
+	away := now.Sub(latest(m.incident.ClientLostAt, m.awayFrom))
+	threshold := time.Duration(m.policy.FocusMillis) * time.Millisecond
+	if away <= threshold {
+		return
+	}
+	sustained := away - threshold
+	if beeps := int(sustained/(time.Duration(m.policy.AlertMillis)*time.Millisecond)) + 1; beeps > m.incident.Beep {
+		m.incident.Alerted, m.incident.Beep = true, beeps
+		alert := *m.incident
+		a.alert = &alert
+	}
+	if !m.locked {
+		due := int(sustained/(time.Duration(m.policy.CaptureMillis)*time.Millisecond)) + 1
+		if m.incident.Captures < min(due, m.policy.IncidentCaptures) {
+			// A capture missed while the computer was busy is not made up later: only the latest due one is asked for.
+			a.capture = due - 1
+			m.incident.Captures = due
 		}
-		if endedSeq > 0 && m.options.OnLockEnded != nil {
-			m.options.OnLockEnded(endedSeq)
-		}
-		if windowChanged && m.options.OnWindowRelaxed != nil {
-			m.options.OnWindowRelaxed(relaxed)
-		}
-		if alert != nil && m.options.OnAlert != nil {
-			m.options.OnAlert(*alert)
-		}
-		if capture >= 0 && m.options.OnCapture != nil {
-			m.options.OnCapture(captured, capture)
-		}
-		if lockShot >= 0 && m.options.OnLockCapture != nil {
-			m.options.OnLockCapture(lockShotSeq, lockShot, lockShotLimit)
-		}
-		if hook != nil && m.options.OnIncident != nil {
-			m.options.OnIncident(*hook)
-		}
+	}
+	if m.incident.Alerted && !m.incident.Hooked && m.incident.LossEventID > 0 {
+		m.incident.Hooked = true
+		hook := *m.incident
+		a.hook = &hook
+	}
+}
+
+// windowLocked hands over the lock record and the end of a lock's screenshots the server's status brought, and works out the
+// window: small while the student reconnects after asking for it, and full screen at any other time.
+func (m *monitor) windowLocked(a *tickActions) {
+	if m.bindEvent > 0 {
+		a.bindSeq, a.bindEvent, m.bindSeq, m.bindEvent = m.bindSeq, m.bindEvent, 0, 0
+	}
+	a.endedSeq, m.endedSeq = m.endedSeq, 0
+	a.relaxed = m.locked && lockForNetwork(m.lockReason) && !m.closing
+	a.windowChanged = a.relaxed != m.windowRelaxed
+	m.windowRelaxed = a.relaxed
+}
+
+// dispatch does what a tick asked for, outside the monitor's lock, in this order.
+func (m *monitor) dispatch(a tickActions) {
+	if a.bindEvent > 0 && m.options.OnLockRecorded != nil {
+		m.options.OnLockRecorded(a.bindSeq, a.bindEvent)
+	}
+	if a.endedSeq > 0 && m.options.OnLockEnded != nil {
+		m.options.OnLockEnded(a.endedSeq)
+	}
+	if a.windowChanged && m.options.OnWindowRelaxed != nil {
+		m.options.OnWindowRelaxed(a.relaxed)
+	}
+	if a.alert != nil && m.options.OnAlert != nil {
+		m.options.OnAlert(*a.alert)
+	}
+	if a.capture >= 0 && m.options.OnCapture != nil {
+		m.options.OnCapture(a.captured, a.capture)
+	}
+	if a.lockShot >= 0 && m.options.OnLockCapture != nil {
+		m.options.OnLockCapture(a.lockShotSeq, a.lockShot, a.lockShotLimit)
+	}
+	if a.hook != nil && m.options.OnIncident != nil {
+		m.options.OnIncident(*a.hook)
 	}
 }
 func (m *monitor) close() {
