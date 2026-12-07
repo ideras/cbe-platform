@@ -380,47 +380,17 @@ func (s *Sessions) ProctorTimeline(ctx context.Context, id string, limit int, en
 		if err != nil {
 			return err
 		}
-		result = TimelinePage{ServerTime: now, Session: view, Policy: proctorPolicy(record.Session.Policy), HistoryWatermark: cursor.Watermark, Items: []TimelineItem{}}
-		bytesUsed := 0
-		for _, entry := range records {
-			if len(result.Items) == limit {
-				break
-			}
-			pos := entry.Position()
-			item := TimelineItem{ID: fmt.Sprintf("%s:%d", pos.Kind, pos.ID), Kind: pos.Kind}
-			if entry.Version != nil {
-				v, err := tx.Version(ctx, id, entry.Version.ID)
-				if err != nil {
-					return err
-				}
-				if v.SessionID != id || v.ID != entry.Version.ID {
-					return fmt.Errorf("inconsistent timeline version")
-				}
-				item.OccurredAt = v.SavedAt
-				item.Version = &TimelineVersion{v.ID, v.Sequence, v.Answers, record.Session.FinalVersionID != nil && *record.Session.FinalVersionID == v.ID}
-			} else {
-				e := entry.Event
-				item.OccurredAt = e.OccurredAt
-				item.Event = &TimelineEvent{e.ID, e.Type, e.Detail, entry.Screenshots}
-			}
-			data, err := json.Marshal(item)
-			if err != nil {
-				return err
-			}
-			// Include an oversized first record so pagination always makes progress.
-			if len(result.Items) > 0 && bytesUsed+len(data) > TimelinePageBytes {
-				break
-			}
-			bytesUsed += len(data)
-			result.Items = append(result.Items, item)
+		items, err := timelineItems(ctx, tx, id, record.Session.FinalVersionID, records, limit)
+		if err != nil {
+			return err
 		}
-		if len(result.Items) < len(records) {
-			cursor.After = records[len(result.Items)-1].Position()
-			data, err := json.Marshal(cursor)
+		result = TimelinePage{ServerTime: now, Session: view, Policy: proctorPolicy(record.Session.Policy), HistoryWatermark: cursor.Watermark, Items: items}
+		if len(items) < len(records) {
+			cursor.After = records[len(items)-1].Position()
+			next, err := cursor.encode()
 			if err != nil {
 				return err
 			}
-			next := base64.RawURLEncoding.EncodeToString(data)
 			result.NextCursor = &next
 		}
 		return nil
@@ -429,6 +399,65 @@ func (s *Sessions) ProctorTimeline(ctx context.Context, id string, limit int, en
 		return TimelinePage{}, err
 	}
 	return result, nil
+}
+
+// encode is the cursor as the page of the timeline gives it, for the page after.
+func (c timelineCursor) encode() (string, error) {
+	data, err := json.Marshal(c)
+	if err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(data), nil
+}
+
+// timelineItems are the items of a page of session id's timeline: the first records, at most limit of them and no more than
+// TimelinePageBytes once encoded. final is the session's final version, if it has one.
+func timelineItems(ctx context.Context, tx SessionTransaction, id string, final *int64, records []domain.HistoryRecord, limit int) ([]TimelineItem, error) {
+	items := []TimelineItem{}
+	bytesUsed := 0
+	for _, entry := range records {
+		if len(items) == limit {
+			break
+		}
+		item, err := timelineItem(ctx, tx, id, final, entry)
+		if err != nil {
+			return nil, err
+		}
+		data, err := json.Marshal(item)
+		if err != nil {
+			return nil, err
+		}
+		// Include an oversized first record so pagination always makes progress.
+		if len(items) > 0 && bytesUsed+len(data) > TimelinePageBytes {
+			break
+		}
+		bytesUsed += len(data)
+		items = append(items, item)
+	}
+	return items, nil
+}
+
+// timelineItem is one record of session id's history as the proctor sees it: an event with its screenshots, or a saved set of
+// answers, read whole.
+func timelineItem(ctx context.Context, tx SessionTransaction, id string, final *int64, entry domain.HistoryRecord) (TimelineItem, error) {
+	pos := entry.Position()
+	item := TimelineItem{ID: fmt.Sprintf("%s:%d", pos.Kind, pos.ID), Kind: pos.Kind}
+	if entry.Version == nil {
+		e := entry.Event
+		item.OccurredAt = e.OccurredAt
+		item.Event = &TimelineEvent{e.ID, e.Type, e.Detail, entry.Screenshots}
+		return item, nil
+	}
+	v, err := tx.Version(ctx, id, entry.Version.ID)
+	if err != nil {
+		return TimelineItem{}, err
+	}
+	if v.SessionID != id || v.ID != entry.Version.ID {
+		return TimelineItem{}, fmt.Errorf("inconsistent timeline version")
+	}
+	item.OccurredAt = v.SavedAt
+	item.Version = &TimelineVersion{v.ID, v.Sequence, v.Answers, final != nil && *final == v.ID}
+	return item, nil
 }
 
 // SubmissionVersion is one saved set of answers in a student's submission.
