@@ -448,17 +448,16 @@ func liveLog(t *testing.T, r *rig, classID string) {
 
 	r.admin("POST", "/admin/workspace/exam/"+exam+"/image/build", "", nil, 202)
 	type look struct {
-		at        time.Duration
-		state     string
-		text      string
-		from      int64
-		next      int64
-		step      int
-		steps     int
-		stepText  string
-		lastAt    string
-		live      bool
-		fullAfter string
+		at       time.Duration
+		state    string
+		text     string
+		from     int64
+		next     int64
+		step     int
+		steps    int
+		stepText string
+		lastAt   string
+		live     bool
 	}
 	var looks []look
 	var offset int64

@@ -20,7 +20,6 @@ import (
 // docs/workspace/relay-protocol.md closely enough to test the application's side of it.
 type fakeWorkspace struct {
 	t      *testing.T
-	token  string
 	mu     sync.Mutex
 	dials  int
 	status int // when not 0, the dial is answered with this status

@@ -102,7 +102,6 @@ type machine struct {
 	t       *testing.T
 	runner  *Client
 	session string
-	agent   *agentproto.Client
 }
 
 func (m *machine) connect() *agentproto.Client {

@@ -166,13 +166,6 @@ func (l *workspaceLink) configure(base, token string, reply *workspaceReply) {
 	l.signal()
 }
 
-// active says whether this is a workspace exam at all.
-func (l *workspaceLink) active() bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.started
-}
-
 // setAllowed opens or closes the connection to the state of the exam.
 func (l *workspaceLink) setAllowed(allowed bool) {
 	l.mu.Lock()

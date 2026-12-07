@@ -5,10 +5,13 @@ package sysvolume
 import (
 	"bufio"
 	"context"
+	"errors"
 	"os/exec"
 	"strings"
 	"time"
 )
+
+var errWatchEnded = errors.New("the volume change subscription ended")
 
 // Watch calls changed when PulseAudio or PipeWire's pulse server reports that a sink or the default output changed, until
 // ctx ends. It returns an error when the server cannot be watched (no pactl, or the connection ended); the caller keeps
