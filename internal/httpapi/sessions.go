@@ -185,12 +185,34 @@ func terminalAccess(r *http.Request) bool {
 		(r.Method == http.MethodPost && (r.URL.Path == "/submit" || r.URL.Path == "/screenshot"))
 }
 
+// serviceError writes how a service refused a request: a refusal whose error carries data (detailedRefusal), one of
+// serviceRefusals, or an internal error, which is logged.
 func serviceError(w http.ResponseWriter, logger *slog.Logger, operation string, err error) {
-	var wait *service.ScreenshotWait
+	if detailedRefusal(w, err) {
+		return
+	}
+	for _, refusal := range serviceRefusals {
+		if errors.Is(err, refusal.err) {
+			if refusal.header != "" {
+				w.Header().Set(refusal.header, refusal.value)
+			}
+			writeError(w, refusal.status, refusal.message)
+			return
+		}
+	}
+	logger.Error("API request failed", "operation", operation, "error", err)
+	writeError(w, http.StatusInternalServerError, "internal server error")
+}
+
+// detailedRefusal writes the refusals whose errors carry what the client is told: why a publish is blocked, when an account
+// open on another computer may log in, every problem of a document, how many students are still working, and when a
+// screenshot may be sent. It says whether err was one of them.
+func detailedRefusal(w http.ResponseWriter, err error) bool {
+	var blocked *service.PublishBlockedError
+	var open *service.SessionOpenError
 	var invalid *service.ValidationError
 	var active *service.ActiveSessionsError
-	var open *service.SessionOpenError
-	var blocked *service.PublishBlockedError
+	var wait *service.ScreenshotWait
 	switch {
 	case errors.As(err, &blocked):
 		writeError(w, http.StatusConflict, blocked.Reason)
@@ -206,62 +228,51 @@ func serviceError(w http.ResponseWriter, logger *slog.Logger, operation string, 
 			Error          string `json:"error"`
 			ActiveSessions int    `json:"active_sessions"`
 		}{"students are still working in the current exam", active.Count})
-	case errors.Is(err, domain.ErrClassExists):
-		writeError(w, http.StatusConflict, "a class with this name already exists")
-	case errors.Is(err, domain.ErrClassHasExams):
-		writeError(w, http.StatusConflict, "the class has exams; delete its exams first")
-	case errors.Is(err, domain.ErrExamInUse):
-		writeError(w, http.StatusConflict, "the exam is published or students are still working in it, so it cannot be deleted")
-	case errors.Is(err, domain.ErrSubmissionsChanged):
-		writeError(w, http.StatusConflict, "the exam's submissions are not the ones you confirmed deleting; look at the exam again")
-	case errors.Is(err, service.ErrSelectionChanged):
-		writeError(w, http.StatusConflict, "the current exam changed; refresh and retry")
-	case errors.Is(err, service.ErrSettingsChanged):
-		writeError(w, http.StatusConflict, "the settings changed; reload them and try again")
-	case errors.Is(err, service.ErrLockChanged):
-		writeError(w, http.StatusConflict, "the session was locked again; reload it and try again")
-	case errors.Is(err, service.ErrNotLocked):
-		writeError(w, http.StatusConflict, "the session is not locked")
 	case errors.As(err, &wait):
 		w.Header().Set("Retry-After", strconv.FormatInt(wait.Seconds, 10))
 		writeError(w, 425, "screenshot threshold has not elapsed")
-	case errors.Is(err, service.ErrInvalidCredentials):
-		writeError(w, http.StatusUnauthorized, "invalid credentials")
-	case errors.Is(err, service.ErrInvalidToken):
-		w.Header().Set("WWW-Authenticate", `Bearer realm="student"`)
-		writeError(w, http.StatusUnauthorized, "unauthorized")
-	case errors.Is(err, service.ErrExamEnded):
-		writeError(w, http.StatusGone, "This exam has ended")
-	case errors.Is(err, service.ErrAdmissionClosed):
-		writeError(w, http.StatusForbidden, "exam admission is closed")
-	case errors.Is(err, service.ErrAlreadySubmitted):
-		writeError(w, http.StatusConflict, "session already submitted")
-	case errors.Is(err, service.ErrExerciseChanged):
-		writeError(w, http.StatusConflict, "the student is no longer on that exercise")
-	case errors.Is(err, service.ErrSessionLocked):
-		writeError(w, http.StatusForbidden, "session is locked")
-	case errors.Is(err, service.ErrSessionOnHold):
-		writeError(w, http.StatusLocked, "the exam is locked until your instructor unlocks it")
-	case errors.Is(err, service.ErrScreenshotIneligible), errors.Is(err, service.ErrScreenshotsPurged):
-		writeError(w, http.StatusForbidden, "screenshot incident is not eligible or retention has ended")
-	case errors.Is(err, service.ErrScreenshotTooLarge):
-		writeError(w, http.StatusRequestEntityTooLarge, "screenshot size or dimensions exceed limits")
-	case errors.Is(err, service.ErrScreenshotUnavailable):
-		writeError(w, http.StatusGone, "screenshot is unavailable")
-	case errors.Is(err, service.ErrInvalidInput):
-		writeError(w, http.StatusBadRequest, "invalid request")
-	case errors.Is(err, service.ErrTelemetryTooLarge):
-		writeError(w, http.StatusRequestEntityTooLarge, "telemetry detail size limit exceeded")
-	case errors.Is(err, service.ErrAnswerTooLarge):
-		writeError(w, http.StatusRequestEntityTooLarge, "answer size limit exceeded")
-	case errors.Is(err, domain.ErrNotFound):
-		writeError(w, http.StatusNotFound, "not found")
-	case errors.Is(err, service.ErrNoCurrentExam):
-		writeError(w, http.StatusServiceUnavailable, "no current exam is available")
 	default:
-		logger.Error("API request failed", "operation", operation, "error", err)
-		writeError(w, http.StatusInternalServerError, "internal server error")
+		return false
 	}
+	return true
+}
+
+// serviceRefusal is what a client is told for one error a service refuses a request with: a status, a message and, for
+// some, a header.
+type serviceRefusal struct {
+	err           error
+	status        int
+	message       string
+	header, value string
+}
+
+// serviceRefusals are checked in this order: the first one err matches is written.
+var serviceRefusals = []serviceRefusal{
+	{err: domain.ErrClassExists, status: http.StatusConflict, message: "a class with this name already exists"},
+	{err: domain.ErrClassHasExams, status: http.StatusConflict, message: "the class has exams; delete its exams first"},
+	{err: domain.ErrExamInUse, status: http.StatusConflict, message: "the exam is published or students are still working in it, so it cannot be deleted"},
+	{err: domain.ErrSubmissionsChanged, status: http.StatusConflict, message: "the exam's submissions are not the ones you confirmed deleting; look at the exam again"},
+	{err: service.ErrSelectionChanged, status: http.StatusConflict, message: "the current exam changed; refresh and retry"},
+	{err: service.ErrSettingsChanged, status: http.StatusConflict, message: "the settings changed; reload them and try again"},
+	{err: service.ErrLockChanged, status: http.StatusConflict, message: "the session was locked again; reload it and try again"},
+	{err: service.ErrNotLocked, status: http.StatusConflict, message: "the session is not locked"},
+	{err: service.ErrInvalidCredentials, status: http.StatusUnauthorized, message: "invalid credentials"},
+	{err: service.ErrInvalidToken, status: http.StatusUnauthorized, message: "unauthorized", header: "WWW-Authenticate", value: `Bearer realm="student"`},
+	{err: service.ErrExamEnded, status: http.StatusGone, message: "This exam has ended"},
+	{err: service.ErrAdmissionClosed, status: http.StatusForbidden, message: "exam admission is closed"},
+	{err: service.ErrAlreadySubmitted, status: http.StatusConflict, message: "session already submitted"},
+	{err: service.ErrExerciseChanged, status: http.StatusConflict, message: "the student is no longer on that exercise"},
+	{err: service.ErrSessionLocked, status: http.StatusForbidden, message: "session is locked"},
+	{err: service.ErrSessionOnHold, status: http.StatusLocked, message: "the exam is locked until your instructor unlocks it"},
+	{err: service.ErrScreenshotIneligible, status: http.StatusForbidden, message: "screenshot incident is not eligible or retention has ended"},
+	{err: service.ErrScreenshotsPurged, status: http.StatusForbidden, message: "screenshot incident is not eligible or retention has ended"},
+	{err: service.ErrScreenshotTooLarge, status: http.StatusRequestEntityTooLarge, message: "screenshot size or dimensions exceed limits"},
+	{err: service.ErrScreenshotUnavailable, status: http.StatusGone, message: "screenshot is unavailable"},
+	{err: service.ErrInvalidInput, status: http.StatusBadRequest, message: "invalid request"},
+	{err: service.ErrTelemetryTooLarge, status: http.StatusRequestEntityTooLarge, message: "telemetry detail size limit exceeded"},
+	{err: service.ErrAnswerTooLarge, status: http.StatusRequestEntityTooLarge, message: "answer size limit exceeded"},
+	{err: domain.ErrNotFound, status: http.StatusNotFound, message: "not found"},
+	{err: service.ErrNoCurrentExam, status: http.StatusServiceUnavailable, message: "no current exam is available"},
 }
 
 func bodyError(w http.ResponseWriter, err error) {

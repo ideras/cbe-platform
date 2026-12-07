@@ -180,17 +180,7 @@ func createExamHandler(exams ExamAPI, logger *slog.Logger, limit int64) http.Han
 }
 
 func examDetailHandler(exams ExamAPI, logger *slog.Logger) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := proctorQuery(w, r); !ok {
-			return
-		}
-		detail, err := exams.Detail(r.Context(), r.PathValue("id"))
-		if err != nil {
-			serviceError(w, logger, "read exam", err)
-			return
-		}
-		writeJSON(w, http.StatusOK, detail)
-	}
+	return readHandler(logger, "read exam", exams.Detail)
 }
 
 // examPINHandler answers with the PIN of one exam. It is the only route that does, it needs the administrator token, and the
