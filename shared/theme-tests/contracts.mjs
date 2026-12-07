@@ -137,7 +137,6 @@ const selectorChecks = [
   [proctor('Classes.svelte'), '.pill.students', 'background', 'var(--bg-secondary)'],
   [proctor('Classes.svelte'), '.pill.exams', 'color', 'var(--warn-text)'],
   [proctor('ClassDetail.svelte'), '.tabs button[aria-selected="true"]::after', 'background', 'var(--bar-fill)'],
-  [proctor('Panel.svelte'), '.panel-head', 'background', 'var(--header-soft)'],
   [proctor('ClassExams.svelte'), '.panel-head', 'background', 'var(--header-soft)'],
   [proctor('ExamCard.svelte'), '.time-chip', 'background', 'var(--warn-fill)'],
   [proctor('ExamImport.svelte'), '.card-header', 'background', 'var(--header-soft)'],

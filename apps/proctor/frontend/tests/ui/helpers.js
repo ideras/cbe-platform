@@ -32,7 +32,6 @@ export async function connect(page, { prepare, openClass = '' } = {}) {
 }
 
 export const calls = page => page.evaluate(() => window.ProctorHarness.calls);
-export const harness = (page, run) => page.evaluate(run);
 
 export async function confirmImportKind(page) {
   const dialog = page.getByRole('dialog', { name: 'Confirm the exam kind' });
