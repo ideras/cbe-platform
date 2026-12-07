@@ -115,6 +115,14 @@ test('the class\'s grading is counted, and who a request to grade it would queue
     { submissions: 1, grade: { state: 'running' } }, { submissions: 1, grade: { state: 'queued' } }, { submissions: 3, grade: null }, { submissions: 0, grade: null },
   ];
   assert.deepEqual(gradingSummary(students), { waiting: 1, running: 1, done: 2, confirmed: 1, failed: 1, ungraded: 1, submitters: 6, gradable: 4 });
+  const withoutSubmissions = [
+    { submissions: 0, grade: { state: 'queued' } },
+    { submissions: 0, grade: { state: 'running' } },
+    { submissions: 0, grade: { state: 'failed' } },
+    { submissions: 0, grade: { state: 'done', confirmed: true } },
+  ];
+  // Grade states still count without a submission, but those students cannot be queued.
+  assert.deepEqual(gradingSummary(withoutSubmissions), { waiting: 1, running: 1, done: 1, confirmed: 1, failed: 1, ungraded: 0, submitters: 0, gradable: 0 });
   assert.deepEqual(gradingSummary(undefined), { waiting: 0, running: 0, done: 0, confirmed: 0, failed: 0, ungraded: 0, submitters: 0, gradable: 0 });
 });
 
