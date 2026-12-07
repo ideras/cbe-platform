@@ -24,7 +24,6 @@ export class Notifier {
     const chosen = new Set([...this.items].sort((a, b) => Number(!a.sticky) - Number(!b.sticky)).slice(0, this.maxVisible));
     return this.items.filter(item => chosen.has(item));
   }
-  get pending() { return this.items.length - this.visible().length; }
 
   // post shows one occurrence. The same key replaces the toast it already has, so a message never stacks on itself.
   post(key, text, { kind = 'warning', sticky = false } = {}) {
