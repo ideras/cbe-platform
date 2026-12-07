@@ -13,8 +13,6 @@ import (
 	"time"
 )
 
-const submissionRef = int64(7)
-
 func workspaceRoster() WorkspaceRoster {
 	last := at.Add(-time.Minute)
 	cpu, memory := 12.5, 180

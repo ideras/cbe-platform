@@ -43,7 +43,6 @@ type student struct {
 	units    []string
 	counter  int
 	built    bool
-	gone     bool
 }
 
 func newStudent(cfg *Config, rec *Recorder, account string, seed int64) *student {
@@ -360,8 +359,6 @@ func (s *student) terminal(ctx context.Context) (uint32, error) {
 	defer s.mu.Unlock()
 	return s.term, nil
 }
-
-var numbers = regexp.MustCompile(`\d+`)
 
 // make types a build into the terminal and waits for it to end, as a student does; it returns how long it took and the exit code.
 func (s *student) make(ctx context.Context, op, command string) error {

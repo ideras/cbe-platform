@@ -51,7 +51,6 @@ type transcript struct {
 	kind    string
 	cast    *castWriter
 	started time.Time
-	exit    *int
 }
 
 func (m *Manager) startRecorder(session string) {

@@ -10,7 +10,6 @@ import (
 	"net"
 	"path"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -87,15 +86,6 @@ var byName = func() map[string]*Spec {
 	}
 	return m
 }()
-
-// Lookup returns the spec of a key.
-func Lookup(name string) (Spec, bool) {
-	spec, ok := byName[name]
-	if !ok {
-		return Spec{}, false
-	}
-	return *spec, true
-}
 
 // Values are the answers: what the file said, and for every other key its default.
 type Values struct {
@@ -567,14 +557,4 @@ func Sample() string {
 	text := v.Render()
 	return strings.Replace(text, "# cbe-portalctl configuration. Written by `cbe-portalctl configure`; edit it and run `cbe-portalctl configure --config FILE` again.",
 		"# cbe-portalctl configuration (sample). Keys are KEY=VALUE, one a line; ${NAME} means the value of another key. Keys left out take their defaults.\n# Run: sudo cbe-portalctl configure --config this-file --yes   (--dry-run says what it would do and changes nothing)", 1)
-}
-
-// Names are the keys, sorted, for messages.
-func Names() []string {
-	names := make([]string, 0, len(Specs))
-	for _, spec := range Specs {
-		names = append(names, spec.Name)
-	}
-	sort.Strings(names)
-	return names
 }

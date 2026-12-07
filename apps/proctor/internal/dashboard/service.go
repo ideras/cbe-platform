@@ -662,14 +662,6 @@ func validateRoster(roster Roster, id string) error {
 	}
 	return nil
 }
-func (s *Service) connectionState() (context.Context, string, string, string, uint64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.stopped || !s.view.Connected || !s.view.Loaded {
-		return nil, "", "", "", 0, errors.New("Connect and load an exam first.")
-	}
-	return s.connection, s.view.Server, s.token, s.view.ExamID, s.gen, nil
-}
 
 // linkState is the live connection for reads that do not depend on the monitored exam, such as a session's history.
 func (s *Service) linkState() (context.Context, string, string, uint64, error) {
