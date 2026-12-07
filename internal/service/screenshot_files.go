@@ -218,66 +218,96 @@ func (s *Screenshots) Reconcile(ctx context.Context) (ScreenshotReconcileReport,
 		return report, err
 	}
 	defer s.unlock()
-	// Files of deleted exams first: they have no rows left to be found by the scan below.
+	// Files of deleted exams first: they have no rows left to be found by the scan below. A file that cannot be removed is
+	// reported at the end, so it does not stop the rest of the pass.
+	stuck, err := s.reconcileDeletedFiles(ctx, &report)
+	if err != nil {
+		return report, err
+	}
+	expected, err := s.reconcileRows(ctx, &report)
+	if err != nil {
+		return report, err
+	}
+	err = s.removeLeftovers(ctx, expected, &report)
+	if err == nil {
+		err = stuck
+	}
+	return report, err
+}
+
+// reconcileDeletedFiles removes the files of deleted exams and counts them in report. stuck is why a file stayed, which does
+// not stop the pass; err is a failure that does.
+func (s *Screenshots) reconcileDeletedFiles(ctx context.Context, report *ScreenshotReconcileReport) (stuck, err error) {
 	var listed int
 	if err := s.repository.WithScreenshotTransaction(ctx, func(tx ScreenshotTransaction) error {
 		names, err := tx.DeletedFiles(ctx)
 		listed = len(names)
 		return err
 	}); err != nil {
-		return report, err
+		return nil, err
 	}
-	// A file that cannot be removed is reported at the end, so it does not stop the rest of the pass.
-	var stuck error
-	if listed > 0 {
-		pending, err := s.removeDeletedFiles(ctx)
-		if pending >= 0 {
-			report.RemovedDeleted = listed - pending
-		}
-		stuck = err
+	if listed == 0 {
+		return nil, nil
 	}
+	pending, stuck := s.removeDeletedFiles(ctx)
+	if pending >= 0 {
+		report.RemovedDeleted = listed - pending
+	}
+	return stuck, nil
+}
+
+// reconcileRows looks at every screenshot row (reconcileRow) and counts the ones removed in report. It returns the paths of
+// the screenshots that stay, whose files the scan of the folders keeps.
+func (s *Screenshots) reconcileRows(ctx context.Context, report *ScreenshotReconcileReport) (map[string]bool, error) {
 	var rows []domain.Screenshot
 	if err := s.repository.WithScreenshotTransaction(ctx, func(tx ScreenshotTransaction) error {
 		var err error
 		rows, err = tx.ScreenshotRows(ctx, "")
 		return err
 	}); err != nil {
-		return report, err
+		return nil, err
 	}
 	expected := map[string]bool{}
 	for _, r := range rows {
 		if err := ctx.Err(); err != nil {
-			return report, err
+			return nil, err
 		}
 		expected[r.Path] = true
-		if r.State == "deleting" {
-			if err := s.delete(ctx, r); err != nil {
-				return report, err
-			}
+		removed, err := s.reconcileRow(ctx, r)
+		if err != nil {
+			return nil, err
+		}
+		if removed {
 			delete(expected, r.Path)
 			report.RemovedRows++
-			continue
 		}
-		_, err := s.read(r)
-		if err == nil {
-			continue
-		}
-		if !errors.Is(err, ErrScreenshotUnavailable) && !errors.Is(err, fs.ErrNotExist) {
-			return report, err
-		}
-		if s.validPath(r) {
-			if err := s.delete(ctx, r); err != nil {
-				return report, err
-			}
-		} else {
-			if err := s.repository.WithScreenshotTransaction(ctx, func(tx ScreenshotTransaction) error { return tx.DeleteScreenshot(ctx, r.ID) }); err != nil {
-				return report, err
-			}
-		}
-		delete(expected, r.Path)
-		report.RemovedRows++
 	}
-	err := fs.WalkDir(s.root.FS(), ".", func(name string, entry fs.DirEntry, walkErr error) error {
+	return expected, nil
+}
+
+// reconcileRow finishes the delete of a row that was being deleted, and removes a row whose file is gone or damaged, with
+// its file when the path is one this server writes. It says whether the row was removed.
+func (s *Screenshots) reconcileRow(ctx context.Context, r domain.Screenshot) (bool, error) {
+	if r.State == "deleting" {
+		return true, s.delete(ctx, r)
+	}
+	_, err := s.read(r)
+	if err == nil {
+		return false, nil
+	}
+	if !errors.Is(err, ErrScreenshotUnavailable) && !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	if s.validPath(r) {
+		return true, s.delete(ctx, r)
+	}
+	return true, s.repository.WithScreenshotTransaction(ctx, func(tx ScreenshotTransaction) error { return tx.DeleteScreenshot(ctx, r.ID) })
+}
+
+// removeLeftovers removes, from the session folders, the files this server left behind that no row lists (leftover), and
+// counts them in report. A folder that is not a session's is not looked into.
+func (s *Screenshots) removeLeftovers(ctx context.Context, expected map[string]bool, report *ScreenshotReconcileReport) error {
+	return fs.WalkDir(s.root.FS(), ".", func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -290,29 +320,27 @@ func (s *Screenshots) Reconcile(ctx context.Context) (ScreenshotReconcileReport,
 			}
 			return nil
 		}
-		parent := path.Dir(name)
-		if !validProctorID(parent) || expected[name] {
+		if !validProctorID(path.Dir(name)) || expected[name] || !leftover(path.Base(name)) {
 			return nil
 		}
-		base := path.Base(name)
-		id, parseErr := strconv.ParseInt(strings.TrimSuffix(base, ".png"), 10, 64)
-		generated := strings.HasPrefix(base, ".pending-") || (parseErr == nil && id > 0 && base == strconv.FormatInt(id, 10)+".png")
-		if generated {
-			if !entry.Type().IsRegular() {
-				return fmt.Errorf("unexpected nonregular screenshot entry")
-			}
-			if err := s.remove(name); err != nil {
-				return err
-			}
-			report.RemovedOrphans++
+		if !entry.Type().IsRegular() {
+			return fmt.Errorf("unexpected nonregular screenshot entry")
 		}
+		if err := s.remove(name); err != nil {
+			return err
+		}
+		report.RemovedOrphans++
 		return nil
 	})
-	if err == nil {
-		err = stuck
-	}
-	return report, err
 }
+
+// leftover says whether base is the name of a file this server leaves behind: a write that did not finish, or the image
+// of an earlier version (<id>.png).
+func leftover(base string) bool {
+	id, err := strconv.ParseInt(strings.TrimSuffix(base, ".png"), 10, 64)
+	return strings.HasPrefix(base, ".pending-") || (err == nil && id > 0 && base == strconv.FormatInt(id, 10)+".png")
+}
+
 func (s *Screenshots) RunWorker(ctx context.Context, interval time.Duration, onReport func(ScreenshotReconcileReport), onError func(error)) error {
 	if interval <= 0 {
 		return ErrInvalidInput

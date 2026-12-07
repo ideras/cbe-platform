@@ -119,25 +119,7 @@ func screenshotPath(session string, event int64, index int) string {
 // threshold, and past one more capture interval for each capture after the second (a client's clock and its event
 // delivery can lag the server's by a little, so capture 1 only needs the threshold too).
 func (s *Screenshots) eligible(ctx context.Context, tx ScreenshotTransaction, token string, eventID int64, index int, now time.Time) (domain.Session, error) {
-	session, err := tx.SessionByToken(ctx, token)
-	if errors.Is(err, domain.ErrNotFound) {
-		return session, ErrInvalidToken
-	}
-	if err != nil {
-		return session, err
-	}
-	policy := session.Policy
-	if index >= policy.IncidentCaptures {
-		return session, ErrScreenshotIneligible
-	}
-	purged, err := tx.ScreenshotsPurged(ctx, session.ExamID)
-	if err != nil {
-		return session, err
-	}
-	if purged {
-		return session, ErrScreenshotsPurged
-	}
-	loss, err := tx.FocusEvent(ctx, session.ID, eventID)
+	session, loss, err := captureLoss(ctx, tx, token, eventID, index)
 	if err != nil {
 		return session, err
 	}
@@ -147,74 +129,140 @@ func (s *Screenshots) eligible(ctx context.Context, tx ScreenshotTransaction, to
 	if loss.Type != "focus_lost" {
 		return session, ErrScreenshotIneligible
 	}
-	if session.LockedAt != nil {
-		// The screenshots stop at the lock: only the pending uploads of the absence the student was in when the exam locked
-		// are still accepted, and only the captures that were due before the lock (the lock ends the absence below).
-		atLock, err := tx.FocusEventAtLock(ctx, session.ID)
-		if errors.Is(err, domain.ErrNotFound) {
-			return session, ErrScreenshotIneligible
-		}
-		if err != nil {
-			return session, err
-		}
-		if atLock.ID != eventID {
-			return session, ErrScreenshotIneligible
-		}
-	}
-	var detail struct {
-		Unconfirmed bool `json:"connection_unconfirmed"`
-	}
-	if err := json.Unmarshal(loss.Detail, &detail); err != nil {
+	if err := absenceAtLock(ctx, tx, session, eventID); err != nil {
 		return session, err
 	}
-	if detail.Unconfirmed || session.LastSeen == nil {
-		return session, ErrScreenshotIneligible
+	if err := confirmedLoss(session, loss); err != nil {
+		return session, err
 	}
 	effective := screenshotEnd(session)
 	if pastScreenshotWindow(effective, now) {
 		return session, ErrScreenshotIneligible
 	}
-	until := now
+	until, open, err := absenceEnd(ctx, tx, session, eventID, now, effective)
+	if err != nil {
+		return session, err
+	}
+	policy := session.Policy
+	elapsed := domain.NonnegativeElapsed(until, loss.OccurredAt)
+	required := policy.FocusThreshold + time.Duration(max(index-1, 0))*policy.CaptureInterval
+	if elapsed <= required {
+		if open && until.Equal(now) && now.Before(effective) {
+			return session, &ScreenshotWait{Seconds: int64((required-elapsed)/time.Second) + 1}
+		}
+		return session, ErrScreenshotIneligible
+	}
+	return session, nil
+}
+
+// captureLoss is the session of token and its event eventID. A capture past the per-absence limit, or of an exam whose
+// screenshots were purged, is refused before the event is read.
+func captureLoss(ctx context.Context, tx ScreenshotTransaction, token string, eventID int64, index int) (domain.Session, domain.Event, error) {
+	session, err := tx.SessionByToken(ctx, token)
+	if errors.Is(err, domain.ErrNotFound) {
+		return session, domain.Event{}, ErrInvalidToken
+	}
+	if err != nil {
+		return session, domain.Event{}, err
+	}
+	if index >= session.Policy.IncidentCaptures {
+		return session, domain.Event{}, ErrScreenshotIneligible
+	}
+	purged, err := tx.ScreenshotsPurged(ctx, session.ExamID)
+	if err != nil {
+		return session, domain.Event{}, err
+	}
+	if purged {
+		return session, domain.Event{}, ErrScreenshotsPurged
+	}
+	loss, err := tx.FocusEvent(ctx, session.ID, eventID)
+	return session, loss, err
+}
+
+// absenceAtLock refuses a capture of a locked session unless it is of the absence the student was in when the exam locked.
+// The screenshots stop at the lock: only the pending uploads of that absence are still accepted, and only the captures
+// that were due before the lock (the lock ends the absence, absenceEnd).
+func absenceAtLock(ctx context.Context, tx ScreenshotTransaction, session domain.Session, eventID int64) error {
+	if session.LockedAt == nil {
+		return nil
+	}
+	atLock, err := tx.FocusEventAtLock(ctx, session.ID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return ErrScreenshotIneligible
+	}
+	if err != nil {
+		return err
+	}
+	if atLock.ID != eventID {
+		return ErrScreenshotIneligible
+	}
+	return nil
+}
+
+// confirmedLoss refuses a capture of a loss reported while the connection was not confirmed, or of a session the server
+// has never heard from.
+func confirmedLoss(session domain.Session, loss domain.Event) error {
+	var detail struct {
+		Unconfirmed bool `json:"connection_unconfirmed"`
+	}
+	if err := json.Unmarshal(loss.Detail, &detail); err != nil {
+		return err
+	}
+	if detail.Unconfirmed || session.LastSeen == nil {
+		return ErrScreenshotIneligible
+	}
+	return nil
+}
+
+// absenceEnd is until when the absence of the loss eventID counts: now, or else the earliest of the end of the screenshots
+// (effective), the event that ended the absence, the loss of contact after the last heartbeat, and the lock. open says no
+// event has ended the absence yet.
+func absenceEnd(ctx context.Context, tx ScreenshotTransaction, session domain.Session, eventID int64, now, effective time.Time) (until time.Time, open bool, err error) {
+	until = now
 	if until.After(effective) {
 		until = effective
 	}
 	boundary, err := tx.FocusBoundary(ctx, session.ID, eventID)
 	if err != nil && !errors.Is(err, domain.ErrNotFound) {
-		return session, err
+		return until, false, err
 	}
-	if err == nil {
-		end := boundary.OccurredAt
-		if boundary.Type == "network_gap" {
-			var d struct {
-				Since time.Time `json:"overdue_after"`
-			}
-			if err := json.Unmarshal(boundary.Detail, &d); err != nil {
-				return session, err
-			}
-			if !d.Since.IsZero() && d.Since.Before(end) {
-				end = d.Since
-			}
+	open = err != nil
+	if !open {
+		end, err := boundaryTime(boundary)
+		if err != nil {
+			return until, false, err
 		}
 		if end.Before(until) {
 			until = end
 		}
 	}
-	gap := session.LastSeen.Add(policy.OverdueThreshold)
+	gap := session.LastSeen.Add(session.Policy.OverdueThreshold)
 	if gap.Before(until) {
 		until = gap
 	}
 	if session.LockedAt != nil && session.LockedAt.Before(until) {
 		until = *session.LockedAt
 	}
-	elapsed := domain.NonnegativeElapsed(until, loss.OccurredAt)
-	required := policy.FocusThreshold + time.Duration(max(index-1, 0))*policy.CaptureInterval
-	if elapsed <= required {
-		if errors.Is(err, domain.ErrNotFound) && until.Equal(now) && now.Before(effective) {
-			return session, &ScreenshotWait{Seconds: int64((required-elapsed)/time.Second) + 1}
-		}
-		return session, ErrScreenshotIneligible
+	return until, open, nil
+}
+
+// boundaryTime is when the event that ended an absence ended it: when it happened, or for a network gap when contact was
+// lost, if that was earlier.
+func boundaryTime(boundary domain.Event) (time.Time, error) {
+	end := boundary.OccurredAt
+	if boundary.Type != "network_gap" {
+		return end, nil
 	}
-	return session, nil
+	var d struct {
+		Since time.Time `json:"overdue_after"`
+	}
+	if err := json.Unmarshal(boundary.Detail, &d); err != nil {
+		return end, err
+	}
+	if !d.Since.IsZero() && d.Since.Before(end) {
+		end = d.Since
+	}
+	return end, nil
 }
 
 // lockShotEligible says whether a screenshot may be stored under the record of a lock. Only the locks for the network have
@@ -283,20 +331,67 @@ func storable(img image.Image) bool {
 
 // Upload stores capture index of the focus loss eventID. A capture past the incident or session limit is ineligible.
 func (s *Screenshots) Upload(ctx context.Context, token string, eventID int64, index int, clientAt *time.Time, input io.Reader) (ScreenshotResult, error) {
-	if eventID <= 0 || index < 0 {
-		return ScreenshotResult{}, ErrInvalidInput
-	}
-	if clientAt != nil {
-		at := clientAt.UTC()
-		if _, err := at.MarshalText(); err != nil {
-			return ScreenshotResult{}, ErrInvalidInput
-		}
-		clientAt = &at
+	clientAt, err := captureTime(eventID, index, clientAt)
+	if err != nil {
+		return ScreenshotResult{}, err
 	}
 	if err := s.lock(ctx); err != nil {
 		return ScreenshotResult{}, err
 	}
 	defer s.unlock()
+	session, existing, err := s.capture(ctx, token, eventID, index)
+	if err != nil {
+		return ScreenshotResult{}, err
+	}
+	_, img, err := readScreenshot(input)
+	if err != nil {
+		return ScreenshotResult{}, err
+	}
+	if !storable(img) {
+		return ScreenshotResult{}, ErrScreenshotTooLarge
+	}
+	if existing.ID != 0 {
+		return s.duplicate(existing)
+	}
+	if err := ctx.Err(); err != nil {
+		return ScreenshotResult{}, err
+	}
+	record, data, err := canonicalScreenshot(session, eventID, index, clientAt, img)
+	if err != nil {
+		return ScreenshotResult{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return ScreenshotResult{}, err
+	}
+	if err := s.writeAtomic(record, data); err != nil {
+		return ScreenshotResult{}, err
+	}
+	if err := s.insert(ctx, token, &record); err != nil {
+		s.removeUncommitted(record)
+		return ScreenshotResult{}, err
+	}
+	return ScreenshotResult{record.ScreenshotMetadata, false}, nil
+}
+
+// captureTime refuses an upload that cannot name a capture, and gives the time the client says it captured the screen in
+// UTC; a time that cannot be written as text is refused.
+func captureTime(eventID int64, index int, clientAt *time.Time) (*time.Time, error) {
+	if eventID <= 0 || index < 0 {
+		return nil, ErrInvalidInput
+	}
+	if clientAt == nil {
+		return nil, nil
+	}
+	at := clientAt.UTC()
+	if _, err := at.MarshalText(); err != nil {
+		return nil, ErrInvalidInput
+	}
+	return &at, nil
+}
+
+// capture is the session of token, which may store capture index of eventID now, and the screenshot already stored for that
+// capture (ID 0 when there is none). A new capture past the session's limit is refused.
+func (s *Screenshots) capture(ctx context.Context, token string, eventID int64, index int) (domain.Session, domain.Screenshot, error) {
 	var session domain.Session
 	var existing domain.Screenshot
 	err := s.repository.WithScreenshotTransaction(ctx, func(tx ScreenshotTransaction) error {
@@ -318,73 +413,68 @@ func (s *Screenshots) Upload(ctx context.Context, token string, eventID int64, i
 		}
 		return err
 	})
-	if err != nil {
+	return session, existing, err
+}
+
+// duplicate answers the retry of a capture already stored: the screenshot is reported again while it is whole, and as
+// purged while it is being deleted.
+func (s *Screenshots) duplicate(existing domain.Screenshot) (ScreenshotResult, error) {
+	if existing.State != "ready" {
+		return ScreenshotResult{}, ErrScreenshotsPurged
+	}
+	if _, err := s.read(existing); err != nil {
 		return ScreenshotResult{}, err
 	}
-	_, img, err := readScreenshot(input)
-	if err != nil {
-		return ScreenshotResult{}, err
-	}
-	if !storable(img) {
-		return ScreenshotResult{}, ErrScreenshotTooLarge
-	}
-	if existing.ID != 0 {
-		if existing.State != "ready" {
-			return ScreenshotResult{}, ErrScreenshotsPurged
-		}
-		if _, err := s.read(existing); err != nil {
-			return ScreenshotResult{}, err
-		}
-		return ScreenshotResult{existing.ScreenshotMetadata, true}, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return ScreenshotResult{}, err
-	}
-	// Re-encoding keeps only the pixels: no metadata the client put in the file is stored.
+	return ScreenshotResult{existing.ScreenshotMetadata, true}, nil
+}
+
+// canonicalScreenshot is the JPEG that is stored for img, and the record of it. Re-encoding keeps only the pixels: no
+// metadata the client put in the file is stored.
+func canonicalScreenshot(session domain.Session, eventID int64, index int, clientAt *time.Time, img image.Image) (domain.Screenshot, []byte, error) {
 	var canonical bytes.Buffer
 	if err := jpeg.Encode(&canonical, img, &jpeg.Options{Quality: storedJPEGQuality}); err != nil {
-		return ScreenshotResult{}, err
+		return domain.Screenshot{}, nil, err
 	}
 	if int64(canonical.Len()) > MaxScreenshotBytes {
-		return ScreenshotResult{}, ErrScreenshotTooLarge
+		return domain.Screenshot{}, nil, ErrScreenshotTooLarge
 	}
 	sum := sha256.Sum256(canonical.Bytes())
 	record := domain.Screenshot{SessionID: session.ID, ExamID: session.ExamID, Path: screenshotPath(session.ID, eventID, index), SHA256: hex.EncodeToString(sum[:]), State: "ready", ScreenshotMetadata: domain.ScreenshotMetadata{EventLogID: eventID, CaptureIndex: index, ContentType: "image/jpeg", ScreenshotInfo: domain.ScreenshotInfo{Width: img.Bounds().Dx(), Height: img.Bounds().Dy(), Bytes: int64(canonical.Len()), ClientCapturedAt: clientAt}}}
-	if err := ctx.Err(); err != nil {
-		return ScreenshotResult{}, err
-	}
-	if err := s.writeAtomic(record, canonical.Bytes()); err != nil {
-		return ScreenshotResult{}, err
-	}
-	err = s.repository.WithScreenshotTransaction(ctx, func(tx ScreenshotTransaction) error {
+	return record, canonical.Bytes(), nil
+}
+
+// insert stores the row of record once its file is written, after checking again that the capture is eligible now; record
+// gets the row's ID and the time it was stored.
+func (s *Screenshots) insert(ctx context.Context, token string, record *domain.Screenshot) error {
+	return s.repository.WithScreenshotTransaction(ctx, func(tx ScreenshotTransaction) error {
 		now := s.sessions.clock.Now().UTC()
-		if _, err := s.eligible(ctx, tx, token, eventID, index, now); err != nil {
+		if _, err := s.eligible(ctx, tx, token, record.EventLogID, record.CaptureIndex, now); err != nil {
 			return err
 		}
 		record.CapturedAt = now
-		id, err := tx.InsertScreenshot(ctx, record)
+		id, err := tx.InsertScreenshot(ctx, *record)
 		record.ID = id
 		return err
 	})
-	if err != nil {
-		// A failed commit can be ambiguous; only remove the file after proving no row committed.
-		check, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		var found bool
-		lookup := s.repository.WithScreenshotTransaction(check, func(tx ScreenshotTransaction) error {
-			_, e := tx.ScreenshotByCapture(check, session.ID, eventID, index)
-			found = e == nil
-			if errors.Is(e, domain.ErrNotFound) {
-				return nil
-			}
-			return e
-		})
-		if lookup == nil && !found {
-			_ = s.remove(record.Path)
+}
+
+// removeUncommitted removes the file of record after its row failed to commit. A failed commit can be ambiguous, so the file
+// is removed only after proving no row committed.
+func (s *Screenshots) removeUncommitted(record domain.Screenshot) {
+	check, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var found bool
+	lookup := s.repository.WithScreenshotTransaction(check, func(tx ScreenshotTransaction) error {
+		_, e := tx.ScreenshotByCapture(check, record.SessionID, record.EventLogID, record.CaptureIndex)
+		found = e == nil
+		if errors.Is(e, domain.ErrNotFound) {
+			return nil
 		}
-		return ScreenshotResult{}, err
+		return e
+	})
+	if lookup == nil && !found {
+		_ = s.remove(record.Path)
 	}
-	return ScreenshotResult{record.ScreenshotMetadata, false}, nil
 }
 
 // Get returns a stored screenshot, or a JPEG thumbnail of it, with its content type.
