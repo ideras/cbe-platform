@@ -160,7 +160,6 @@ func (s *Sessions) ProctorSessions(ctx context.Context, examID string) (SessionL
 // proctorSession is what the proctor sees of one session; locks are its locks and unlocks, in the order they happened.
 func (s *Sessions) proctorSession(ctx context.Context, tx SessionTransaction, record domain.ProctorRecord, locks []domain.LockRecord, now time.Time) (ProctorSession, error) {
 	session := record.Session
-	policy := session.Policy
 	lifecycle := domain.EvaluateSession(session, now)
 	presence, err := s.presence(ctx, tx, session, now)
 	if err != nil {
@@ -176,70 +175,98 @@ func (s *Sessions) proctorSession(ctx context.Context, tx SessionTransaction, re
 		return ProctorSession{}, err
 	}
 	view.LoginGate = loginGateView(gate)
-	last, err := tx.LatestReportedFocus(ctx, session.ID)
-	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+	if err := addLastFocus(ctx, tx, &view, session, presence.Monitoring, grace, now); err != nil {
 		return ProctorSession{}, err
 	}
-	if err == nil {
-		view.LastFocusEvent = &FocusReport{last.ID, last.Type, last.OccurredAt}
-		if last.Type == "focus_lost" && session.LastSeen != nil {
-			var detail struct {
-				Unconfirmed bool `json:"connection_unconfirmed"`
-			}
-			if err := json.Unmarshal(last.Detail, &detail); err != nil {
-				return ProctorSession{}, err
-			}
-			latest, err := tx.LatestFocusEvent(ctx, session.ID)
-			if err != nil {
-				return ProctorSession{}, err
-			}
-			interrupted, err := tx.FocusInterrupted(ctx, session.ID, last.ID)
-			if err != nil {
-				return ProctorSession{}, err
-			}
-			if !detail.Unconfirmed && !interrupted && (latest.ID == last.ID || latest.Type == "network_gap") {
-				until := now
-				if until.After(grace) {
-					until = grace
-				}
-				if session.SubmittedAt != nil && until.After(*session.SubmittedAt) {
-					until = *session.SubmittedAt
-				}
-				gapAt := session.LastSeen.Add(policy.OverdueThreshold)
-				if session.NetworkGapSince != nil {
-					gapAt = *session.NetworkGapSince
-				}
-				if until.After(gapAt) {
-					until = gapAt
-				}
-				duration := domain.NonnegativeElapsed(until, last.OccurredAt)
-				millis := duration.Milliseconds()
-				view.LastKnownUnfocusedMillis = &millis
-				view.FocusWarning = presence.Monitoring && duration > policy.FocusThreshold
-			}
-		}
-	}
 	if terminal(session) {
-		if session.FinalVersionID == nil || session.SubmittedAt == nil {
-			return ProctorSession{}, fmt.Errorf("invalid terminal session")
-		}
-		version, err := tx.VersionMetadata(ctx, session.ID, *session.FinalVersionID)
-		if err != nil {
+		if view.Final, err = finalSummary(ctx, tx, session); err != nil {
 			return ProctorSession{}, err
 		}
-		if err := ValidateFinalVersion(session.ID, version); err != nil {
-			return ProctorSession{}, err
-		}
-		if version.ID != *session.FinalVersionID {
-			return ProctorSession{}, fmt.Errorf("inconsistent final version")
-		}
-		ending, err := finalizationEnding(ctx, tx, session)
-		if err != nil {
-			return ProctorSession{}, err
-		}
-		view.Final = &FinalSummary{version.ID, version.Sequence, version.SavedAt, *session.SubmittedAt, ending.Reason, ending.OperatorReason}
 	}
 	return view, nil
+}
+
+// addLastFocus adds to view the student's latest reported focus change and, after a loss the server can still measure, how long
+// the student has been away, with the warning once that passes the focus threshold while the session is monitored.
+func addLastFocus(ctx context.Context, tx SessionTransaction, view *ProctorSession, session domain.Session, monitoring bool, grace, now time.Time) error {
+	last, err := tx.LatestReportedFocus(ctx, session.ID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	view.LastFocusEvent = &FocusReport{last.ID, last.Type, last.OccurredAt}
+	if last.Type != "focus_lost" || session.LastSeen == nil {
+		return nil
+	}
+	var detail struct {
+		Unconfirmed bool `json:"connection_unconfirmed"`
+	}
+	if err := json.Unmarshal(last.Detail, &detail); err != nil {
+		return err
+	}
+	latest, err := tx.LatestFocusEvent(ctx, session.ID)
+	if err != nil {
+		return err
+	}
+	interrupted, err := tx.FocusInterrupted(ctx, session.ID, last.ID)
+	if err != nil {
+		return err
+	}
+	// The loss is measured only while nothing has happened to it since but a network gap, and the server heard the application when
+	// it was reported.
+	if detail.Unconfirmed || interrupted || (latest.ID != last.ID && latest.Type != "network_gap") {
+		return nil
+	}
+	duration := unfocusedFor(session, last.OccurredAt, grace, now)
+	millis := duration.Milliseconds()
+	view.LastKnownUnfocusedMillis = &millis
+	view.FocusWarning = monitoring && duration > session.Policy.FocusThreshold
+	return nil
+}
+
+// unfocusedFor is how long a student who lost the focus at lostAt has been away, as far as the server can tell: no further than
+// the end of the grace period, the submission, or when the server stopped hearing from the application (its network gap, or the
+// overdue threshold after the last contact). session.LastSeen must be set.
+func unfocusedFor(session domain.Session, lostAt, grace, now time.Time) time.Duration {
+	until := now
+	if until.After(grace) {
+		until = grace
+	}
+	if session.SubmittedAt != nil && until.After(*session.SubmittedAt) {
+		until = *session.SubmittedAt
+	}
+	gapAt := session.LastSeen.Add(session.Policy.OverdueThreshold)
+	if session.NetworkGapSince != nil {
+		gapAt = *session.NetworkGapSince
+	}
+	if until.After(gapAt) {
+		until = gapAt
+	}
+	return domain.NonnegativeElapsed(until, lostAt)
+}
+
+// finalSummary is how a finished session ended: its final version, checked against the session, and the reason.
+func finalSummary(ctx context.Context, tx SessionTransaction, session domain.Session) (*FinalSummary, error) {
+	if session.FinalVersionID == nil || session.SubmittedAt == nil {
+		return nil, fmt.Errorf("invalid terminal session")
+	}
+	version, err := tx.VersionMetadata(ctx, session.ID, *session.FinalVersionID)
+	if err != nil {
+		return nil, err
+	}
+	if err := ValidateFinalVersion(session.ID, version); err != nil {
+		return nil, err
+	}
+	if version.ID != *session.FinalVersionID {
+		return nil, fmt.Errorf("inconsistent final version")
+	}
+	ending, err := finalizationEnding(ctx, tx, session)
+	if err != nil {
+		return nil, err
+	}
+	return &FinalSummary{version.ID, version.Sequence, version.SavedAt, *session.SubmittedAt, ending.Reason, ending.OperatorReason}, nil
 }
 
 // finalizationInfo is how a finalized session ended, as its finalization event records it.
