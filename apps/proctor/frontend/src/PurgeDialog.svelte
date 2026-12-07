@@ -2,6 +2,8 @@
   import { onMount, tick } from 'svelte';
   import * as api from '$proctor-api';
   import Modal from './Modal.svelte';
+  import ConfirmTick from './ConfirmTick.svelte';
+  import ExamCodeField, { codeMatches } from './ExamCodeField.svelte';
   import Icon from '../../../../shared/theme/Icon.svelte';
   // Purging the screenshots of one exam, after grading. It cannot be undone, so the dialog says exactly what goes, what stays
   // and what it does not reach, and unlocks its button only after two deliberate acts: ticking that grading is final and
@@ -28,11 +30,11 @@
   let result = $state(null);
   let problem = $state('');
   let keep = $state(null);
-  let codeInput = $state(null);
+  let codeField = $state(null);
 
   const busy = $derived(stage === 'purging');
   const done = $derived(stage === 'done');
-  const matches = $derived(typed.toLowerCase() === code.toLowerCase());
+  const matches = $derived(codeMatches(typed, code));
   const unlocked = $derived(acknowledged && matches && stage === 'form');
   const partial = $derived(done && !result.complete);
   const failed = $derived(done ? result.failed_screenshot_ids : []);
@@ -47,7 +49,7 @@
     acknowledged = event.currentTarget.checked;
     if (!acknowledged) { typed = ''; return; }
     await tick();
-    codeInput?.focus();
+    codeField?.focus();
   }
   async function purge() {
     if (!unlocked) return;
@@ -106,18 +108,9 @@
 
         <div class="gate">
           <div class="gate-title">Before you continue</div>
-          <label class="confirm" class:checked={acknowledged} class:locked={stage !== 'form'}>
-            <input type="checkbox" checked={acknowledged} disabled={stage !== 'form'} onchange={acknowledge} />
-            <span class="box"><Icon name="check" size={14} /></span>
-            <span>Grading is finalized and I confirm screenshot deletion for this exam.</span>
-          </label>
+          <ConfirmTick checked={acknowledged} disabled={stage !== 'form'} onchange={acknowledge}>Grading is finalized and I confirm screenshot deletion for this exam.</ConfirmTick>
           <div>
-            <label class="type-label" for="purge-code">Type the exam code <code>{code}</code> to unlock</label>
-            <div class="type-row">
-              <input id="purge-code" class="code-input" class:match={matches} bind:this={codeInput} bind:value={typed} type="text" autocomplete="off" spellcheck="false"
-                placeholder={code} maxlength={code.length} disabled={!acknowledged || stage !== 'form'} onpaste={event => event.preventDefault()} />
-              <span class="state" class:on={matches} aria-hidden="true"><Icon name="check" size={13} /></span>
-            </div>
+            <ExamCodeField bind:this={codeField} bind:value={typed} {code} id="purge-code" disabled={!acknowledged || stage !== 'form'} />
           </div>
         </div>
 
@@ -173,24 +166,6 @@
   /* The gate: tick, then type the code. */
   .gate { display: flex; flex-direction: column; gap: .75rem; padding: .85rem; border: 1px dashed var(--alert-border); border-radius: 12px; background: var(--bg-primary); }
   .gate-title { color: var(--alert-text); font-size: .72rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
-  /* The real checkbox stays in the label, invisible, so the keyboard and screen readers keep a control; .box is what is drawn. */
-  .confirm { position: relative; display: flex; align-items: flex-start; gap: .65rem; font-size: .9rem; font-weight: 600; cursor: pointer; user-select: none; }
-  .confirm.locked { cursor: default; }
-  .confirm input { position: absolute; width: 20px; height: 20px; margin: 0; opacity: 0; pointer-events: none; }
-  .box { display: grid; place-items: center; flex: none; width: 20px; height: 20px; margin-top: .08rem; border: 2px solid var(--text-muted); border-radius: 5px; color: var(--transparent); transition: background-color .15s, border-color .15s, color .15s; }
-  .confirm:has(input:focus-visible) .box { box-shadow: 0 0 0 3px var(--alert-halo); }
-  .confirm.checked { color: var(--alert-text); }
-  .confirm.checked .box { border-color: var(--alert-strong); background: var(--alert-strong); color: var(--paper); }
-  .type-label { display: block; margin-bottom: .35rem; color: var(--text-muted); font-size: .85rem; }
-  .type-label code { padding: .05rem .3rem; border-radius: 4px; background: var(--alert-fill); color: var(--alert-text); font-weight: 700; }
-  .type-row { display: flex; align-items: center; gap: .5rem; }
-  .type-row .code-input { flex: 1; min-width: 0; height: 40px; padding: 0 .75rem; border-radius: 9px; background: var(--bg-raised); font-family: var(--font-mono); font-size: .95rem; font-weight: 700; letter-spacing: .05em; }
-  .type-row .code-input:focus-visible { border-color: var(--alert); background: var(--bg-raised); box-shadow: 0 0 0 3px var(--alert-halo); }
-  .type-row .code-input.match, .type-row .code-input.match:focus-visible { border-color: var(--alert); background: var(--alert-fill); color: var(--alert-text); }
-  .type-row .code-input:disabled { background: var(--bg-secondary); }
-  .code-input:disabled::placeholder { color: var(--muted-dot); }
-  .state { display: grid; place-items: center; flex: none; width: 24px; height: 24px; border-radius: 50%; color: var(--transparent); }
-  .state.on { background: var(--alert-strong); color: var(--paper); }
 
   /* Work in flight. The server reports no count, so the bar only shows that it is working. */
   .running { display: flex; flex-direction: column; gap: .4rem; }

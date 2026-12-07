@@ -2,6 +2,8 @@
   import { onMount, tick, untrack } from 'svelte';
   import * as api from '$proctor-api';
   import Modal from './Modal.svelte';
+  import ConfirmTick from './ConfirmTick.svelte';
+  import ExamCodeField, { codeMatches } from './ExamCodeField.svelte';
   import Icon from '../../../../shared/theme/Icon.svelte';
   // Deleting one exam. It cannot be undone, so the dialog says exactly what goes and what stays, and unlocks its button only
   // after deliberate acts that fit what is lost. An exam nobody took asks for one tick. An exam students took also deletes their
@@ -29,11 +31,11 @@
   let result = $state(null);
   let problem = $state('');
   let keep = $state(null);
-  let codeInput = $state(null);
+  let codeField = $state(null);
 
   const busy = $derived(stage === 'deleting');
   const done = $derived(stage === 'done');
-  const matches = $derived(typed.toLowerCase() === code.toLowerCase());
+  const matches = $derived(codeMatches(typed, code));
   const unlocked = $derived(stage === 'form' && (taken ? downloaded && matches : acknowledged));
   const pending = $derived(done ? result.files_pending : 0);
 
@@ -54,7 +56,7 @@
     downloaded = event.currentTarget.checked;
     if (!downloaded) { typed = ''; return; }
     await tick();
-    codeInput?.focus();
+    codeField?.focus();
   }
   async function remove() {
     if (!unlocked) return;
@@ -159,11 +161,7 @@
             <div class="step" class:done={downloaded}>
               <span class="num">1</span>
               <div class="body">
-                <label class="confirm" class:checked={downloaded} class:locked={stage !== 'form'}>
-                  <input type="checkbox" checked={downloaded} disabled={stage !== 'form'} onchange={downloadedChanged} />
-                  <span class="box"><Icon name="check" size={14} /></span>
-                  <span>I have downloaded the submissions for this exam.</span>
-                </label>
+                <ConfirmTick checked={downloaded} disabled={stage !== 'form'} onchange={downloadedChanged}>I have downloaded the submissions for this exam.</ConfirmTick>
                 <button type="button" class="link-btn" disabled={stage !== 'form'} onclick={() => onDownload?.(exam)}><Icon name="download" size={13} />Not yet? Download submissions…</button>
                 {#if downloadNote}<p class="note"><Icon name="check" size={13} /><span>{downloadNote}</span></p>{/if}
               </div>
@@ -171,22 +169,13 @@
             <div class="step" class:locked={!downloaded} class:done={matches}>
               <span class="num">2</span>
               <div class="body">
-                <label class="type-label" for="delete-code">Type the exam code <code>{code}</code> to unlock</label>
-                <div class="type-row">
-                  <input id="delete-code" class="code-input" class:match={matches} bind:this={codeInput} bind:value={typed} type="text" autocomplete="off" spellcheck="false"
-                    placeholder={code} maxlength={code.length} disabled={!downloaded || stage !== 'form'} onpaste={event => event.preventDefault()} />
-                  <span class="state" class:on={matches} aria-hidden="true"><Icon name="check" size={13} /></span>
-                </div>
+                <ExamCodeField bind:this={codeField} bind:value={typed} {code} id="delete-code" disabled={!downloaded || stage !== 'form'} />
               </div>
             </div>
           </div>
         {:else}
           <div class="gate">
-            <label class="confirm" class:checked={acknowledged} class:locked={stage !== 'form'}>
-              <input type="checkbox" bind:checked={acknowledged} disabled={stage !== 'form'} />
-              <span class="box"><Icon name="check" size={14} /></span>
-              <span>I want to delete “{exam.title}”.</span>
-            </label>
+            <ConfirmTick bind:checked={acknowledged} disabled={stage !== 'form'}>I want to delete “{exam.title}”.</ConfirmTick>
           </div>
         {/if}
 
@@ -256,29 +245,11 @@
   .step.done .num { background: var(--alert-strong); color: var(--paper); }
   .step.locked { opacity: .55; }
   .body { display: flex; flex: 1; flex-direction: column; gap: .4rem; min-width: 0; }
-  /* The real checkbox stays in the label, invisible, so the keyboard and screen readers keep a control; .box is what is drawn. */
-  .confirm { position: relative; display: flex; align-items: flex-start; gap: .65rem; font-size: .9rem; font-weight: 600; cursor: pointer; user-select: none; }
-  .confirm.locked { cursor: default; }
-  .confirm input { position: absolute; width: 20px; height: 20px; margin: 0; opacity: 0; pointer-events: none; }
-  .box { display: grid; place-items: center; flex: none; width: 20px; height: 20px; margin-top: .08rem; border: 2px solid var(--text-muted); border-radius: 5px; color: var(--transparent); transition: background-color .15s, border-color .15s, color .15s; }
-  .confirm:has(input:focus-visible) .box { box-shadow: 0 0 0 3px var(--alert-halo); }
-  .confirm.checked { color: var(--alert-text); }
-  .confirm.checked .box { border-color: var(--alert-strong); background: var(--alert-strong); color: var(--paper); }
   .link-btn { display: inline-flex; align-items: center; gap: .35rem; width: fit-content; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 4px; background: var(--transparent); box-shadow: none; color: var(--action-hover); font-size: .8rem; font-weight: 600; }
   .link-btn:hover:not(:disabled) { background: var(--transparent); color: var(--action-primary); text-decoration: underline; }
   .link-btn:disabled { background: var(--transparent); color: var(--muted-dot); }
   .note { display: flex; align-items: flex-start; gap: .35rem; color: var(--ok-text); font-size: .8rem; }
   .note :global(svg) { margin-top: .15rem; }
-  .type-label { display: block; margin-bottom: .35rem; color: var(--text-muted); font-size: .85rem; }
-  .type-label code { padding: .05rem .3rem; border-radius: 4px; background: var(--alert-fill); color: var(--alert-text); font-weight: 700; }
-  .type-row { display: flex; align-items: center; gap: .5rem; }
-  .type-row .code-input { flex: 1; min-width: 0; height: 40px; padding: 0 .75rem; border-radius: 9px; background: var(--bg-raised); font-family: var(--font-mono); font-size: .95rem; font-weight: 700; letter-spacing: .05em; }
-  .type-row .code-input:focus-visible { border-color: var(--alert); background: var(--bg-raised); box-shadow: 0 0 0 3px var(--alert-halo); }
-  .type-row .code-input.match, .type-row .code-input.match:focus-visible { border-color: var(--alert); background: var(--alert-fill); color: var(--alert-text); }
-  .type-row .code-input:disabled { background: var(--bg-secondary); }
-  .code-input:disabled::placeholder { color: var(--muted-dot); }
-  .state { display: grid; place-items: center; flex: none; width: 24px; height: 24px; border-radius: 50%; color: var(--transparent); }
-  .state.on { background: var(--alert-strong); color: var(--paper); }
 
   /* Work in flight. The server reports no count, so the bar only shows that it is working. */
   .running { display: flex; flex-direction: column; gap: .4rem; }
