@@ -191,13 +191,9 @@ func (p *Publisher) change(ctx context.Context, target, expected string, allowAc
 		if len(end) > 0 && !validEndTime(end[0], now) {
 			return ErrInvalidInput
 		}
-		var targetClass string
-		if target != "" {
-			exam, err := tx.Exam(ctx, target)
-			if err != nil {
-				return err
-			}
-			targetClass = exam.ClassID
+		targetClass, err := classOf(ctx, tx, target)
+		if err != nil {
+			return err
 		}
 		stored, storedClass, err := tx.CurrentExam(ctx)
 		if err != nil {
@@ -207,22 +203,7 @@ func (p *Publisher) change(ctx context.Context, target, expected string, allowAc
 			return ErrSelectionChanged
 		}
 		if len(end) > 0 {
-			// An expiry that occurred before this publish must win: replacing
-			// the cap may not resurrect a session the worker has not visited yet.
-			records, err := tx.ProctorSessions(ctx, target)
-			if err != nil {
-				return err
-			}
-			sessions := &Sessions{}
-			for _, record := range records {
-				if terminal(record.Session) {
-					continue
-				}
-				if _, _, err := sessions.reconcileSession(ctx, tx, record.Session, now); err != nil {
-					return err
-				}
-			}
-			if err := tx.SetExamEndTime(ctx, target, end[0]); err != nil {
+			if err := setEndTimeAtPublish(ctx, tx, target, end[0], now); err != nil {
 				return err
 			}
 		}
@@ -236,27 +217,73 @@ func (p *Publisher) change(ctx context.Context, target, expected string, allowAc
 			return nil
 		}
 		if stored != "" {
-			active, err := tx.ActiveSessions(ctx, stored, now)
+			active, err := replaceable(ctx, tx, stored, allowActive, now)
 			if err != nil {
 				return err
 			}
-			if active > 0 && !allowActive {
-				return &ActiveSessionsError{Count: active}
-			}
 			result.ReplacedExamID, result.ReplacedClassID, result.ActiveSessions = stored, storedClass, active
 		}
-		if target == "" {
-			return tx.ClearCurrentExam(ctx)
-		}
-		if err := p.freeze(ctx, tx, target); err != nil {
-			return err
-		}
-		return tx.SetCurrentExam(ctx, target, now)
+		return p.admit(ctx, tx, target, now)
 	})
 	if err != nil {
 		return PublishResult{}, err
 	}
 	return result, nil
+}
+
+// classOf is the class of the exam to publish, target, or "" when admission is being closed.
+func classOf(ctx context.Context, tx PublishTransaction, target string) (string, error) {
+	if target == "" {
+		return "", nil
+	}
+	exam, err := tx.Exam(ctx, target)
+	if err != nil {
+		return "", err
+	}
+	return exam.ClassID, nil
+}
+
+// setEndTimeAtPublish stores the end time of the exam being published. An expiry that occurred before this publish must win:
+// replacing the cap may not resurrect a session the worker has not visited yet, so the running sessions are brought up to date first.
+func setEndTimeAtPublish(ctx context.Context, tx PublishTransaction, target string, end *time.Time, now time.Time) error {
+	records, err := tx.ProctorSessions(ctx, target)
+	if err != nil {
+		return err
+	}
+	sessions := &Sessions{}
+	for _, record := range records {
+		if terminal(record.Session) {
+			continue
+		}
+		if _, _, err := sessions.reconcileSession(ctx, tx, record.Session, now); err != nil {
+			return err
+		}
+	}
+	return tx.SetExamEndTime(ctx, target, end)
+}
+
+// replaceable is how many students are still working in the published exam, stored, which another publish replaces; it is refused
+// while there are any, unless allowActive.
+func replaceable(ctx context.Context, tx PublishTransaction, stored string, allowActive bool, now time.Time) (int, error) {
+	active, err := tx.ActiveSessions(ctx, stored, now)
+	if err != nil {
+		return 0, err
+	}
+	if active > 0 && !allowActive {
+		return 0, &ActiveSessionsError{Count: active}
+	}
+	return active, nil
+}
+
+// admit makes target the published exam, with the server's settings frozen in it, or closes admission when target is "".
+func (p *Publisher) admit(ctx context.Context, tx PublishTransaction, target string, now time.Time) error {
+	if target == "" {
+		return tx.ClearCurrentExam(ctx)
+	}
+	if err := p.freeze(ctx, tx, target); err != nil {
+		return err
+	}
+	return tx.SetCurrentExam(ctx, target, now)
 }
 
 // freeze stores the monitoring settings of the server in the exam, so every student of it follows the same rules.
