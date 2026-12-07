@@ -651,6 +651,163 @@ func (m *monitor) heartbeatLoop() {
 		timer.Reset(interval)
 	}
 }
+
+// errMonitorClosed means the monitor was closed while an event was on its way.
+var errMonitorClosed = errors.New("monitoring closed")
+
+// nextEvent is the oldest queued event, with the server's address and the session's token to send it with; nil when there is none
+// to send now: monitoring is off or not ready, or the queue is empty. A lock report the server no longer needs is dropped on the way.
+func (m *monitor) nextEvent() (*clientEvent, string, string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for m.active && m.ready && len(m.queue) > 0 {
+		event := m.queue[0]
+		if event.kind == "away_lock" && (!m.locked || m.lockConfirmed) {
+			// The server reported the lock, or a proctor lifted it already: the report would only lock the exam again.
+			m.queue = m.queue[1:]
+			m.lockReportPending = false
+			continue
+		}
+		return event, m.base, m.token
+	}
+	return nil, "", ""
+}
+
+// eventDetail is what the server is told of an event besides its type. It is made again for every attempt: the age of a lock is
+// measured when the report is sent.
+func eventDetail(event *clientEvent) map[string]any {
+	source := event.source
+	if source == "" {
+		source = "native_window"
+	}
+	detail := map[string]any{"client_time": event.at.UTC().Format(time.RFC3339Nano), "local_incident": event.incident, "source": source}
+	if event.session != "" {
+		detail["session_reason"] = event.session
+	}
+	if event.kind == "remote_changed" {
+		detail["source"] = "remote_watch"
+		detail["active"] = append([]RemoteFinding{}, event.remote...)
+	}
+	if event.kind == "away_lock" && event.reason != "" {
+		detail["reason"] = event.reason
+		if !event.since.IsZero() {
+			// The age is measured here, so the student's clock being off the server's does not matter.
+			detail["lock_age_ms"] = time.Since(event.since).Milliseconds()
+		}
+	}
+	return detail
+}
+
+// deliver sends an event to the server, again after a growing pause while the failure is one worth retrying and monitoring is on,
+// at most Attempts times. errMonitorClosed means the monitor was closed meanwhile.
+func (m *monitor) deliver(event *clientEvent, base, token string) (eventAck, error) {
+	var reply eventAck
+	var err error
+	backoff := m.retryMin
+	for attempt := 0; attempt < m.options.Attempts; attempt++ {
+		if m.ctx.Err() != nil {
+			return eventAck{}, errMonitorClosed
+		}
+		reply = eventAck{}
+		err = requestJSON(m.ctx, m.http, base, token, http.MethodPost, "/event", struct {
+			Type   string         `json:"event_type"`
+			Detail map[string]any `json:"detail"`
+		}{event.kind, eventDetail(event)}, &reply)
+		if err == nil && (reply.ID <= 0 || reply.ServerTime.IsZero()) {
+			err = &apiFailure{message: "Event acknowledgment is invalid."}
+		}
+		if err == nil || !retryable(err) || attempt+1 == m.options.Attempts {
+			break
+		}
+		m.mu.Lock()
+		m.eventError = "Event reporting delayed; delivery is not yet confirmed."
+		active := m.active
+		m.mu.Unlock()
+		if !active {
+			break
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-m.ctx.Done():
+			timer.Stop()
+			return eventAck{}, errMonitorClosed
+		case <-timer.C:
+		}
+		backoff = min(backoff*2, m.retryMax)
+	}
+	return reply, err
+}
+
+// resentOnContact says whether an event is one the first heartbeat that gets through sends again: the focus state, what the watch
+// found, and a lock the server has not recorded yet.
+func resentOnContact(kind string) bool {
+	return kind == "focus_lost" || kind == "focus_regained" || kind == "remote_changed" || kind == "away_lock"
+}
+
+// settleLocked takes the event off the queue and does what its delivery, or its failure, means for the monitor; false means
+// monitoring stopped meanwhile and the queue is left as it is.
+func (m *monitor) settleLocked(event *clientEvent, reply eventAck, err error) bool {
+	if event.closed != nil {
+		close(event.closed)
+		event.closed = nil
+	}
+	if !m.active {
+		return false
+	}
+	if len(m.queue) > 0 && m.queue[0] == event {
+		m.queue = m.queue[1:]
+	}
+	if event.kind == "away_lock" {
+		m.lockReportPending = false
+	}
+	switch {
+	case err != nil && unreachable(err) && resentOnContact(event.kind):
+		// The server could not be reached, as it cannot while the student changes network. The server has the gap on its
+		// record, and the first heartbeat that gets through sends the current focus state and what the watch found again, so
+		// the history is not left with a wrong state: there is nothing lost to warn the student about. A lock report is sent
+		// again every heartbeat interval until the server has it.
+		m.recovering = true
+		if event.kind == "remote_changed" {
+			m.remoteLost = true
+		}
+	case err != nil:
+		m.dropped++
+		m.eventError = "An event could not be confirmed after bounded retries; monitoring history may be incomplete."
+		if failureCode(err) == 401 || failureCode(err) == 403 {
+			m.stopLocked("Telemetry authorization ended; waiting for authoritative session status.")
+			signal(m.pollNow)
+		}
+	default:
+		m.lastContact = time.Now()
+		if event.kind == "remote_changed" {
+			m.remoteLost = false
+		}
+		if m.dropped == 0 {
+			m.eventError = ""
+		}
+		if event.kind == "focus_lost" && m.incident != nil && event.incident == m.incident.Sequence {
+			m.incident.LossEventID = reply.ID
+		}
+	}
+	if len(m.queue) == 0 && m.resync && m.known && !m.closing && m.active {
+		m.resync = false
+		m.baselineLocked(time.Now())
+	}
+	return true
+}
+
+// notifyDelivered tells the application what the server's acknowledgment of an event gives it.
+func (m *monitor) notifyDelivered(event *clientEvent, reply eventAck) {
+	if event.kind == "focus_lost" && m.options.OnLossAcknowledged != nil {
+		m.options.OnLossAcknowledged(Incident{Sequence: event.incident, LossEventID: reply.ID, ClientLostAt: event.at})
+	}
+	if event.kind == "away_lock" && m.options.OnLockRecorded != nil {
+		// The acknowledgment of the report is the record of the lock, which the screenshots of the lock are sent under.
+		m.options.OnLockRecorded(event.lock, reply.ID)
+	}
+}
+
+// eventLoop sends the queued events to the server in order, one at a time, whenever it is woken.
 func (m *monitor) eventLoop() {
 	defer m.wg.Done()
 	for {
@@ -660,128 +817,22 @@ func (m *monitor) eventLoop() {
 		case <-m.eventWake:
 		}
 		for {
-			m.mu.Lock()
-			if !m.active || !m.ready || len(m.queue) == 0 {
-				m.mu.Unlock()
+			event, base, token := m.nextEvent()
+			if event == nil {
 				break
 			}
-			event := m.queue[0]
-			if event.kind == "away_lock" && (!m.locked || m.lockConfirmed) {
-				// The server reported the lock, or a proctor lifted it already: the report would only lock the exam again.
-				m.queue = m.queue[1:]
-				m.lockReportPending = false
-				m.mu.Unlock()
-				continue
-			}
-			base, token := m.base, m.token
-			m.mu.Unlock()
-			var reply eventAck
-			var err error
-			backoff := m.retryMin
-			for attempt := 0; attempt < m.options.Attempts; attempt++ {
-				if m.ctx.Err() != nil {
-					return
-				}
-				reply = eventAck{}
-				source := event.source
-				if source == "" {
-					source = "native_window"
-				}
-				detail := map[string]any{"client_time": event.at.UTC().Format(time.RFC3339Nano), "local_incident": event.incident, "source": source}
-				if event.session != "" {
-					detail["session_reason"] = event.session
-				}
-				if event.kind == "remote_changed" {
-					detail["source"] = "remote_watch"
-					detail["active"] = append([]RemoteFinding{}, event.remote...)
-				}
-				if event.kind == "away_lock" && event.reason != "" {
-					detail["reason"] = event.reason
-					if !event.since.IsZero() {
-						// The age is measured here, so the student's clock being off the server's does not matter.
-						detail["lock_age_ms"] = time.Since(event.since).Milliseconds()
-					}
-				}
-				err = requestJSON(m.ctx, m.http, base, token, http.MethodPost, "/event", struct {
-					Type   string         `json:"event_type"`
-					Detail map[string]any `json:"detail"`
-				}{event.kind, detail}, &reply)
-				if err == nil && (reply.ID <= 0 || reply.ServerTime.IsZero()) {
-					err = &apiFailure{message: "Event acknowledgment is invalid."}
-				}
-				if err == nil || !retryable(err) || attempt+1 == m.options.Attempts {
-					break
-				}
-				m.mu.Lock()
-				m.eventError = "Event reporting delayed; delivery is not yet confirmed."
-				active := m.active
-				m.mu.Unlock()
-				if !active {
-					break
-				}
-				timer := time.NewTimer(backoff)
-				select {
-				case <-m.ctx.Done():
-					timer.Stop()
-					return
-				case <-timer.C:
-				}
-				backoff = min(backoff*2, m.retryMax)
+			reply, err := m.deliver(event, base, token)
+			if errors.Is(err, errMonitorClosed) {
+				return
 			}
 			m.mu.Lock()
-			if event.closed != nil {
-				close(event.closed)
-				event.closed = nil
-			}
-			if !m.active {
-				m.mu.Unlock()
+			active := m.settleLocked(event, reply, err)
+			m.mu.Unlock()
+			if !active {
 				break
 			}
-			if len(m.queue) > 0 && m.queue[0] == event {
-				m.queue = m.queue[1:]
-			}
-			if event.kind == "away_lock" {
-				m.lockReportPending = false
-			}
-			if err != nil && unreachable(err) && (event.kind == "focus_lost" || event.kind == "focus_regained" || event.kind == "remote_changed" || event.kind == "away_lock") {
-				// The server could not be reached, as it cannot while the student changes network. The server has the gap on its
-				// record, and the first heartbeat that gets through sends the current focus state and what the watch found again, so
-				// the history is not left with a wrong state: there is nothing lost to warn the student about. A lock report is sent
-				// again every heartbeat interval until the server has it.
-				m.recovering = true
-				if event.kind == "remote_changed" {
-					m.remoteLost = true
-				}
-			} else if err != nil {
-				m.dropped++
-				m.eventError = "An event could not be confirmed after bounded retries; monitoring history may be incomplete."
-				if failureCode(err) == 401 || failureCode(err) == 403 {
-					m.stopLocked("Telemetry authorization ended; waiting for authoritative session status.")
-					signal(m.pollNow)
-				}
-			} else {
-				m.lastContact = time.Now()
-				if event.kind == "remote_changed" {
-					m.remoteLost = false
-				}
-				if m.dropped == 0 {
-					m.eventError = ""
-				}
-				if event.kind == "focus_lost" && m.incident != nil && event.incident == m.incident.Sequence {
-					m.incident.LossEventID = reply.ID
-				}
-			}
-			if len(m.queue) == 0 && m.resync && m.known && !m.closing && m.active {
-				m.resync = false
-				m.baselineLocked(time.Now())
-			}
-			m.mu.Unlock()
-			if err == nil && event.kind == "focus_lost" && m.options.OnLossAcknowledged != nil {
-				m.options.OnLossAcknowledged(Incident{Sequence: event.incident, LossEventID: reply.ID, ClientLostAt: event.at})
-			}
-			if err == nil && event.kind == "away_lock" && m.options.OnLockRecorded != nil {
-				// The acknowledgment of the report is the record of the lock, which the screenshots of the lock are sent under.
-				m.options.OnLockRecorded(event.lock, reply.ID)
+			if err == nil {
+				m.notifyDelivered(event, reply)
 			}
 		}
 	}
