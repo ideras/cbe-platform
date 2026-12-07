@@ -7,7 +7,7 @@ WAILS := go run github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X main.version=$(VERSION)
 
-.PHONY: test vet server portalctl examc agent student student-windows proctor desktop desktop-test script-test student-client-test student-ui-test proctor-client-test proctor-ui-test demo-setup demo-server demo-student demo-proctor
+.PHONY: test vet quality quality-report quality-tools server portalctl examc agent student student-windows proctor desktop desktop-test script-test student-client-test student-ui-test proctor-client-test proctor-ui-test demo-setup demo-server demo-student demo-proctor
 
 test:
 	go test -race ./...
@@ -22,6 +22,17 @@ vet:
 	cd shared/containerfile && go vet ./...
 	cd shared/examdoc && go vet ./...
 	cd shared/examimage && go vet ./...
+
+# Copies, long and complex functions and dead code (docs/code-quality.md). quality checks what this branch adds to main, committed
+# or not, and fails on a new finding; quality-report lists all of them (the debt); quality-tools builds the pinned Go tools.
+quality:
+	python3 scripts/quality.py
+
+quality-report:
+	python3 scripts/quality.py --report
+
+quality-tools:
+	python3 scripts/quality.py --install-tools
 
 student-client-test: server student
 	cd apps/student && EXAM_SERVER_BINARY="$(CURDIR)/build/cbe-portal-server" go test -race ./internal/client
