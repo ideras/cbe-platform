@@ -39,17 +39,7 @@ func classListHandler(classes ClassAPI, logger *slog.Logger) http.HandlerFunc {
 }
 
 func classStudentsHandler(classes ClassAPI, logger *slog.Logger) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := proctorQuery(w, r); !ok {
-			return
-		}
-		roster, err := classes.Students(r.Context(), r.PathValue("id"))
-		if err != nil {
-			serviceError(w, logger, "list class students", err)
-			return
-		}
-		writeJSON(w, http.StatusOK, roster)
-	}
+	return readHandler(logger, "list class students", classes.Students)
 }
 
 // classCreateHandler stores the uploaded roster CSV as a new class named by the `name` query parameter, or with

@@ -80,13 +80,19 @@ func proctorTimelineHandler(proctor ProctorAPI, logger *slog.Logger) http.Handle
 	}
 }
 func proctorSubmissionHandler(proctor ProctorAPI, logger *slog.Logger) http.HandlerFunc {
+	return readHandler(logger, "read submission", proctor.Submission)
+}
+
+// readHandler serves the proctor's read of one thing named by the path's id: read is asked for it, and its answer, or how
+// it refused, is written.
+func readHandler[T any](logger *slog.Logger, operation string, read func(context.Context, string) (T, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := proctorQuery(w, r); !ok {
 			return
 		}
-		result, err := proctor.Submission(r.Context(), r.PathValue("id"))
+		result, err := read(r.Context(), r.PathValue("id"))
 		if err != nil {
-			serviceError(w, logger, "read submission", err)
+			serviceError(w, logger, operation, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, result)
