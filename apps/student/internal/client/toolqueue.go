@@ -78,49 +78,74 @@ func (q *toolQueue) run() {
 		case <-q.wake:
 		}
 		for {
-			q.mu.Lock()
-			if !q.active || len(q.queue) == 0 {
-				q.mu.Unlock()
+			event, base, token, ok := q.next()
+			if !ok {
 				break
 			}
-			event := q.queue[0]
-			base, token := q.base, q.token
-			q.mu.Unlock()
-
-			var err error
-			backoff := q.retryMin
-			for attempt := 0; attempt < 3; attempt++ {
-				if q.ctx.Err() != nil {
-					return
-				}
-				var reply eventAck
-				err = requestJSON(q.ctx, q.http, base, token, http.MethodPost, "/event", struct {
-					Type   string         `json:"event_type"`
-					Detail map[string]any `json:"detail"`
-				}{event.kind, event.detail}, &reply)
-				if err == nil && (reply.ID <= 0 || reply.ServerTime.IsZero()) {
-					err = &apiFailure{message: "Event acknowledgment is invalid."}
-				}
-				if err == nil || !retryable(err) || attempt+1 == 3 {
-					break
-				}
-				timer := time.NewTimer(backoff)
-				select {
-				case <-q.ctx.Done():
-					timer.Stop()
-					return
-				case <-timer.C:
-				}
-				backoff = min(backoff*2, q.retryMax)
+			stopped, err := q.send(event, base, token)
+			if stopped {
+				return
 			}
-			q.mu.Lock()
-			if len(q.queue) > 0 && q.queue[0] == event {
-				q.queue = q.queue[1:]
-			}
-			if err != nil {
-				q.dropped++
-			}
-			q.mu.Unlock()
+			q.sent(event, err)
 		}
+	}
+}
+
+// next is the oldest event to send, with where to send it; false while the queue is not aimed at a session, or is empty.
+func (q *toolQueue) next() (*toolEvent, string, string, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if !q.active || len(q.queue) == 0 {
+		return nil, "", "", false
+	}
+	return q.queue[0], q.base, q.token, true
+}
+
+// send tries to send an event three times, with a growing wait between tries, while the failure is worth retrying. stopped
+// says that the application closed meanwhile, so the event was neither sent nor given up.
+func (q *toolQueue) send(event *toolEvent, base, token string) (stopped bool, err error) {
+	backoff := q.retryMin
+	for attempt := 0; attempt < 3; attempt++ {
+		if q.ctx.Err() != nil {
+			return true, err
+		}
+		err = q.deliver(event, base, token)
+		if err == nil || !retryable(err) || attempt+1 == 3 {
+			break
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-q.ctx.Done():
+			timer.Stop()
+			return true, err
+		case <-timer.C:
+		}
+		backoff = min(backoff*2, q.retryMax)
+	}
+	return false, err
+}
+
+// deliver sends an event once. The server must acknowledge it with its record and time.
+func (q *toolQueue) deliver(event *toolEvent, base, token string) error {
+	var reply eventAck
+	err := requestJSON(q.ctx, q.http, base, token, http.MethodPost, "/event", struct {
+		Type   string         `json:"event_type"`
+		Detail map[string]any `json:"detail"`
+	}{event.kind, event.detail}, &reply)
+	if err == nil && (reply.ID <= 0 || reply.ServerTime.IsZero()) {
+		err = &apiFailure{message: "Event acknowledgment is invalid."}
+	}
+	return err
+}
+
+// sent takes the event off the queue: sent, or given up and counted as dropped.
+func (q *toolQueue) sent(event *toolEvent, err error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.queue) > 0 && q.queue[0] == event {
+		q.queue = q.queue[1:]
+	}
+	if err != nil {
+		q.dropped++
 	}
 }

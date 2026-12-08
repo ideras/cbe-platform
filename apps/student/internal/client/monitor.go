@@ -600,56 +600,71 @@ func (m *monitor) heartbeatLoop() {
 			timer.Reset(time.Hour)
 			continue
 		}
-		var reply struct {
-			ServerTime time.Time `json:"server_time"`
+		serverTime, err := m.sendHeartbeat(base, token)
+		if next, ok := m.heartbeatDone(serverTime, err, interval, &backoff); ok {
+			timer.Reset(next)
 		}
-		var sound SoundReport
-		if m.options.SoundCheck != nil {
-			sound = m.options.SoundCheck(m.ctx)
-		} else if m.options.Sound != nil {
-			sound = m.options.Sound()
-		}
-		err := requestJSON(m.ctx, m.http, base, token, http.MethodPost, "/heartbeat", struct {
-			Hostname string `json:"hostname"`
-			SoundReport
-		}{m.hostname, sound}, &reply)
-		if err == nil && reply.ServerTime.IsZero() {
-			err = &apiFailure{message: "Heartbeat acknowledgment is invalid."}
-		}
-		m.mu.Lock()
-		if !m.active || m.closing {
-			m.mu.Unlock()
-			continue
-		}
-		if err != nil {
-			m.heartbeatError = "Heartbeat reporting unavailable; presence cannot be confirmed."
-			m.recovering = true
-			if failureCode(err) == 401 || failureCode(err) == 403 {
-				m.stopLocked("Telemetry authorization ended; waiting for authoritative session status.")
-				signal(m.pollNow)
-			}
-			backoff = min(max(backoff*2, m.retryMin), m.retryMax)
-			if retryable(err) {
-				interval = min(interval, backoff)
-			}
-		} else {
-			m.heartbeatAt = &reply.ServerTime
-			m.lastContact = time.Now()
-			m.heartbeatError = ""
-			backoff = 0
-			if m.ready && m.recovering {
-				if m.known {
-					m.baselineLocked(time.Now())
-				}
-				m.remoteBaselineLocked()
-			}
-			m.ready = true
-			m.recovering = false
-			signal(m.eventWake)
-		}
-		m.mu.Unlock()
-		timer.Reset(interval)
 	}
+}
+
+// sendHeartbeat sends a heartbeat with the sound's state, and returns the server's time from its acknowledgment.
+func (m *monitor) sendHeartbeat(base, token string) (time.Time, error) {
+	var reply struct {
+		ServerTime time.Time `json:"server_time"`
+	}
+	var sound SoundReport
+	if m.options.SoundCheck != nil {
+		sound = m.options.SoundCheck(m.ctx)
+	} else if m.options.Sound != nil {
+		sound = m.options.Sound()
+	}
+	err := requestJSON(m.ctx, m.http, base, token, http.MethodPost, "/heartbeat", struct {
+		Hostname string `json:"hostname"`
+		SoundReport
+	}{m.hostname, sound}, &reply)
+	if err == nil && reply.ServerTime.IsZero() {
+		err = &apiFailure{message: "Heartbeat acknowledgment is invalid."}
+	}
+	return reply.ServerTime, err
+}
+
+// heartbeatDone takes the outcome of a heartbeat, and returns when the next one is due; false when monitoring stopped
+// meanwhile, and no heartbeat is due until it is woken. A failure is retried sooner when it is worth retrying, after a
+// growing wait; a refused authorization stops the monitoring until the status says what the session is. A heartbeat that is
+// acknowledged is contact: events are sent again, and a recovery after a failure takes new baselines.
+func (m *monitor) heartbeatDone(serverTime time.Time, err error, interval time.Duration, backoff *time.Duration) (time.Duration, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.active || m.closing {
+		return 0, false
+	}
+	if err != nil {
+		m.heartbeatError = "Heartbeat reporting unavailable; presence cannot be confirmed."
+		m.recovering = true
+		if failureCode(err) == 401 || failureCode(err) == 403 {
+			m.stopLocked("Telemetry authorization ended; waiting for authoritative session status.")
+			signal(m.pollNow)
+		}
+		*backoff = min(max(*backoff*2, m.retryMin), m.retryMax)
+		if retryable(err) {
+			interval = min(interval, *backoff)
+		}
+		return interval, true
+	}
+	m.heartbeatAt = &serverTime
+	m.lastContact = time.Now()
+	m.heartbeatError = ""
+	*backoff = 0
+	if m.ready && m.recovering {
+		if m.known {
+			m.baselineLocked(time.Now())
+		}
+		m.remoteBaselineLocked()
+	}
+	m.ready = true
+	m.recovering = false
+	signal(m.eventWake)
+	return interval, true
 }
 
 // errMonitorClosed means the monitor was closed while an event was on its way.
