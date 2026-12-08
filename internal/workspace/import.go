@@ -90,18 +90,60 @@ func plainLine(value string) bool {
 // Import checks a package (the compiled document and its two bundles) and stores it as a new exam of the class. The document is the
 // compiler's, with the PIN the proctor chose. It returns the new exam's ID, or a *ValidationError.
 func (im *Importer) Import(ctx context.Context, classID string, documentJSON, starter, grading, image []byte) (string, error) {
+	doc, err := decodeDocument(documentJSON)
+	if err != nil {
+		return "", err
+	}
+	problems := &ValidationError{}
+	grace, volume, err := im.checkDocument(ctx, doc, problems)
+	if err != nil {
+		return "", err
+	}
+	im.checkWorkspace(ctx, doc.Workspace, len(image) > 0, problems)
+	im.checkContent(doc.Content, problems)
+	hashes := im.checkBundles(doc, starter, grading, image, problems)
+	if len(problems.Problems) > 0 {
+		return "", problems
+	}
+	if err := im.keepBundles(starter, grading, image); err != nil {
+		return "", err
+	}
+	id, err := newID()
+	if err != nil {
+		return "", err
+	}
+	stored := doc
+	stored.PIN = ""
+	err = im.Repo.CreateExam(ctx, ExamRecord{ExamID: id, ClassID: classID, Title: strings.TrimSpace(doc.Title), PIN: doc.PIN, DurationSeconds: doc.DurationSeconds, GraceSeconds: grace,
+		MinVolumePercent: volume, OpensAt: doc.OpensAt, ClosesAt: doc.ClosesAt, Tools: doc.Tools, Document: stored, StarterHash: hashes.starter, GradingHash: hashes.grading, ImageHash: hashes.image, CreatedAt: im.Now().UTC()})
+	if err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// decodeDocument reads the compiled document, refusing one of the wrong size, with a field a workspace exam does not have, or
+// followed by more JSON. Its error is then a *ValidationError with that one problem.
+func decodeDocument(documentJSON []byte) (Document, error) {
 	problems := &ValidationError{}
 	if len(documentJSON) == 0 || len(documentJSON) > MaxDocumentBytes {
 		problems.add("the document must be 1 to %d bytes", MaxDocumentBytes)
-		return "", problems
+		return Document{}, problems
 	}
 	var doc Document
 	decoder := json.NewDecoder(bytes.NewReader(documentJSON))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&doc); err != nil || decoder.More() {
 		problems.add("the document is not a workspace exam document: %v", err)
-		return "", problems
+		return Document{}, problems
 	}
+	return doc, nil
+}
+
+// checkDocument checks the document's own settings, in the order the document has them, and returns the exam's grace period
+// and minimum volume: the document's, else the proctor's grace and DefaultMinVolume. Only failing to ask for the proctor's
+// grace is an error.
+func (im *Importer) checkDocument(ctx context.Context, doc Document, problems *ValidationError) (grace int64, volume int, err error) {
 	if doc.Kind != "workspace" {
 		problems.add(`kind must be "workspace"`)
 	}
@@ -114,19 +156,17 @@ func (im *Importer) Import(ctx context.Context, classID string, documentJSON, st
 	if doc.DurationSeconds <= 0 || doc.DurationSeconds > 1<<31 {
 		problems.add("duration_seconds must be a positive whole number of seconds")
 	}
-	grace := int64(0)
 	switch {
 	case doc.GraceSeconds != nil && (*doc.GraceSeconds <= 0 || *doc.GraceSeconds > 1<<31):
 		problems.add("grace_seconds must be a positive whole number of seconds")
 	case doc.GraceSeconds != nil:
 		grace = *doc.GraceSeconds
 	default:
-		var err error
 		if grace, err = im.DefaultGrace(ctx); err != nil {
-			return "", err
+			return 0, 0, err
 		}
 	}
-	volume := DefaultMinVolume
+	volume = DefaultMinVolume
 	if doc.MinVolumePercent != nil {
 		if volume = *doc.MinVolumePercent; volume < 0 || volume > 100 {
 			problems.add("min_volume_percent must be between 0 and 100")
@@ -140,55 +180,49 @@ func (im *Importer) Import(ctx context.Context, classID string, documentJSON, st
 			problems.add("%s", problem)
 		}
 	}
-	im.checkWorkspace(ctx, doc.Workspace, len(image) > 0, problems)
-	im.checkContent(doc.Content, problems)
-	starterHash := im.checkBundle("starter", starter, doc.StarterBundle, true, problems)
-	gradingHash := ""
+	return grace, volume, nil
+}
+
+// bundleHashes are the hex hashes of an exam's bundles; a bundle the package does not have has none.
+type bundleHashes struct{ starter, grading, image string }
+
+// checkBundles checks each bundle against the document: the starter bundle always, the grading and image bundles when the
+// package has them or the document names them.
+func (im *Importer) checkBundles(doc Document, starter, grading, image []byte, problems *ValidationError) bundleHashes {
+	hashes := bundleHashes{starter: im.checkBundle("starter", starter, doc.StarterBundle, true, problems)}
 	switch {
 	case len(grading) > 0:
-		gradingHash = im.checkBundle("grading", grading, doc.GradingBundle, false, problems)
+		hashes.grading = im.checkBundle("grading", grading, doc.GradingBundle, false, problems)
 		if err := runner.CheckGrading(bytes.NewReader(grading)); err != nil {
 			problems.add("grading bundle: %v", strings.TrimPrefix(err.Error(), "bad request: "))
 		}
 	case doc.GradingBundle != "":
 		problems.add("the document names a grading bundle but none came with it")
 	}
-	imageHash := ""
 	switch {
 	case len(image) > 0:
-		imageHash = im.checkBundle("image", image, doc.ImageBundle, false, problems)
+		hashes.image = im.checkBundle("image", image, doc.ImageBundle, false, problems)
 		im.checkImageBundle(image, doc.Workspace.Image, problems)
 	case doc.ImageBundle != "":
 		problems.add("the document names an image bundle but none came with it")
 	}
-	if len(problems.Problems) > 0 {
-		return "", problems
-	}
+	return hashes
+}
+
+// keepBundles stores the bundles by their hashes: the starter bundle always, the others when the package has them.
+func (im *Importer) keepBundles(starter []byte, optional ...[]byte) error {
 	if _, err := im.Blobs.PutBytes(starter); err != nil {
-		return "", err
+		return err
 	}
-	if len(grading) > 0 {
-		if _, err := im.Blobs.PutBytes(grading); err != nil {
-			return "", err
+	for _, data := range optional {
+		if len(data) == 0 {
+			continue
+		}
+		if _, err := im.Blobs.PutBytes(data); err != nil {
+			return err
 		}
 	}
-	if len(image) > 0 {
-		if _, err := im.Blobs.PutBytes(image); err != nil {
-			return "", err
-		}
-	}
-	id, err := newID()
-	if err != nil {
-		return "", err
-	}
-	stored := doc
-	stored.PIN = ""
-	err = im.Repo.CreateExam(ctx, ExamRecord{ExamID: id, ClassID: classID, Title: strings.TrimSpace(doc.Title), PIN: doc.PIN, DurationSeconds: doc.DurationSeconds, GraceSeconds: grace,
-		MinVolumePercent: volume, OpensAt: doc.OpensAt, ClosesAt: doc.ClosesAt, Tools: doc.Tools, Document: stored, StarterHash: starterHash, GradingHash: gradingHash, ImageHash: imageHash, CreatedAt: im.Now().UTC()})
-	if err != nil {
-		return "", err
-	}
-	return id, nil
+	return nil
 }
 
 // checkImageBundle applies to an exam's image bundle the rules the compiler applied and the runner will apply again: it is a build context with
@@ -205,21 +239,7 @@ func (im *Importer) checkImageBundle(data []byte, image string, problems *Valida
 }
 
 func (im *Importer) checkWorkspace(ctx context.Context, w Settings, hasImageBundle bool, problems *ValidationError) {
-	switch {
-	case w.Image == "":
-		// An exam with a base image of its own (decision D-CB-1): there is no course image to ask about, and the image bundle is what the exam is.
-		if !hasImageBundle {
-			problems.add("workspace.image is missing, and the package has no image bundle: the exam needs a course image, or a Containerfile whose FROM names a base image")
-		}
-	case len(w.Image) > 128 || !imagePattern.MatchString(w.Image):
-		problems.add("workspace.image must be the name of a course image, such as cbe/cpp20")
-	default:
-		if status, err := im.Runner.ImageInspect(ctx, w.Image); err != nil {
-			problems.add("the runner could not be asked about the image %s: %v", w.Image, err)
-		} else if !status.Approved || !status.Present {
-			problems.add("this server does not have the course image %s (approved: %v, present: %v)", w.Image, status.Approved, status.Present)
-		}
-	}
+	im.checkCourseImage(ctx, w.Image, hasImageBundle, problems)
 	r := w.Resources
 	switch {
 	case r.CPU < 0.1 || r.CPU > im.Max.CPU:
@@ -235,20 +255,45 @@ func (im *Importer) checkWorkspace(ctx context.Context, w Settings, hasImageBund
 		}
 	}
 	for name, globs := range map[string][]string{"submit": w.Submit, "ignore": w.Ignore} {
-		if len(globs) > maxGlobs {
-			problems.add("workspace.%s has more than %d patterns", name, maxGlobs)
-		}
-		for _, glob := range globs {
-			if glob == "" || len(glob) > maxGlobBytes || !plainLine(glob) || strings.HasPrefix(glob, "/") || strings.Contains(glob, `\`) || hasDotDot(glob) {
-				problems.add("workspace.%s has a pattern that is not a path from /work down: %q", name, truncate(glob, 40))
-			}
-		}
+		checkGlobs(name, globs, problems)
 	}
 	if w.GradeTimeoutSeconds != nil && (*w.GradeTimeoutSeconds < minGradeTimeoutSeconds || *w.GradeTimeoutSeconds > maxGradeTimeoutSeconds) {
 		problems.add("workspace.grade_timeout_seconds must be %d to %d", minGradeTimeoutSeconds, maxGradeTimeoutSeconds)
 	}
 	if w.SnapshotSeconds != nil && (*w.SnapshotSeconds < minSnapshotSeconds || *w.SnapshotSeconds > maxSnapshotSeconds) {
 		problems.add("workspace.snapshot_seconds must be %d to %d", minSnapshotSeconds, maxSnapshotSeconds)
+	}
+}
+
+// checkCourseImage checks the course image the exam names: this server's runner must have it, approved. An exam with a base
+// image of its own (decision D-CB-1) names none: there is no course image to ask about, and the image bundle is what the exam
+// is.
+func (im *Importer) checkCourseImage(ctx context.Context, image string, hasImageBundle bool, problems *ValidationError) {
+	switch {
+	case image == "":
+		if !hasImageBundle {
+			problems.add("workspace.image is missing, and the package has no image bundle: the exam needs a course image, or a Containerfile whose FROM names a base image")
+		}
+	case len(image) > 128 || !imagePattern.MatchString(image):
+		problems.add("workspace.image must be the name of a course image, such as cbe/cpp20")
+	default:
+		if status, err := im.Runner.ImageInspect(ctx, image); err != nil {
+			problems.add("the runner could not be asked about the image %s: %v", image, err)
+		} else if !status.Approved || !status.Present {
+			problems.add("this server does not have the course image %s (approved: %v, present: %v)", image, status.Approved, status.Present)
+		}
+	}
+}
+
+// checkGlobs checks the patterns of workspace.submit or workspace.ignore: each is a path from /work down.
+func checkGlobs(name string, globs []string, problems *ValidationError) {
+	if len(globs) > maxGlobs {
+		problems.add("workspace.%s has more than %d patterns", name, maxGlobs)
+	}
+	for _, glob := range globs {
+		if glob == "" || len(glob) > maxGlobBytes || !plainLine(glob) || strings.HasPrefix(glob, "/") || strings.Contains(glob, `\`) || hasDotDot(glob) {
+			problems.add("workspace.%s has a pattern that is not a path from /work down: %q", name, truncate(glob, 40))
+		}
 	}
 }
 
