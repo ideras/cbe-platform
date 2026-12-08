@@ -18,17 +18,6 @@ import (
 // (finalize.go: the student account, no way up, the agent, the entrypoint) and checked (the image's configuration, and `cbe-agent -selftest` in a
 // container made as a student's is) before it is kept. The author's file is built as it is; the runner's layer is built after it, on top of it.
 
-// ownBuild is what BuildImageLive has made by the time it knows the exam has a base of its own.
-type ownBuild struct {
-	log     *logBuffer
-	result  *BuildResult
-	finish  func(code, message string) (BuildResult, error)
-	text    string
-	clean   []byte
-	rawSum  []byte
-	seconds int
-}
-
 // SelfTestReport is what `cbe-agent -selftest` prints (internal/agent/selftest.go).
 type SelfTestReport struct {
 	Version string `json:"version"`
@@ -51,60 +40,35 @@ func (r SelfTestReport) Failed() string {
 	return strings.Join(out, "; ")
 }
 
-func (s *Service) buildOwnBase(ctx context.Context, req BuildRequest, b *ownBuild) (BuildResult, error) {
-	log, result, finish := b.log, b.result, b.finish
+func (s *Service) buildOwnBase(ctx context.Context, b *imageBuild) (BuildResult, error) {
+	req := b.req
 	if !s.cfg.CustomBase {
-		return finish(FailPolicy, "this server does not build images on a base of the exam's own (custom_base is off in its runner settings): the exam must name one of the approved course images")
+		return b.finish(FailPolicy, "this server does not build images on a base of the exam's own (custom_base is off in its runner settings): the exam must name one of the approved course images")
 	}
-	check := containerfile.Check(b.text, "")
-	if !req.NoWarnings {
-		for _, warning := range check.Warnings {
-			fmt.Fprintf(log, "warning: Containerfile %s\n", warning)
-		}
-		result.Warnings = check.Warnings
-	}
-	if len(check.Problems) > 0 {
-		for _, problem := range check.Problems {
-			fmt.Fprintf(log, "Containerfile %s\n", problem)
-		}
-		return finish(FailContainerfile, "the Containerfile is not accepted: "+strings.Join(check.Problems, "; "))
+	if problems := b.checkContainerfile(containerfile.Check(b.text, "")); problems != "" {
+		return b.finish(FailContainerfile, problems)
 	}
 	pulled := containerfile.References(b.text)
 	if len(pulled) > 0 {
-		result.BaseName = pulled[0].Text
-		fmt.Fprintf(log, "Base image: %s (the exam's own: the runner adds the agent and the student account after the Containerfile)\n", result.BaseName)
+		b.result.BaseName = pulled[0].Text
+		fmt.Fprintf(b.log, "Base image: %s (the exam's own: the runner adds the agent and the student account after the Containerfile)\n", b.result.BaseName)
 	}
-	if len(s.cfg.BaseRegistries) > 0 {
-		for _, ref := range pulled {
-			if !s.cfg.AllowsRegistry(ref.Registry) {
-				return finish(FailPolicy, fmt.Sprintf("FROM %s (line %d): this server does not take images from %s; it allows %s", ref.Text, ref.Line, ref.Registry, strings.Join(s.cfg.BaseRegistries, ", ")))
-			}
-		}
+	if message := s.refusedRegistry(pulled); message != "" {
+		return b.finish(FailPolicy, message)
 	}
-	if s.cfg.AgentBinary == "" {
-		return finish(FailPolicy, "this server has no agent to put in the image: agent_binary is not set in its runner settings (the installer sets it)")
+	agent, agentHex, message := s.agentToPut()
+	if message != "" {
+		return b.finish(FailPolicy, message)
 	}
-	agent, err := os.ReadFile(s.cfg.AgentBinary)
-	if err != nil {
-		return finish(FailPolicy, fmt.Sprintf("this server cannot read the agent to put in the image (%s): %v", s.cfg.AgentBinary, err))
-	}
-	agentSum := sha256.Sum256(agent)
-	agentHex := hex.EncodeToString(agentSum[:])
-	fmt.Fprintf(log, "Build context: %d bytes, sha256:%s\nAgent: sha256:%s\n", len(b.clean), hex.EncodeToString(b.rawSum), agentHex)
+	fmt.Fprintf(b.log, "Build context: %d bytes, sha256:%s\nAgent: sha256:%s\n", len(b.clean), hex.EncodeToString(b.rawSum), agentHex)
 
-	// The same files with the same agent and the same finishing give the same image: the tag has the exam and a hash of them in it. (A base named by
-	// a tag with no digest may be another image tomorrow: a rebuild is asked for, and the warning above says so.)
-	sum := sha256.Sum256([]byte("cbe-exam-image/2\nown-base\n" + finalizeVersion + "\n" + agentHex + "\n" + hex.EncodeToString(b.rawSum)))
-	result.Hash = hex.EncodeToString(sum[:8])
-	result.Tag = BuiltReference(req.Exam, result.Hash)
-	if existing, err := s.rt.ImageInspect(ctx, result.Tag); err == nil && !req.Rebuild && existing.Labels[LabelBuildExam] == req.Exam && existing.Labels[LabelBuildHash] == result.Hash {
-		result.Cached, result.ImageID = true, existing.ID
-		fmt.Fprintf(log, "\nThe image %s is built already from these files with this agent: nothing was built.\n", result.Tag)
+	// The same files with the same agent and the same finishing give the same image. (A base named by a tag with no digest may be another image
+	// tomorrow: a rebuild is asked for, and the warning above says so.)
+	if b.cached(ctx, "cbe-exam-image/2\nown-base\n"+finalizeVersion+"\n"+agentHex+"\n"+hex.EncodeToString(b.rawSum), "with this agent") {
 		return b.finish("", "")
 	}
-
-	authors := pendingRepo + req.Exam + ":" + result.Hash + "-author"
-	pending := pendingRepo + req.Exam + ":" + result.Hash
+	authors := pendingRepo + req.Exam + ":" + b.result.Hash + "-author"
+	pending := pendingRepo + req.Exam + ":" + b.result.Hash
 	cleanup := func() {
 		bg, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -113,62 +77,82 @@ func (s *Service) buildOwnBase(ctx context.Context, req BuildRequest, b *ownBuil
 	}
 	cleanup()
 	defer cleanup()
+	if failed := s.buildAuthors(ctx, b, authors, pulled); failed != nil {
+		return failed.result, failed.err
+	}
+	if failed := s.finishOwnBase(ctx, b, authors, pending, agent, agentHex); failed != nil {
+		return failed.result, failed.err
+	}
+	return b.keep(ctx, pending, func(built ImageInfo) string { return s.verifyOwnBase(ctx, req, built, pending, agentHex, b.log) },
+		func(ImageInfo) string { return "student 1000:1000, the agent, a shell, no way up." })
+}
 
-	// The author's Containerfile, as it is written, with the host's certificate bundle lent as ca.crt.
+// refusedRegistry says which base of the Containerfile comes from a registry the administrator does not allow, or "" when none does.
+func (s *Service) refusedRegistry(pulled []containerfile.Reference) string {
+	if len(s.cfg.BaseRegistries) == 0 {
+		return ""
+	}
+	for _, ref := range pulled {
+		if !s.cfg.AllowsRegistry(ref.Registry) {
+			return fmt.Sprintf("FROM %s (line %d): this server does not take images from %s; it allows %s", ref.Text, ref.Line, ref.Registry, strings.Join(s.cfg.BaseRegistries, ", "))
+		}
+	}
+	return ""
+}
+
+// agentToPut reads the agent the runner puts in an image, and its SHA-256; or it says why it cannot.
+func (s *Service) agentToPut() ([]byte, string, string) {
+	if s.cfg.AgentBinary == "" {
+		return nil, "", "this server has no agent to put in the image: agent_binary is not set in its runner settings (the installer sets it)"
+	}
+	agent, err := os.ReadFile(s.cfg.AgentBinary)
+	if err != nil {
+		return nil, "", fmt.Sprintf("this server cannot read the agent to put in the image (%s): %v", s.cfg.AgentBinary, err)
+	}
+	sum := sha256.Sum256(agent)
+	return agent, hex.EncodeToString(sum[:]), ""
+}
+
+// buildAuthors builds the author's Containerfile as it is written, with the host's certificate bundle lent as ca.crt, and records the digest of
+// its first base when the runtime has it. It returns how the whole build ends, when this step ends it.
+func (s *Service) buildAuthors(ctx context.Context, b *imageBuild, authors string, pulled []containerfile.Reference) *ownEnd {
 	packed, err := repack(b.clean, b.text)
 	if err != nil {
-		return BuildResult{}, err
+		return &ownEnd{BuildResult{}, err}
 	}
-	fmt.Fprintf(log, "\nBuilding the exam's image from its Containerfile\n\n")
+	fmt.Fprintf(b.log, "\nBuilding the exam's image from its Containerfile\n\n")
 	building, stop := context.WithTimeout(ctx, time.Duration(b.seconds)*buildSecond)
-	err = s.rt.ImageBuild(building, ImageBuildSpec{Tag: authors, NoCache: req.Rebuild, MemoryBytes: int64(s.cfg.BuildMemoryMB) << 20}, packed, log)
+	err = s.rt.ImageBuild(building, ImageBuildSpec{Tag: authors, NoCache: b.req.Rebuild, MemoryBytes: int64(s.cfg.BuildMemoryMB) << 20}, packed, b.log)
 	stop()
-	if failed := s.ownBuildEnded(ctx, err, pulled, b.seconds, finish); failed != nil {
-		return failed.result, failed.err
+	if failed := s.ownBuildEnded(ctx, err, pulled, b.seconds, b.finish); failed != nil {
+		return failed
 	}
 	if len(pulled) > 0 {
 		if info, err := s.rt.ImageInspect(ctx, pulled[0].Text); err == nil {
-			result.BaseDigest = baseDigest(pulled[0].Text, info)
-			fmt.Fprintf(log, "\nThe first base image is %s, digest %s\n", pulled[0].Text, result.BaseDigest)
+			b.result.BaseDigest = baseDigest(pulled[0].Text, info)
+			fmt.Fprintf(b.log, "\nThe first base image is %s, digest %s\n", pulled[0].Text, b.result.BaseDigest)
 		}
 	}
+	return nil
+}
 
-	// The runner's layer: the student account, no way up, the agent, the way the image is started.
-	fmt.Fprintf(log, "\nFinishing the image: the student account, no way up, the agent\n\n")
+// finishOwnBase builds the runner's layer on the author's image: the student account, no way up, the agent, the way the image is started. It
+// returns how the whole build ends, when this step ends it.
+func (s *Service) finishOwnBase(ctx context.Context, b *imageBuild, authors, pending string, agent []byte, agentHex string) *ownEnd {
+	fmt.Fprintf(b.log, "\nFinishing the image: the student account, no way up, the agent\n\n")
 	last, err := finalizeContext(authors, agent, agentHex)
 	if err != nil {
-		return BuildResult{}, err
+		return &ownEnd{BuildResult{}, err}
 	}
-	building, stop = context.WithTimeout(ctx, time.Duration(b.seconds)*buildSecond)
+	building, stop := context.WithTimeout(ctx, time.Duration(b.seconds)*buildSecond)
 	err = s.rt.ImageBuild(building, ImageBuildSpec{Tag: pending, MemoryBytes: int64(s.cfg.BuildMemoryMB) << 20, Labels: map[string]string{
-		LabelBuildExam: req.Exam, LabelBuildHash: result.Hash, LabelBuildBase: result.BaseDigest, LabelBuildImage: result.BaseName}}, last, log)
+		LabelBuildExam: b.req.Exam, LabelBuildHash: b.result.Hash, LabelBuildBase: b.result.BaseDigest, LabelBuildImage: b.result.BaseName}}, last, b.log)
 	stop()
-	if failed := s.ownBuildEnded(ctx, err, nil, b.seconds, finish); failed != nil {
-		if failed.result.Failure == FailBuild {
-			failed.result, _ = finish(FailBuild, "the runner could not finish the image (the base has to be a Linux image with /bin/sh): "+failed.result.Message)
-		}
-		return failed.result, failed.err
+	failed := s.ownBuildEnded(ctx, err, nil, b.seconds, b.finish)
+	if failed != nil && failed.result.Failure == FailBuild {
+		failed.result, _ = b.finish(FailBuild, "the runner could not finish the image (the base has to be a Linux image with /bin/sh): "+failed.result.Message)
 	}
-
-	built, err := s.rt.ImageInspect(ctx, pending)
-	if errors.Is(err, ErrNotFound) {
-		return finish(FailBuild, "the build ended without making an image")
-	}
-	if err != nil {
-		return BuildResult{}, err
-	}
-	if message := s.verifyOwnBase(ctx, req, built, pending, agentHex, log); message != "" {
-		return finish(FailVerify, message)
-	}
-	if err := s.rt.ImageTag(ctx, pending, result.Tag); err != nil {
-		return BuildResult{}, fmt.Errorf("naming the image: %w", err)
-	}
-	result.ImageID = built.ID
-	if existing, err := s.rt.ImageInspect(ctx, result.Tag); err == nil && existing.ID != built.ID {
-		return BuildResult{}, fmt.Errorf("naming the image: %s is a different image", result.Tag)
-	}
-	fmt.Fprintf(log, "\nVerified: student 1000:1000, the agent, a shell, no way up. Tagged %s (image %s).\n", result.Tag, built.ID)
-	return finish("", "")
+	return failed
 }
 
 // ownEnd is what ended a step of the build early: the result to return, or an error.

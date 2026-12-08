@@ -207,22 +207,28 @@ func (s *Service) checkImage(ctx context.Context, exam, build, reference string)
 // CheckBuildContext checks the build context of an exam's image as the runner will take it: a tar archive that passes the rules of a starter
 // bundle (links stay inside it, no device files) within the context's limits, with a file called Containerfile. It returns the Containerfile.
 func CheckBuildContext(r io.Reader) (string, error) {
-	raw, err := io.ReadAll(io.LimitReader(r, maxBuildContextBytes+1))
+	_, _, text, err := readBuildContext(r)
+	return text, err
+}
+
+// readBuildContext reads a build context as CheckBuildContext checks it, and returns it as it came, as sanitize wrote it, and its Containerfile.
+func readBuildContext(r io.Reader) (raw, clean []byte, text string, err error) {
+	raw, err = io.ReadAll(io.LimitReader(r, maxBuildContextBytes+1))
 	if err != nil {
-		return "", err
+		return nil, nil, "", err
 	}
 	if len(raw) > maxBuildContextBytes {
-		return "", badRequest("the build context holds more than %d MiB", maxBuildContextBytes>>20)
+		return nil, nil, "", badRequest("the build context holds more than %d MiB", maxBuildContextBytes>>20)
 	}
-	var clean bytes.Buffer
-	if _, _, err := sanitize(bytes.NewReader(raw), &clean, sanitizeLimits{bytes: maxBuildContextBytes, files: maxBuildContextFiles, what: "build context"}, false); err != nil {
-		return "", err
+	var out bytes.Buffer
+	if _, _, err := sanitize(bytes.NewReader(raw), &out, sanitizeLimits{bytes: maxBuildContextBytes, files: maxBuildContextFiles, what: "build context"}, false); err != nil {
+		return nil, nil, "", err
 	}
-	text, found := contextFile(clean.Bytes(), "Containerfile")
+	file, found := contextFile(out.Bytes(), "Containerfile")
 	if !found {
-		return "", badRequest("the build context has no file called Containerfile")
+		return nil, nil, "", badRequest("the build context has no file called Containerfile")
 	}
-	return string(text), nil
+	return raw, out.Bytes(), string(file), nil
 }
 
 // BuildImage is image.build. One build runs at a time; others wait. It returns when the build is over and everything it made but the image
@@ -235,37 +241,15 @@ func (s *Service) BuildImage(ctx context.Context, req BuildRequest, buildContext
 // the build is pinned to, every step, and what verification says (the result's Log is the same text, cut to its limit). Writes to live are
 // made by the goroutine that builds, one at a time.
 func (s *Service) BuildImageLive(ctx context.Context, req BuildRequest, buildContext io.Reader, live io.Writer) (BuildResult, error) {
-	reference, approved := s.cfg.Images[req.Image]
-	own := req.Image == "" // an exam with a base of its own: ownbase.go
-	switch {
-	case !examTagPattern.MatchString(req.Exam):
-		return BuildResult{}, badRequest("the exam of a build must be lowercase letters, digits, _ and -, at most 64")
-	case !own && !approved:
-		return BuildResult{}, fmt.Errorf("%w: %q", ErrNotApproved, req.Image)
-	}
-	seconds := req.TimeoutSeconds
-	if seconds == 0 {
-		seconds = s.cfg.BuildMaxSeconds
-	}
-	if seconds < 10 || seconds > s.cfg.BuildMaxSeconds {
-		return BuildResult{}, badRequest("timeout_seconds must be 10 to %d", s.cfg.BuildMaxSeconds)
-	}
-	// What goes in is read and checked before anything is made. The context is the exam author's: it is refused if it is not what the
-	// compiler makes, and it must have a Containerfile.
-	raw, err := io.ReadAll(io.LimitReader(buildContext, maxBuildContextBytes+1))
+	reference, seconds, err := s.checkBuildRequest(req)
 	if err != nil {
 		return BuildResult{}, err
 	}
-	if len(raw) > maxBuildContextBytes {
-		return BuildResult{}, badRequest("the build context holds more than %d MiB", maxBuildContextBytes>>20)
-	}
-	var clean bytes.Buffer
-	if _, _, err := sanitize(bytes.NewReader(raw), &clean, sanitizeLimits{bytes: maxBuildContextBytes, files: maxBuildContextFiles, what: "build context"}, false); err != nil {
+	// What goes in is read and checked before anything is made. The context is the exam author's: it is refused if it is not what the
+	// compiler makes, and it must have a Containerfile.
+	raw, clean, text, err := readBuildContext(buildContext)
+	if err != nil {
 		return BuildResult{}, err
-	}
-	text, found := contextFile(clean.Bytes(), "Containerfile")
-	if !found {
-		return BuildResult{}, badRequest("the build context has no file called Containerfile")
 	}
 	rawSum := sha256.Sum256(raw)
 
@@ -275,126 +259,194 @@ func (s *Service) BuildImageLive(ctx context.Context, req BuildRequest, buildCon
 	case <-ctx.Done():
 		return BuildResult{}, ctx.Err()
 	}
-	started := time.Now()
-	result := BuildResult{Exam: req.Exam, BaseName: req.Image}
-	log := newLogBuffer()
-	log.live = live
-	finish := func(code, message string) (BuildResult, error) {
-		result.OK = code == ""
-		result.Failure, result.Message = code, message
-		if code != "" {
-			fmt.Fprintf(log, "\n%s\n", message)
+	b := &imageBuild{s: s, req: req, log: newLogBuffer(), result: BuildResult{Exam: req.Exam, BaseName: req.Image}, started: time.Now(),
+		text: text, clean: clean, size: len(raw), rawSum: rawSum[:], seconds: seconds}
+	b.log.live = live
+	if req.Image == "" { // an exam with a base of its own: ownbase.go
+		return s.buildOwnBase(ctx, b)
+	}
+	return s.buildOnCourseImage(ctx, b, reference)
+}
+
+// checkBuildRequest checks what a build asks for, and returns the reference of its course image and how many seconds it may take.
+func (s *Service) checkBuildRequest(req BuildRequest) (string, int, error) {
+	reference, approved := s.cfg.Images[req.Image]
+	own := req.Image == ""
+	switch {
+	case !examTagPattern.MatchString(req.Exam):
+		return "", 0, badRequest("the exam of a build must be lowercase letters, digits, _ and -, at most 64")
+	case !own && !approved:
+		return "", 0, fmt.Errorf("%w: %q", ErrNotApproved, req.Image)
+	}
+	seconds := req.TimeoutSeconds
+	if seconds == 0 {
+		seconds = s.cfg.BuildMaxSeconds
+	}
+	if seconds < 10 || seconds > s.cfg.BuildMaxSeconds {
+		return "", 0, badRequest("timeout_seconds must be 10 to %d", s.cfg.BuildMaxSeconds)
+	}
+	return reference, seconds, nil
+}
+
+// imageBuild is a build whose request and context were checked: what the context holds, the log, and the result so far.
+type imageBuild struct {
+	s       *Service
+	req     BuildRequest
+	log     *logBuffer
+	result  BuildResult
+	started time.Time
+	// text is the Containerfile; clean is the context as sanitize wrote it, size how many bytes it was as it came and rawSum their SHA-256.
+	text    string
+	clean   []byte
+	size    int
+	rawSum  []byte
+	seconds int
+}
+
+// finish ends the build: with a failure and its message, or well when code is "". It returns the build's result.
+func (b *imageBuild) finish(code, message string) (BuildResult, error) {
+	b.result.OK = code == ""
+	b.result.Failure, b.result.Message = code, message
+	if code != "" {
+		fmt.Fprintf(b.log, "\n%s\n", message)
+	}
+	b.result.Log = b.log.String()
+	b.result.DurationMS = time.Since(b.started).Milliseconds()
+	b.s.logger.Info("image build ended", "exam", b.req.Exam, "ok", b.result.OK, "failure", code, "cached", b.result.Cached, "hash", b.result.Hash, "ms", b.result.DurationMS)
+	return b.result, nil
+}
+
+// checkContainerfile writes the check's warnings to the log (unless the request leaves them out) and its problems, and says why the
+// Containerfile is not accepted, or "" when it is.
+func (b *imageBuild) checkContainerfile(check containerfile.Result) string {
+	if !b.req.NoWarnings {
+		for _, warning := range check.Warnings {
+			fmt.Fprintf(b.log, "warning: Containerfile %s\n", warning)
 		}
-		result.Log = log.String()
-		result.DurationMS = time.Since(started).Milliseconds()
-		s.logger.Info("image build ended", "exam", req.Exam, "ok", result.OK, "failure", code, "cached", result.Cached, "hash", result.Hash, "ms", result.DurationMS)
-		return result, nil
+		b.result.Warnings = check.Warnings
 	}
-
-	if own {
-		return s.buildOwnBase(ctx, req, &ownBuild{log: log, result: &result, finish: finish, text: string(text), clean: clean.Bytes(), rawSum: rawSum[:], seconds: seconds})
+	if len(check.Problems) == 0 {
+		return ""
 	}
+	for _, problem := range check.Problems {
+		fmt.Fprintf(b.log, "Containerfile %s\n", problem)
+	}
+	return "the Containerfile is not accepted: " + strings.Join(check.Problems, "; ")
+}
 
+// cached names the build after a hash of key (the same files on the same base give the same image: the tag has the exam and the hash in
+// it), and says whether the runtime has that image built already, which a rebuild does not take. from says what was the same.
+func (b *imageBuild) cached(ctx context.Context, key, from string) bool {
+	sum := sha256.Sum256([]byte(key))
+	b.result.Hash = hex.EncodeToString(sum[:8])
+	b.result.Tag = BuiltReference(b.req.Exam, b.result.Hash)
+	existing, err := b.s.rt.ImageInspect(ctx, b.result.Tag)
+	if err != nil || b.req.Rebuild || existing.Labels[LabelBuildExam] != b.req.Exam || existing.Labels[LabelBuildHash] != b.result.Hash {
+		return false
+	}
+	b.result.Cached, b.result.ImageID = true, existing.ID
+	fmt.Fprintf(b.log, "\nThe image %s is built already from these files %s: nothing was built.\n", b.result.Tag, from)
+	return true
+}
+
+// keep checks what the build made under the name pending, with verify, which says what is wrong with it or "", and names it with the
+// build's tag. verified is what the log says was checked.
+func (b *imageBuild) keep(ctx context.Context, pending string, verify, verified func(built ImageInfo) string) (BuildResult, error) {
+	built, err := b.s.rt.ImageInspect(ctx, pending)
+	if errors.Is(err, ErrNotFound) {
+		return b.finish(FailBuild, "the build ended without making an image")
+	}
+	if err != nil {
+		return BuildResult{}, err
+	}
+	if message := verify(built); message != "" {
+		return b.finish(FailVerify, message)
+	}
+	if err := b.s.rt.ImageTag(ctx, pending, b.result.Tag); err != nil {
+		return BuildResult{}, fmt.Errorf("naming the image: %w", err)
+	}
+	b.result.ImageID = built.ID
+	if existing, err := b.s.rt.ImageInspect(ctx, b.result.Tag); err == nil && existing.ID != built.ID {
+		return BuildResult{}, fmt.Errorf("naming the image: %s is a different image", b.result.Tag)
+	}
+	fmt.Fprintf(b.log, "\nVerified: %s Tagged %s (image %s).\n", verified(built), b.result.Tag, built.ID)
+	return b.finish("", "")
+}
+
+// buildOnCourseImage builds an exam's image on the course image it names, pinned to the digest of the one the runtime has.
+func (s *Service) buildOnCourseImage(ctx context.Context, b *imageBuild, reference string) (BuildResult, error) {
+	req := b.req
 	// The course image, and the digest the build is pinned to.
 	base, err := s.rt.ImageInspect(ctx, reference)
 	if errors.Is(err, ErrNotFound) {
-		return finish(FailBase, fmt.Sprintf("this server does not have the course image %s: ask whoever runs it to build it", req.Image))
+		return b.finish(FailBase, fmt.Sprintf("this server does not have the course image %s: ask whoever runs it to build it", req.Image))
 	}
 	if err != nil {
 		return BuildResult{}, err
 	}
 	digest := baseDigest(reference, base)
-	result.BaseDigest = digest
-	pinnedRef := repository(reference) + "@" + digest
-	check := containerfile.Check(string(text), req.Image)
+	b.result.BaseDigest = digest
+	check := containerfile.Check(b.text, req.Image)
 	pinnedBy := "pinned by this build to the image the server has"
 	if check.Digest != "" {
 		pinnedBy = "pinned by the Containerfile"
 	}
-	fmt.Fprintf(log, "Base image: %s is %s\n            digest %s (%s)\n", req.Image, reference, digest, pinnedBy)
-	fmt.Fprintf(log, "Build context: %d bytes, sha256:%s\n", len(raw), hex.EncodeToString(rawSum[:]))
-	if !req.NoWarnings {
-		for _, warning := range check.Warnings {
-			fmt.Fprintf(log, "warning: Containerfile %s\n", warning)
-		}
-		result.Warnings = check.Warnings
-	}
-	if len(check.Problems) > 0 {
-		for _, problem := range check.Problems {
-			fmt.Fprintf(log, "Containerfile %s\n", problem)
-		}
-		return finish(FailContainerfile, "the Containerfile is not accepted: "+strings.Join(check.Problems, "; "))
+	fmt.Fprintf(b.log, "Base image: %s is %s\n            digest %s (%s)\n", req.Image, reference, digest, pinnedBy)
+	fmt.Fprintf(b.log, "Build context: %d bytes, sha256:%s\n", b.size, hex.EncodeToString(b.rawSum))
+	if problems := b.checkContainerfile(check); problems != "" {
+		return b.finish(FailContainerfile, problems)
 	}
 	if check.Digest != "" && check.Digest != digest {
-		return finish(FailBase, fmt.Sprintf("the Containerfile builds on %s@%s, but the %s of this server is %s: write the FROM without a digest to take this server's image, or the digest of this one", req.Image, check.Digest, req.Image, digest))
+		return b.finish(FailBase, fmt.Sprintf("the Containerfile builds on %s@%s, but the %s of this server is %s: write the FROM without a digest to take this server's image, or the digest of this one", req.Image, check.Digest, req.Image, digest))
 	}
-
-	// The same files on the same base give the same image: the tag has the exam and a hash of both in it.
-	sum := sha256.Sum256([]byte("cbe-exam-image/1\n" + digest + "\n" + hex.EncodeToString(rawSum[:])))
-	result.Hash = hex.EncodeToString(sum[:8])
-	result.Tag = BuiltReference(req.Exam, result.Hash)
-	if existing, err := s.rt.ImageInspect(ctx, result.Tag); err == nil && !req.Rebuild && existing.Labels[LabelBuildExam] == req.Exam && existing.Labels[LabelBuildHash] == result.Hash {
-		result.Cached, result.ImageID = true, existing.ID
-		fmt.Fprintf(log, "\nThe image %s is built already from these files on this base: nothing was built.\n", result.Tag)
-		return finish("", "")
+	if b.cached(ctx, "cbe-exam-image/1\n"+digest+"\n"+hex.EncodeToString(b.rawSum), "on this base") {
+		return b.finish("", "")
 	}
+	return s.buildPinned(ctx, b, base, reference, digest, check.Stages)
+}
 
-	// The build: the context with the Containerfile pinned to the digest, and the host's certificate bundle lent as ca.crt (the course image
-	// has none: a step that reaches an HTTPS archive mounts it, as images/cpp20/Containerfile does, and it is not in the image).
-	pinned, err := containerfile.Pin(string(text), req.Image, pinnedRef)
+// buildPinned builds the context with the Containerfile pinned to the digest, and the host's certificate bundle lent as ca.crt (the course
+// image has none: a step that reaches an HTTPS archive mounts it, as images/cpp20/Containerfile does, and it is not in the image). What the
+// build made is checked before it is kept.
+func (s *Service) buildPinned(ctx context.Context, b *imageBuild, base ImageInfo, reference, digest string, stages int) (BuildResult, error) {
+	req := b.req
+	pinned, err := containerfile.Pin(b.text, req.Image, repository(reference)+"@"+digest)
 	if err != nil {
-		return finish(FailContainerfile, "the Containerfile is not accepted: "+err.Error())
+		return b.finish(FailContainerfile, "the Containerfile is not accepted: "+err.Error())
 	}
-	packed, err := repack(clean.Bytes(), pinned)
+	packed, err := repack(b.clean, pinned)
 	if err != nil {
 		return BuildResult{}, err
 	}
-	pending := pendingRepo + req.Exam + ":" + result.Hash
+	pending := pendingRepo + req.Exam + ":" + b.result.Hash
 	_ = s.rt.ImageRemove(ctx, pending)
 	defer func() {
 		bg, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		_ = s.rt.ImageRemove(bg, pending)
 	}()
-	fmt.Fprintf(log, "\nBuilding %s\n\n", result.Tag)
-	building, stop := context.WithTimeout(ctx, time.Duration(seconds)*buildSecond)
+	fmt.Fprintf(b.log, "\nBuilding %s\n\n", b.result.Tag)
+	building, stop := context.WithTimeout(ctx, time.Duration(b.seconds)*buildSecond)
 	err = s.rt.ImageBuild(building, ImageBuildSpec{Tag: pending, NoCache: req.Rebuild, MemoryBytes: int64(s.cfg.BuildMemoryMB) << 20, Labels: map[string]string{
-		LabelBuildExam: req.Exam, LabelBuildHash: result.Hash, LabelBuildBase: digest, LabelBuildImage: req.Image}}, packed, log)
+		LabelBuildExam: req.Exam, LabelBuildHash: b.result.Hash, LabelBuildBase: digest, LabelBuildImage: req.Image}}, packed, b.log)
 	stop()
 	switch {
 	case err == nil:
 	case ctx.Err() != nil:
-		s.removeWorkingContainers(reference, check.Stages)
+		s.removeWorkingContainers(reference, stages)
 		return BuildResult{}, ctx.Err()
 	case errors.Is(err, context.DeadlineExceeded):
-		s.removeWorkingContainers(reference, check.Stages)
-		return finish(FailTimeout, fmt.Sprintf("the build did not end in %d seconds and was stopped", seconds))
+		s.removeWorkingContainers(reference, stages)
+		return b.finish(FailTimeout, fmt.Sprintf("the build did not end in %d seconds and was stopped", b.seconds))
 	case errors.Is(err, ErrBuildFailed):
-		return finish(FailBuild, strings.TrimSpace(strings.TrimPrefix(err.Error(), ErrBuildFailed.Error()+": ")))
+		return b.finish(FailBuild, strings.TrimSpace(strings.TrimPrefix(err.Error(), ErrBuildFailed.Error()+": ")))
 	default:
 		return BuildResult{}, err
 	}
-
-	// What the build made is checked before it is kept.
-	built, err := s.rt.ImageInspect(ctx, pending)
-	if errors.Is(err, ErrNotFound) {
-		return finish(FailBuild, "the build ended without making an image")
-	}
-	if err != nil {
-		return BuildResult{}, err
-	}
-	if message := s.verifyImage(ctx, req, base, built, pending); message != "" {
-		return finish(FailVerify, message)
-	}
-	if err := s.rt.ImageTag(ctx, pending, result.Tag); err != nil {
-		return BuildResult{}, fmt.Errorf("naming the image: %w", err)
-	}
-	result.ImageID = built.ID
-	if existing, err := s.rt.ImageInspect(ctx, result.Tag); err == nil && existing.ID != built.ID {
-		return BuildResult{}, fmt.Errorf("naming the image: %s is a different image", result.Tag)
-	}
-	fmt.Fprintf(log, "\nVerified: made from %s, user %s, the agent is the course image's. Tagged %s (image %s).\n", req.Image, built.User, result.Tag, built.ID)
-	return finish("", "")
+	return b.keep(ctx, pending, func(built ImageInfo) string { return s.verifyImage(ctx, req, base, built, pending) },
+		func(built ImageInfo) string {
+			return fmt.Sprintf("made from %s, user %s, the agent is the course image's.", req.Image, built.User)
+		})
 }
 
 // verifyImage says what is wrong with a built image, or "" when it is what the course image's contract needs (decision P7-8): it is made from
