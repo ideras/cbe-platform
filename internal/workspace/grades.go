@@ -59,6 +59,25 @@ func (s *Service) GradesCSV(ctx context.Context, examID string) ([]byte, error) 
 		return nil, err
 	}
 	todos := exam.Document.Content.Todos
+	examMax := examPoints(todos)
+	var out bytes.Buffer
+	out.WriteString("\xef\xbb\xbf")
+	writer := csv.NewWriter(&out)
+	writer.UseCRLF = true
+	if err := writer.Write(gradeSheetHeader(todos)); err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if err := writer.Write(gradeSheetLine(row, todos, examMax)); err != nil {
+			return nil, err
+		}
+	}
+	writer.Flush()
+	return out.Bytes(), writer.Error()
+}
+
+// examPoints is what the exam's TODO items are worth together, or nil when none has points.
+func examPoints(todos []Todo) *float64 {
 	var examMax *float64
 	for _, todo := range todos {
 		if todo.Points != nil {
@@ -68,10 +87,12 @@ func (s *Service) GradesCSV(ctx context.Context, examID string) ([]byte, error) 
 			*examMax += *todo.Points
 		}
 	}
-	var out bytes.Buffer
-	out.WriteString("\xef\xbb\xbf")
-	writer := csv.NewWriter(&out)
-	writer.UseCRLF = true
+	return examMax
+}
+
+// gradeSheetHeader is the sheet's first line: the student, the grade, a column for each TODO item (with what it is worth, when it
+// has points), and the submission.
+func gradeSheetHeader(todos []Todo) []string {
 	header := []string{"account_number", "name", "email", "status", "points", "advisory_points", "max_points"}
 	for _, todo := range todos {
 		if todo.Points != nil {
@@ -80,58 +101,54 @@ func (s *Service) GradesCSV(ctx context.Context, examID string) ([]byte, error) 
 			header = append(header, todo.ID)
 		}
 	}
-	header = append(header, "todos_ticked_by_student", "submitted", "final_submission", "last_submission_at", "graded_at")
-	if err := writer.Write(header); err != nil {
-		return nil, err
+	return append(header, "todos_ticked_by_student", "submitted", "final_submission", "last_submission_at", "graded_at")
+}
+
+// gradeSheetLine is one student's line. Points are filled only for a grading that is done: in points when it is confirmed, in
+// advisory_points when it is not, and in the TODO items' columns from the same run.
+func gradeSheetLine(row GradeSheetRow, todos []Todo, examMax *float64) []string {
+	cells := []string{sheetCell(row.Account), sheetCell(row.Name), sheetCell(row.Email), gradeStatus(row), "", "", ""}
+	if examMax != nil {
+		cells[6] = number(*examMax)
 	}
-	for _, row := range rows {
-		cells := []string{sheetCell(row.Account), sheetCell(row.Name), sheetCell(row.Email), gradeStatus(row), "", "", ""}
-		if examMax != nil {
-			cells[6] = number(*examMax)
-		}
-		graded := row.Grade != nil && row.Grade.State == GradingDone
-		if graded && row.Grade.Points != nil {
-			if row.Grade.Confirmed {
-				cells[4] = number(*row.Grade.Points)
-			} else {
-				cells[5] = number(*row.Grade.Points)
-			}
-		}
-		results := map[string]GradingResult{}
-		for _, result := range row.Results {
-			if result.Known {
-				results[result.TodoID] = result
-			}
-		}
-		for _, todo := range todos {
-			cell := ""
-			if result, found := results[todo.ID]; graded && found {
-				cell = number(result.Points)
-			}
-			cells = append(cells, cell)
-		}
-		yes := func(value bool) string {
-			if value {
-				return "yes"
-			}
-			return "no"
-		}
-		last, at := "", ""
-		if row.LastSubmission != nil {
-			last = row.LastSubmission.UTC().Format(time.RFC3339)
-		}
-		if graded {
-			at = row.Grade.At.UTC().Format(time.RFC3339)
-		}
-		ticked := ""
-		if row.SessionID != "" {
-			ticked = strconv.Itoa(row.Ticked)
-		}
-		cells = append(cells, ticked, yes(row.Submissions > 0), yes(row.Final), last, at)
-		if err := writer.Write(cells); err != nil {
-			return nil, err
+	graded := row.Grade != nil && row.Grade.State == GradingDone
+	if graded && row.Grade.Points != nil {
+		if row.Grade.Confirmed {
+			cells[4] = number(*row.Grade.Points)
+		} else {
+			cells[5] = number(*row.Grade.Points)
 		}
 	}
-	writer.Flush()
-	return out.Bytes(), writer.Error()
+	results := map[string]GradingResult{}
+	for _, result := range row.Results {
+		if result.Known {
+			results[result.TodoID] = result
+		}
+	}
+	for _, todo := range todos {
+		cell := ""
+		if result, found := results[todo.ID]; graded && found {
+			cell = number(result.Points)
+		}
+		cells = append(cells, cell)
+	}
+	last, at := "", ""
+	if row.LastSubmission != nil {
+		last = row.LastSubmission.UTC().Format(time.RFC3339)
+	}
+	if graded {
+		at = row.Grade.At.UTC().Format(time.RFC3339)
+	}
+	ticked := ""
+	if row.SessionID != "" {
+		ticked = strconv.Itoa(row.Ticked)
+	}
+	return append(cells, ticked, yesNo(row.Submissions > 0), yesNo(row.Final), last, at)
+}
+
+func yesNo(value bool) string {
+	if value {
+		return "yes"
+	}
+	return "no"
 }

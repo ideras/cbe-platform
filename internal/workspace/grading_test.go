@@ -171,6 +171,12 @@ func (r *memRepo) RecordEvent(_ context.Context, _ string, kind string, _ time.T
 // graderRig has n students, each with a submission of one file naming them, and an exam with a grading bundle.
 func graderRig(t *testing.T, n, parallel int) (*workspace.Grader, *memRepo, *workspacetest.Runner) {
 	t.Helper()
+	return graderRigOver(t, n, parallel, nil)
+}
+
+// graderRigOver is graderRig with the repository the grader uses made by over from the memRepo, or the memRepo itself when over is nil.
+func graderRigOver(t *testing.T, n, parallel int, over func(*memRepo) workspace.Repository) (*workspace.Grader, *memRepo, *workspacetest.Runner) {
+	t.Helper()
 	dir := t.TempDir()
 	runnerFake := workspacetest.New(dir)
 	t.Cleanup(runnerFake.Close)
@@ -204,7 +210,11 @@ func graderRig(t *testing.T, n, parallel int) (*workspace.Grader, *memRepo, *wor
 		}
 		repo.submissions[session] = []workspace.SubmissionRecord{{ID: int64(i + 1), SessionID: session, Kind: workspace.SubmissionSubmit, SubmittedAt: time.Now(), ManifestHash: manifestHash, Files: 1}}
 	}
-	manager := workspace.NewManager(workspace.Options{Repo: repo, Runner: runnerFake, Blobs: blobs})
+	var used workspace.Repository = repo
+	if over != nil {
+		used = over(repo)
+	}
+	manager := workspace.NewManager(workspace.Options{Repo: used, Runner: runnerFake, Blobs: blobs})
 	t.Cleanup(manager.Close)
 	return workspace.NewGrader(manager, workspace.GraderOptions{Parallel: parallel, DefaultTimeout: time.Minute}), repo, runnerFake
 }
