@@ -220,30 +220,12 @@ func (s *Service) DownloadSubmissions(examID, folderName string, replace, confir
 // DownloadProgress while it runs.
 func (s *Service) DownloadSubmissionsWithMode(examID, folderName, mode string, replace, confirmed bool) (DownloadResult, error) {
 	examID, folderName = strings.TrimSpace(examID), strings.TrimSpace(folderName)
-	if mode != FormatComplete && mode != FormatAnswersOnly {
-		return DownloadResult{}, errors.New("Unknown download format; nothing was sent.")
+	if err := downloadRequestProblem(examID, folderName, mode, confirmed); err != nil {
+		return DownloadResult{}, err
 	}
-	if !confirmed {
-		return DownloadResult{}, errors.New("Explicit confirmation is required; nothing was sent.")
-	}
-	if !validID(examID) {
-		return DownloadResult{}, errors.New("Invalid exam selection; nothing was sent.")
-	}
-	if problem := downloadFolderProblem(folderName); problem != "" {
-		return DownloadResult{}, errors.New(problem)
-	}
-	s.mu.Lock()
-	listed := false
-	for _, exam := range s.view.Catalog.Exams {
-		listed = listed || exam.ID == examID
-	}
-	parent := s.downloadParent
-	s.mu.Unlock()
-	if !listed {
-		return DownloadResult{}, errors.New("That exam is not on the server's list; nothing was sent. Look at the exam list again.")
-	}
-	if parent == "" {
-		return DownloadResult{}, errors.New("Choose a folder for the download first.")
+	parent, err := s.listedDownloadParent(examID)
+	if err != nil {
+		return DownloadResult{}, err
 	}
 	ctx, base, token, err := s.beginAdmin()
 	if err != nil {
@@ -263,8 +245,7 @@ func (s *Service) DownloadSubmissionsWithMode(examID, folderName, mode string, r
 	if err != nil {
 		return DownloadResult{}, err
 	}
-	students := downloadStudents(roster)
-	names := studentFileNames(students)
+	names := studentFileNames(downloadStudents(roster))
 	folder := filepath.Join(parent, folderName)
 	existing, exists, err := existingDownloadFiles(folder, names)
 	if err != nil {
@@ -276,89 +257,164 @@ func (s *Service) DownloadSubmissionsWithMode(examID, folderName, mode string, r
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		return DownloadResult{}, errors.New("Cannot create the download folder.")
 	}
-	total, done := 0, 0
+	started = true
+	run := &submissionDownload{s: s, ctx: ctx, base: base, token: token, examID: examID, mode: mode, detail: detail, roster: roster, names: names, folder: folder,
+		total: finishedCount(roster), outcomes: map[string]exportOutcome{},
+		result: DownloadResult{Folder: folder, FolderName: folderName, Format: mode, Files: []string{}, Skipped: []DownloadSkipped{}, Failed: []DownloadFailure{}, Warnings: []string{}}}
+	s.setDownloadProgress(DownloadProgress{Running: true, Total: run.total})
+	defer func() { s.setDownloadProgress(DownloadProgress{Total: run.total, Done: run.done}) }()
+	run.now = time.Now()
+	run.writeStudents()
+	run.writeIndex()
+	return run.result, nil
+}
+
+// downloadRequestProblem refuses a download whose format, confirmation, exam or folder name is wrong, before the server is
+// asked anything.
+func downloadRequestProblem(examID, folderName, mode string, confirmed bool) error {
+	if mode != FormatComplete && mode != FormatAnswersOnly {
+		return errors.New("Unknown download format; nothing was sent.")
+	}
+	if !confirmed {
+		return errors.New("Explicit confirmation is required; nothing was sent.")
+	}
+	if !validID(examID) {
+		return errors.New("Invalid exam selection; nothing was sent.")
+	}
+	if problem := downloadFolderProblem(folderName); problem != "" {
+		return errors.New(problem)
+	}
+	return nil
+}
+
+// listedDownloadParent is the parent folder chosen with ChooseDownloadFolder, once the exam is known to be on the server's
+// list.
+func (s *Service) listedDownloadParent(examID string) (string, error) {
+	s.mu.Lock()
+	listed := false
+	for _, exam := range s.view.Catalog.Exams {
+		listed = listed || exam.ID == examID
+	}
+	parent := s.downloadParent
+	s.mu.Unlock()
+	if !listed {
+		return "", errors.New("That exam is not on the server's list; nothing was sent. Look at the exam list again.")
+	}
+	if parent == "" {
+		return "", errors.New("Choose a folder for the download first.")
+	}
+	return parent, nil
+}
+
+// finishedCount is how many students have a file to download: those whose session is final.
+func finishedCount(roster Roster) int {
+	total := 0
 	for _, session := range roster.Sessions {
 		if session.Final != nil {
 			total++
 		}
 	}
-	started = true
-	s.setDownloadProgress(DownloadProgress{Running: true, Total: total})
-	defer func() { s.setDownloadProgress(DownloadProgress{Total: total, Done: done}) }()
-	now := time.Now()
-	result := DownloadResult{Folder: folder, FolderName: folderName, Format: mode, Files: []string{}, Skipped: []DownloadSkipped{}, Failed: []DownloadFailure{}, Warnings: []string{}}
-	fellBack := false
-	// What happened to each finished student's file in this run, by account number: the answers-only index lists only files it
-	// wrote, and names the fields that need the instructor's attention.
-	outcomes := map[string]exportOutcome{}
-	fail := func(session Session, message string) {
-		result.Failed = append(result.Failed, DownloadFailure{StudentName: session.Name, AccountNumber: session.Account, Error: message})
-		outcomes[session.Account] = exportOutcome{failure: message}
-		done++
-	}
-	for _, session := range roster.Sessions {
+	return total
+}
+
+// submissionDownload is one run of DownloadSubmissionsWithMode once its folder exists: what it read from the server, and what
+// it has written so far.
+type submissionDownload struct {
+	s            *Service
+	ctx          context.Context
+	base, token  string
+	examID, mode string
+	detail       examDetail
+	roster       Roster
+	names        map[string]string
+	folder       string
+	now          time.Time
+	total, done  int
+	result       DownloadResult
+	// fellBack is set once the result warns that the stored Markdown no longer matches; the warning is given once.
+	fellBack bool
+	// outcomes is what happened to each finished student's file in this run, by account number: the answers-only index lists
+	// only files it wrote, and names the fields that need the instructor's attention.
+	outcomes map[string]exportOutcome
+}
+
+// writeStudents writes the file of every finished student, lists the others as skipped, and makes the folder the one Open
+// folder opens once it holds a student's file.
+func (d *submissionDownload) writeStudents() {
+	for _, session := range d.roster.Sessions {
 		if session.Final == nil {
-			result.Skipped = append(result.Skipped, DownloadSkipped{StudentName: session.Name, AccountNumber: session.Account, Status: unfinishedState(session)})
+			d.result.Skipped = append(d.result.Skipped, DownloadSkipped{StudentName: session.Name, AccountNumber: session.Account, Status: unfinishedState(session)})
 			continue
 		}
-		s.setDownloadProgress(DownloadProgress{Running: true, Total: total, Done: done, Current: session.Name})
-		sub, err := readSubmission(ctx, s, base, token, session.ID)
-		if err != nil {
-			fail(session, err.Error())
-			continue
+		d.s.setDownloadProgress(DownloadProgress{Running: true, Total: d.total, Done: d.done, Current: session.Name})
+		if message := d.writeStudent(session); message != "" {
+			d.result.Failed = append(d.result.Failed, DownloadFailure{StudentName: session.Name, AccountNumber: session.Account, Error: message})
+			d.outcomes[session.Account] = exportOutcome{failure: message}
 		}
-		if sub.SessionID != session.ID || sub.ExamID != examID || !sub.Final || sub.SubmittedAt == nil || sub.Version == nil {
-			fail(session, "The server's submission is incomplete.")
-			continue
-		}
-		name := names[sub.AccountNumber]
-		if name == "" {
-			name = normalizeFileName(sub.StudentName, sub.AccountNumber) + ".md"
-		}
-		var data []byte
-		var reason string
-		var fieldWarnings []examdoc.AnswersOnlyWarning
-		if mode == FormatAnswersOnly {
-			data, fieldWarnings, err = renderAnswersOnly(detail, sub, now)
-		} else {
-			data, reason, err = renderSubmission(detail, sub, session.Locks, now)
-		}
-		if err != nil {
-			fail(session, err.Error())
-			continue
-		}
-		if reason != "" && !fellBack {
-			fellBack = true
-			result.Warnings = append(result.Warnings, fmt.Sprintf("This exam's stored Markdown no longer matches its stored answers (%s); its files list the answers without the questions.", reason))
-		}
-		if err := writePrivateFile(filepath.Join(folder, name), data); err != nil {
-			fail(session, "Cannot write the file.")
-			continue
-		}
-		outcomes[session.Account] = exportOutcome{written: true, warnings: fieldWarnings}
-		result.Files = append(result.Files, name)
-		done++
+		d.done++
 	}
 	// Open folder is for the folder that holds students' files. A download that wrote none (nobody finished, or every one
 	// failed) leaves the folder of the earlier download in place.
-	if len(result.Files) > 0 {
-		s.mu.Lock()
-		s.downloadFolder = folder
-		s.mu.Unlock()
+	if len(d.result.Files) > 0 {
+		d.s.mu.Lock()
+		d.s.downloadFolder = d.folder
+		d.s.mu.Unlock()
 	}
+}
+
+// writeStudent fetches, renders and writes one finished student's file. It returns why the file was not written, or "".
+func (d *submissionDownload) writeStudent(session Session) string {
+	sub, err := readSubmission(d.ctx, d.s, d.base, d.token, session.ID)
+	if err != nil {
+		return err.Error()
+	}
+	if sub.SessionID != session.ID || sub.ExamID != d.examID || !sub.Final || sub.SubmittedAt == nil || sub.Version == nil {
+		return "The server's submission is incomplete."
+	}
+	name := d.names[sub.AccountNumber]
+	if name == "" {
+		name = normalizeFileName(sub.StudentName, sub.AccountNumber) + ".md"
+	}
+	data, fieldWarnings, err := d.render(sub, session.Locks)
+	if err != nil {
+		return err.Error()
+	}
+	if err := writePrivateFile(filepath.Join(d.folder, name), data); err != nil {
+		return "Cannot write the file."
+	}
+	d.outcomes[session.Account] = exportOutcome{written: true, warnings: fieldWarnings}
+	d.result.Files = append(d.result.Files, name)
+	return ""
+}
+
+// render is a student's file in the download's format. A complete file that had to leave the questions out warns once.
+func (d *submissionDownload) render(sub submission, locks []LockRecord) ([]byte, []examdoc.AnswersOnlyWarning, error) {
+	if d.mode == FormatAnswersOnly {
+		return renderAnswersOnly(d.detail, sub, d.now)
+	}
+	data, reason, err := renderSubmission(d.detail, sub, locks, d.now)
+	if err == nil && reason != "" && !d.fellBack {
+		d.fellBack = true
+		d.result.Warnings = append(d.result.Warnings, fmt.Sprintf("This exam's stored Markdown no longer matches its stored answers (%s); its files list the answers without the questions.", reason))
+	}
+	return data, nil, err
+}
+
+// writeIndex writes _index.md in the download's format; failing to is reported as a failed file.
+func (d *submissionDownload) writeIndex() {
 	var index []byte
-	if mode == FormatAnswersOnly {
-		result.Warnings = append(result.Warnings, answersOnlyWarnings(roster, outcomes)...)
-		index, err = renderAnswersOnlyIndex(detail, roster, names, outcomes, now)
+	var err error
+	if d.mode == FormatAnswersOnly {
+		d.result.Warnings = append(d.result.Warnings, answersOnlyWarnings(d.roster, d.outcomes)...)
+		index, err = renderAnswersOnlyIndex(d.detail, d.roster, d.names, d.outcomes, d.now)
 	} else {
-		index, err = renderIndex(detail, roster, names, now)
+		index, err = renderIndex(d.detail, d.roster, d.names, d.now)
 	}
 	if err != nil {
-		result.Failed = append(result.Failed, DownloadFailure{StudentName: indexFileName, Error: err.Error()})
-	} else if err := writePrivateFile(filepath.Join(folder, indexFileName), index); err != nil {
-		result.Failed = append(result.Failed, DownloadFailure{StudentName: indexFileName, Error: "Cannot write the file."})
+		d.result.Failed = append(d.result.Failed, DownloadFailure{StudentName: indexFileName, Error: err.Error()})
+	} else if err := writePrivateFile(filepath.Join(d.folder, indexFileName), index); err != nil {
+		d.result.Failed = append(d.result.Failed, DownloadFailure{StudentName: indexFileName, Error: "Cannot write the file."})
 	}
-	return result, nil
 }
 
 // downloadFolderProblem says what is wrong with a proctor-chosen output folder name, or "" when it is a safe single path
@@ -657,41 +713,40 @@ func renderIndex(detail examDetail, roster Roster, names map[string]string, now 
 // answers-only one (answersOnly) links a file only when outcomes say this run wrote it, adds a column saying what happened to
 // each file, and lists the fields that need a look.
 func buildIndex(detail examDetail, roster Roster, names map[string]string, answersOnly bool, outcomes map[string]exportOutcome, now time.Time) ([]byte, error) {
-	type row struct {
-		name, key, account, status, submitted, file, locks, export string
-		warnings                                                   []examdoc.AnswersOnlyWarning
-	}
-	rows := []row{}
-	for _, session := range roster.Sessions {
-		entry := row{name: session.Name, account: session.Account, submitted: "—", export: "—"}
-		switch {
-		case session.Final != nil:
-			entry.status = indexStatus(session.Final.Reason)
-			entry.submitted = localStamp(session.Final.SubmittedAt)
-			entry.locks = lockSummary(session.Locks)
-			if !answersOnly {
-				entry.file = names[session.Account]
-				break
-			}
-			switch outcome := outcomes[session.Account]; {
-			case outcome.written:
-				entry.export, entry.file, entry.warnings = "written", names[session.Account], outcome.warnings
-			case outcome.failure != "":
-				entry.export = "failed: " + outcome.failure
-			default:
-				entry.export = "not written"
-			}
-		case unfinishedState(session) == "finishing":
-			entry.status = "still finishing"
-			entry.export = "skipped"
-		default:
-			entry.status = "still working"
-			entry.export = "skipped"
+	rows := indexRows(roster, names, answersOnly, outcomes)
+	var out strings.Builder
+	writeIndexHeading(&out, detail, roster, answersOnly, now)
+	for _, entry := range rows {
+		link := "—"
+		if entry.file != "" {
+			link = "[" + entry.file + "](" + entry.file + ")"
 		}
-		rows = append(rows, entry)
+		if answersOnly {
+			fmt.Fprintf(&out, "| %s | %s | %s | %s | %s | %s | %s |\n", tableCell(entry.name), tableCell(entry.account), tableCell(entry.status), tableCell(entry.submitted), tableCell(entry.locks), tableCell(entry.export), link)
+		} else {
+			fmt.Fprintf(&out, "| %s | %s | %s | %s | %s | %s |\n", tableCell(entry.name), tableCell(entry.account), tableCell(entry.status), tableCell(entry.submitted), tableCell(entry.locks), link)
+		}
+	}
+	if answersOnly {
+		writeFieldsToCheck(&out, rows)
+	}
+	return []byte(out.String()), nil
+}
+
+// indexRow is one student's row of the checklist.
+type indexRow struct {
+	name, key, account, status, submitted, file, locks, export string
+	warnings                                                   []examdoc.AnswersOnlyWarning
+}
+
+// indexRows is a row for every student with a session and for every one who never logged in, in name order.
+func indexRows(roster Roster, names map[string]string, answersOnly bool, outcomes map[string]exportOutcome) []indexRow {
+	rows := []indexRow{}
+	for _, session := range roster.Sessions {
+		rows = append(rows, sessionIndexRow(session, names, answersOnly, outcomes))
 	}
 	for _, student := range roster.Missing {
-		rows = append(rows, row{name: student.Name, account: student.Account, status: "never logged in", submitted: "—", export: "—"})
+		rows = append(rows, indexRow{name: student.Name, account: student.Account, status: "never logged in", submitted: "—", export: "—"})
 	}
 	for i := range rows {
 		rows[i].key = nameSortKey(rows[i].name)
@@ -705,7 +760,43 @@ func buildIndex(detail examDetail, roster Roster, names map[string]string, answe
 		}
 		return rows[i].account < rows[j].account
 	})
-	var out strings.Builder
+	return rows
+}
+
+// sessionIndexRow is the row of a student with a session. A finished student's file is linked by a complete download, and
+// by an answers-only one only when this run wrote it.
+func sessionIndexRow(session Session, names map[string]string, answersOnly bool, outcomes map[string]exportOutcome) indexRow {
+	entry := indexRow{name: session.Name, account: session.Account, submitted: "—", export: "—"}
+	switch {
+	case session.Final != nil:
+		entry.status = indexStatus(session.Final.Reason)
+		entry.submitted = localStamp(session.Final.SubmittedAt)
+		entry.locks = lockSummary(session.Locks)
+		if !answersOnly {
+			entry.file = names[session.Account]
+			break
+		}
+		switch outcome := outcomes[session.Account]; {
+		case outcome.written:
+			entry.export, entry.file, entry.warnings = "written", names[session.Account], outcome.warnings
+		case outcome.failure != "":
+			entry.export = "failed: " + outcome.failure
+		default:
+			entry.export = "not written"
+		}
+	case unfinishedState(session) == "finishing":
+		entry.status = "still finishing"
+		entry.export = "skipped"
+	default:
+		entry.status = "still working"
+		entry.export = "skipped"
+	}
+	return entry
+}
+
+// writeIndexHeading writes the checklist's front matter, the exam's end times, what the checklist holds and its table's
+// header.
+func writeIndexHeading(out *strings.Builder, detail examDetail, roster Roster, answersOnly bool, now time.Time) {
 	if answersOnly {
 		out.WriteString(answersOnlyIndexHeader(detail, now))
 	} else {
@@ -713,11 +804,11 @@ func buildIndex(detail examDetail, roster Roster, names map[string]string, answe
 	}
 	out.WriteString("\n\n")
 	if detail.EndsAt != nil {
-		fmt.Fprintf(&out, "Exam end time: %s.\n\n", localStamp(*detail.EndsAt))
+		fmt.Fprintf(out, "Exam end time: %s.\n\n", localStamp(*detail.EndsAt))
 	}
 	for _, session := range roster.Sessions {
 		if session.EndsAt != nil && (detail.EndsAt == nil || !session.EndsAt.Equal(*detail.EndsAt)) {
-			fmt.Fprintf(&out, "Exam end time for %s: %s (at submission).\n\n", tableCell(session.Account), localStamp(*session.EndsAt))
+			fmt.Fprintf(out, "Exam end time for %s: %s (at submission).\n\n", tableCell(session.Account), localStamp(*session.EndsAt))
 		}
 	}
 	out.WriteString("Students of " + tableCell(detail.ClassName) + " in " + tableCell(detail.Title) + ", in name order. ")
@@ -732,35 +823,26 @@ func buildIndex(detail examDetail, roster Roster, names map[string]string, answe
 		out.WriteString("| Student | Account | Status | Submitted | Locks | File |\n")
 		out.WriteString("|---------|---------|--------|-----------|-------|------|\n")
 	}
+}
+
+// writeFieldsToCheck lists, after an answers-only checklist, the students whose fields have no saved value or whose saved
+// answers match no field.
+func writeFieldsToCheck(out *strings.Builder, rows []indexRow) {
+	header := false
 	for _, entry := range rows {
-		link := "—"
-		if entry.file != "" {
-			link = "[" + entry.file + "](" + entry.file + ")"
+		missing, unmapped := exportNotes(entry.warnings)
+		if missing == "" && unmapped == "" {
+			continue
 		}
-		if answersOnly {
-			fmt.Fprintf(&out, "| %s | %s | %s | %s | %s | %s | %s |\n", tableCell(entry.name), tableCell(entry.account), tableCell(entry.status), tableCell(entry.submitted), tableCell(entry.locks), tableCell(entry.export), link)
-		} else {
-			fmt.Fprintf(&out, "| %s | %s | %s | %s | %s | %s |\n", tableCell(entry.name), tableCell(entry.account), tableCell(entry.status), tableCell(entry.submitted), tableCell(entry.locks), link)
+		if !header {
+			out.WriteString("\n## Fields to check\n\n")
+			out.WriteString("Fields marked missing have no saved value: the snapshot does not say the student left them blank. Saved answers that match no field are kept in the student's file under Unmapped saved answers.\n\n")
+			out.WriteString("| Student | Account | Fields with no saved value | Saved keys that match no field |\n")
+			out.WriteString("|---------|---------|----------------------------|--------------------------------|\n")
+			header = true
 		}
+		fmt.Fprintf(out, "| %s | %s | %s | %s |\n", tableCell(entry.name), tableCell(entry.account), tableCell(missing), tableCell(unmapped))
 	}
-	if answersOnly {
-		header := false
-		for _, entry := range rows {
-			missing, unmapped := exportNotes(entry.warnings)
-			if missing == "" && unmapped == "" {
-				continue
-			}
-			if !header {
-				out.WriteString("\n## Fields to check\n\n")
-				out.WriteString("Fields marked missing have no saved value: the snapshot does not say the student left them blank. Saved answers that match no field are kept in the student's file under Unmapped saved answers.\n\n")
-				out.WriteString("| Student | Account | Fields with no saved value | Saved keys that match no field |\n")
-				out.WriteString("|---------|---------|----------------------------|--------------------------------|\n")
-				header = true
-			}
-			fmt.Fprintf(&out, "| %s | %s | %s | %s |\n", tableCell(entry.name), tableCell(entry.account), tableCell(missing), tableCell(unmapped))
-		}
-	}
-	return []byte(out.String()), nil
 }
 
 // lockSummary is what the checklist says about the locks of one exam: how many times, and why.
