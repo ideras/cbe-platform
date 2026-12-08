@@ -238,20 +238,30 @@ func (s Workspaces) LatestSnapshot(ctx context.Context, sessionID string) (works
 }
 
 func (s Workspaces) Snapshots(ctx context.Context, sessionID string) ([]workspace.SnapshotRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+snapshotColumns+` FROM workspace_snapshots WHERE session_id = ? ORDER BY snapshot_id`, sessionID)
+	return queryAll(ctx, s.db, scanSnapshot, `SELECT `+snapshotColumns+` FROM workspace_snapshots WHERE session_id = ? ORDER BY snapshot_id`, sessionID)
+}
+
+// queryAll runs query and scans each of its rows with scan, in order; no rows is a nil slice.
+func queryAll[T any](ctx context.Context, db querier, scan func(scanner) (T, error), query string, args ...any) ([]T, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []workspace.SnapshotRecord
+	var out []T
 	for rows.Next() {
-		snapshot, err := scanSnapshot(rows)
+		value, err := scan(rows)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, snapshot)
+		out = append(out, value)
 	}
 	return out, rows.Err()
+}
+
+// querier runs a query: a database or one of its transactions.
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
 func (s Workspaces) TouchSnapshot(ctx context.Context, sessionID string, now time.Time) error {

@@ -256,34 +256,12 @@ func (s *Store) ReplaceClassRoster(ctx context.Context, id string, students []do
 		if err != nil {
 			return err
 		}
-		inClass := make(map[string]bool, len(members))
-		for _, account := range members {
-			inClass[account] = true
+		if change.Added, err = storeRoster(ctx, tx, id, students, members); err != nil {
+			return err
 		}
-		inFile := make(map[string]bool, len(students))
-		for _, student := range students {
-			inFile[student.AccountNumber] = true
-			if _, err := tx.ExecContext(ctx, `INSERT INTO students (account_number, canvas_id, name, email, sis_user_id) VALUES (?, ?, ?, ?, ?)
-				ON CONFLICT(account_number) DO UPDATE SET canvas_id = excluded.canvas_id, name = excluded.name,
-				email = excluded.email, sis_user_id = excluded.sis_user_id`,
-				student.AccountNumber, student.CanvasID, student.Name, student.Email, student.SISUserID); err != nil {
-				return fmt.Errorf("store student: %w", err)
-			}
-			if !inClass[student.AccountNumber] {
-				if _, err := tx.ExecContext(ctx, `INSERT INTO class_students(class_id, account_number) VALUES (?, ?)`, id, student.AccountNumber); err != nil {
-					return fmt.Errorf("add student to class: %w", err)
-				}
-				change.Added++
-			}
-		}
-		var left []string
-		for _, account := range members {
-			if !inFile[account] {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM class_students WHERE class_id = ? AND account_number = ?`, id, account); err != nil {
-					return err
-				}
-				left = append(left, account)
-			}
+		left, err := removeLeavers(ctx, tx, id, members, students)
+		if err != nil {
+			return err
 		}
 		change.Removed = len(left)
 		change.Pruned, err = pruneStudents(ctx, tx, left)
@@ -293,4 +271,49 @@ func (s *Store) ReplaceClassRoster(ctx context.Context, id string, students []do
 		return domain.RosterReplacement{}, err
 	}
 	return change, nil
+}
+
+// storeRoster stores the students of a roster and adds to the class id those who are not among its members yet, and says
+// how many it added. People already known keep one record that the new data updates.
+func storeRoster(ctx context.Context, tx *sql.Tx, id string, students []domain.Student, members []string) (int, error) {
+	inClass := make(map[string]bool, len(members))
+	for _, account := range members {
+		inClass[account] = true
+	}
+	added := 0
+	for _, student := range students {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO students (account_number, canvas_id, name, email, sis_user_id) VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT(account_number) DO UPDATE SET canvas_id = excluded.canvas_id, name = excluded.name,
+			email = excluded.email, sis_user_id = excluded.sis_user_id`,
+			student.AccountNumber, student.CanvasID, student.Name, student.Email, student.SISUserID); err != nil {
+			return 0, fmt.Errorf("store student: %w", err)
+		}
+		if !inClass[student.AccountNumber] {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO class_students(class_id, account_number) VALUES (?, ?)`, id, student.AccountNumber); err != nil {
+				return 0, fmt.Errorf("add student to class: %w", err)
+			}
+			added++
+		}
+	}
+	return added, nil
+}
+
+// removeLeavers takes out of the class id the members who are not among students, and returns their accounts. They lose
+// their place in the class only.
+func removeLeavers(ctx context.Context, tx *sql.Tx, id string, members []string, students []domain.Student) ([]string, error) {
+	inFile := make(map[string]bool, len(students))
+	for _, student := range students {
+		inFile[student.AccountNumber] = true
+	}
+	var left []string
+	for _, account := range members {
+		if inFile[account] {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM class_students WHERE class_id = ? AND account_number = ?`, id, account); err != nil {
+			return nil, err
+		}
+		left = append(left, account)
+	}
+	return left, nil
 }

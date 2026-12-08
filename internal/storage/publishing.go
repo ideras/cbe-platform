@@ -93,17 +93,8 @@ func (t *publishTransaction) ListExams(ctx context.Context, now time.Time, limit
 		if exam.CreatedAt, err = time.Parse(time.RFC3339Nano, created); err != nil {
 			return nil, err
 		}
-		for _, field := range []struct {
-			src sql.NullString
-			dst **time.Time
-		}{{opens, &exam.OpensAt}, {closes, &exam.ClosesAt}, {ends, &exam.EndsAt}} {
-			if field.src.Valid {
-				t, err := time.Parse(time.RFC3339Nano, field.src.String)
-				if err != nil {
-					return nil, err
-				}
-				*field.dst = &t
-			}
+		if err := parseExamTimes(opens, closes, ends, &exam.OpensAt, &exam.ClosesAt, &exam.EndsAt); err != nil {
+			return nil, err
 		}
 		exams = append(exams, exam)
 	}

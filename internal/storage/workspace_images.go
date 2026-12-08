@@ -32,16 +32,7 @@ func (s Workspaces) CreateImageBuild(ctx context.Context, examID, bundleHash str
 }
 
 func (s Workspaces) StartImageBuild(ctx context.Context, id int64, now time.Time) error {
-	return s.withTx(ctx, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, `UPDATE workspace_image_builds SET state = 'running', started_at = ? WHERE build_id = ? AND state = 'queued'`, timestamp(now), id)
-		if err != nil {
-			return err
-		}
-		if n, _ := result.RowsAffected(); n == 0 {
-			return workspace.ErrNotFound
-		}
-		return nil
-	})
+	return s.startQueued(ctx, `UPDATE workspace_image_builds SET state = 'running', started_at = ? WHERE build_id = ? AND state = 'queued'`, id, now)
 }
 
 func (s Workspaces) FinishImageBuild(ctx context.Context, record workspace.ImageBuildRecord) error {
@@ -62,18 +53,8 @@ func (s Workspaces) FinishImageBuild(ctx context.Context, record workspace.Image
 }
 
 func (s Workspaces) InterruptImageBuilds(ctx context.Context, now time.Time) (int, error) {
-	var count int
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, `UPDATE workspace_image_builds SET state = 'failed', failure = ?, message = ?, finished_at = ? WHERE state IN ('queued', 'running')`,
-			workspace.BuildFailInterrupted, "the exam server stopped before this build ended; build the image again", timestamp(now))
-		if err != nil {
-			return err
-		}
-		n, _ := result.RowsAffected()
-		count = int(n)
-		return nil
-	})
-	return count, err
+	return s.failUnfinished(ctx, `UPDATE workspace_image_builds SET state = 'failed', failure = ?, message = ?, finished_at = ? WHERE state IN ('queued', 'running')`,
+		workspace.BuildFailInterrupted, "the exam server stopped before this build ended; build the image again", timestamp(now))
 }
 
 const imageBuildColumns = `build_id, exam_id, bundle_hash, state, rebuild, failure, message, cached, hash, image_id, base_name, base_digest, warnings, duration_ms, queued_at, started_at, finished_at`

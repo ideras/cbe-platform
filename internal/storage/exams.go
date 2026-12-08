@@ -227,17 +227,26 @@ func scanExam(row scanner) (domain.Exam, error) {
 	if exam.CreatedAt, err = time.Parse(time.RFC3339Nano, created); err != nil {
 		return exam, err
 	}
+	if err := parseExamTimes(opens, closes, ends, &exam.OpensAt, &exam.ClosesAt, &exam.EndsAt); err != nil {
+		return exam, err
+	}
+	return exam, nil
+}
+
+// parseExamTimes reads the times an exam opens, closes and ends, each of which may be stored or not, into the fields they go
+// in.
+func parseExamTimes(opens, closes, ends sql.NullString, opensAt, closesAt, endsAt **time.Time) error {
 	for _, field := range []struct {
 		src sql.NullString
 		dst **time.Time
-	}{{opens, &exam.OpensAt}, {closes, &exam.ClosesAt}, {ends, &exam.EndsAt}} {
+	}{{opens, opensAt}, {closes, closesAt}, {ends, endsAt}} {
 		if field.src.Valid {
 			t, err := time.Parse(time.RFC3339Nano, field.src.String)
 			if err != nil {
-				return exam, err
+				return err
 			}
 			*field.dst = &t
 		}
 	}
-	return exam, nil
+	return nil
 }
