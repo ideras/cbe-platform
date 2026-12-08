@@ -209,22 +209,39 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (Status, error)
 	// A container of this name without a note of ours (the runner stopped between the two) is taken over.
 	name := ContainerName(req.Exam, req.Session)
 	if found, err := s.rt.Inspect(ctx, name); err == nil && found.Labels[LabelManaged] == "1" && found.Labels[LabelSession] == req.Session {
-		m := meta{Session: req.Session, Exam: req.Exam, Name: name, Image: req.Image, Build: req.Build, Resources: resources, Seeded: found.State != StateCreated, CreatedAt: time.Now().UTC()}
-		if err := s.writeMeta(m); err != nil {
-			return Status{}, err
-		}
-		return s.statusLocked(ctx, m)
+		return s.takeOver(ctx, req, name, resources, found)
 	}
 	if err := s.checkImage(ctx, req.Exam, req.Build, reference); err != nil {
 		return Status{}, err
 	}
 	s.createMu.Lock()
 	defer s.createMu.Unlock()
-	if err := s.checkBudget(ctx, resources.MemoryMB); err != nil {
+	m, err := s.makeContainer(ctx, req, name, resources, reference)
+	if err != nil {
 		return Status{}, err
 	}
+	s.logger.Info("container created", "session", req.Session, "exam", req.Exam, "image", req.Image)
+	return s.statusLocked(ctx, m)
+}
+
+// takeOver writes the note of the session's container that the runner made but has no note of. The starter counts as put in once
+// the container has been started.
+func (s *Service) takeOver(ctx context.Context, req CreateRequest, name string, resources Resources, found Inspected) (Status, error) {
+	m := meta{Session: req.Session, Exam: req.Exam, Name: name, Image: req.Image, Build: req.Build, Resources: resources, Seeded: found.State != StateCreated, CreatedAt: time.Now().UTC()}
+	if err := s.writeMeta(m); err != nil {
+		return Status{}, err
+	}
+	return s.statusLocked(ctx, m)
+}
+
+// makeContainer makes the session's container, not started, if the runner has the memory for it: the folder of /work with its quota,
+// the folder of the agent's socket, the container and its note. When a step fails, what it made is removed. createMu is held.
+func (s *Service) makeContainer(ctx context.Context, req CreateRequest, name string, resources Resources, reference string) (meta, error) {
+	if err := s.checkBudget(ctx, resources.MemoryMB); err != nil {
+		return meta{}, err
+	}
 	if _, err := s.quota.Create(req.Session, resources.DiskMB, s.cfg.Inodes); err != nil {
-		return Status{}, fmt.Errorf("the /work folder: %w", err)
+		return meta{}, fmt.Errorf("the /work folder: %w", err)
 	}
 	cleanup := func() {
 		_ = os.RemoveAll(s.runDir(req.Session))
@@ -233,25 +250,24 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (Status, error)
 	run := s.runDir(req.Session)
 	if err := os.MkdirAll(run, 0o777); err != nil {
 		cleanup()
-		return Status{}, err
+		return meta{}, err
 	}
 	// The student's agent creates its socket here, so the folder must be open to uid 1000 (mapped); its parent, RunRoot, is private.
 	if err := os.Chmod(run, 0o777); err != nil {
 		cleanup()
-		return Status{}, err
+		return meta{}, err
 	}
 	if _, err := s.rt.Create(ctx, BuildSpec(s.cfg, req, resources, reference)); err != nil {
 		cleanup()
-		return Status{}, fmt.Errorf("the container: %w", err)
+		return meta{}, fmt.Errorf("the container: %w", err)
 	}
 	m := meta{Session: req.Session, Exam: req.Exam, Name: name, Image: req.Image, Build: req.Build, Resources: resources, CreatedAt: time.Now().UTC()}
 	if err := s.writeMeta(m); err != nil {
 		_ = s.rt.Remove(ctx, name)
 		cleanup()
-		return Status{}, err
+		return meta{}, err
 	}
-	s.logger.Info("container created", "session", req.Session, "exam", req.Exam, "image", req.Image)
-	return s.statusLocked(ctx, m)
+	return m, nil
 }
 
 // Seed is container.seed: it puts the exam's starter bundle into /work, once, before the container first starts. It is not in the

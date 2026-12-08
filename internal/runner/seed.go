@@ -43,75 +43,95 @@ const maxSkippedNames = 20
 // link that leaves /work, a name with a control character, a device file) is left out and named, instead of making the whole archive
 // unusable; the size and the file count are still limits. A strict pass refuses the archive at the first such entry.
 func sanitize(r io.Reader, w io.Writer, limits sanitizeLimits, lenient bool) (int, []string, error) {
-	in := tar.NewReader(r)
-	out := tar.NewWriter(w)
-	files := 0
-	var total int64
-	var skipped []string
-	left := func(name string) {
-		if len(skipped) < maxSkippedNames {
-			skipped = append(skipped, name)
-		}
-	}
+	s := &sanitizer{in: tar.NewReader(r), out: tar.NewWriter(w), limits: limits, lenient: lenient}
 	for {
-		header, err := in.Next()
+		header, err := s.in.Next()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return files, skipped, fmt.Errorf("%w: the %s is not a tar archive: %v", ErrBadRequest, limits.what, err)
+			return s.files, s.skipped, fmt.Errorf("%w: the %s is not a tar archive: %v", ErrBadRequest, limits.what, err)
 		}
-		name := strings.TrimSuffix(header.Name, "/")
-		if err := checkSeedName(name); err != nil {
-			if lenient {
-				left(name)
-				continue
-			}
-			return files, skipped, err
-		}
-		clean := &tar.Header{Name: name, ModTime: header.ModTime.UTC().Truncate(1e9), Uid: StudentUID, Gid: StudentGID, Format: tar.FormatPAX}
-		switch header.Typeflag {
-		case tar.TypeDir:
-			clean.Typeflag, clean.Name, clean.Mode = tar.TypeDir, name+"/", 0o755
-		case tar.TypeReg:
-			files++
-			if total += header.Size; total > limits.bytes || header.Size < 0 {
-				return files, skipped, badRequest("the %s holds more than %d MiB", limits.what, limits.bytes>>20)
-			}
-			clean.Typeflag, clean.Size, clean.Mode = tar.TypeReg, header.Size, 0o644
-			if header.Mode&0o111 != 0 {
-				clean.Mode = 0o755
-			}
-		case tar.TypeSymlink:
-			if err := checkSeedLink(name, header.Linkname); err != nil {
-				if lenient {
-					left(name)
-					continue
-				}
-				return files, skipped, err
-			}
-			files++
-			clean.Typeflag, clean.Linkname, clean.Mode = tar.TypeSymlink, header.Linkname, 0o777
-		default:
-			if lenient {
-				left(name)
-				continue
-			}
-			return files, skipped, badRequest("%s: a %s may hold only folders, files and links (this is type %q)", name, limits.what, string(header.Typeflag))
-		}
-		if files > limits.files {
-			return files, skipped, badRequest("the %s holds more than %d files", limits.what, limits.files)
-		}
-		if err := out.WriteHeader(clean); err != nil {
-			return files, skipped, err
-		}
-		if clean.Typeflag == tar.TypeReg {
-			if n, err := io.CopyN(out, in, header.Size); err != nil || n != header.Size {
-				return files, skipped, badRequest("%s: the %s ends in the middle of a file", name, limits.what)
-			}
+		if err := s.copyEntry(header); err != nil {
+			return s.files, s.skipped, err
 		}
 	}
-	return files, skipped, out.Close()
+	return s.files, s.skipped, s.out.Close()
+}
+
+// sanitizer is one pass of sanitize: what it reads and writes, and how many files and bytes it has kept and which entries it left out.
+type sanitizer struct {
+	in      *tar.Reader
+	out     *tar.Writer
+	limits  sanitizeLimits
+	lenient bool
+	files   int
+	total   int64
+	skipped []string
+}
+
+// copyEntry writes the entry as a container may be given it, leaves it out, or refuses the archive.
+func (s *sanitizer) copyEntry(header *tar.Header) error {
+	clean, err := s.clean(header)
+	if clean == nil || err != nil {
+		return err
+	}
+	if s.files > s.limits.files {
+		return badRequest("the %s holds more than %d files", s.limits.what, s.limits.files)
+	}
+	if err := s.out.WriteHeader(clean); err != nil {
+		return err
+	}
+	if clean.Typeflag == tar.TypeReg {
+		if n, err := io.CopyN(s.out, s.in, header.Size); err != nil || n != header.Size {
+			return badRequest("%s: the %s ends in the middle of a file", clean.Name, s.limits.what)
+		}
+	}
+	return nil
+}
+
+// clean is the header the entry is written with: the student's, with the mode a container needs. It is nil when the entry is left
+// out, and an error when the archive is refused.
+func (s *sanitizer) clean(header *tar.Header) (*tar.Header, error) {
+	name := strings.TrimSuffix(header.Name, "/")
+	if err := checkSeedName(name); err != nil {
+		return nil, s.leaveOut(name, err)
+	}
+	clean := &tar.Header{Name: name, ModTime: header.ModTime.UTC().Truncate(1e9), Uid: StudentUID, Gid: StudentGID, Format: tar.FormatPAX}
+	switch header.Typeflag {
+	case tar.TypeDir:
+		clean.Typeflag, clean.Name, clean.Mode = tar.TypeDir, name+"/", 0o755
+	case tar.TypeReg:
+		s.files++
+		if s.total += header.Size; s.total > s.limits.bytes || header.Size < 0 {
+			return nil, badRequest("the %s holds more than %d MiB", s.limits.what, s.limits.bytes>>20)
+		}
+		clean.Typeflag, clean.Size, clean.Mode = tar.TypeReg, header.Size, 0o644
+		if header.Mode&0o111 != 0 {
+			clean.Mode = 0o755
+		}
+	case tar.TypeSymlink:
+		if err := checkSeedLink(name, header.Linkname); err != nil {
+			return nil, s.leaveOut(name, err)
+		}
+		s.files++
+		clean.Typeflag, clean.Linkname, clean.Mode = tar.TypeSymlink, header.Linkname, 0o777
+	default:
+		return nil, s.leaveOut(name, badRequest("%s: a %s may hold only folders, files and links (this is type %q)", name, s.limits.what, string(header.Typeflag)))
+	}
+	return clean, nil
+}
+
+// leaveOut is what becomes of an entry a container cannot be given: a lenient pass leaves it out and names it (nil), a strict one
+// refuses the archive with err.
+func (s *sanitizer) leaveOut(name string, err error) error {
+	if !s.lenient {
+		return err
+	}
+	if len(s.skipped) < maxSkippedNames {
+		s.skipped = append(s.skipped, name)
+	}
+	return nil
 }
 
 func checkSeedName(name string) error {
