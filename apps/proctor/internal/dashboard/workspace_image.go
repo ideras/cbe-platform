@@ -294,49 +294,12 @@ func (s *Service) ImportWorkspaceExam(classID, selectionID, pin string) (ImportR
 		return ImportResult{}, err
 	}
 	defer s.endAction()
-	s.mu.Lock()
-	draft := s.examImport
-	if draft == nil || draft.classID != classID || draft.id != selectionID || draft.workspace == nil {
-		s.mu.Unlock()
-		return ImportResult{}, errors.New("Choose a workspace package for this class first.")
-	}
-	s.examImport = nil
-	s.mu.Unlock()
-	pending := draft.workspace
-	exam := pending.exam
-	exam.PIN = pin
-	document, err := json.Marshal(exam)
+	pending, err := s.takeWorkspaceDraft(classID, selectionID)
 	if err != nil {
-		return ImportResult{}, errors.New("The exam could not be prepared for the server.")
+		return ImportResult{}, err
 	}
-	var body bytes.Buffer
-	form := multipart.NewWriter(&body)
-	parts := []struct {
-		name string
-		data []byte
-	}{{"document", document}, {"starter", pending.bundles.Starter.Data}}
-	if pending.bundles.Grading != nil {
-		parts = append(parts, struct {
-			name string
-			data []byte
-		}{"grading", pending.bundles.Grading.Data})
-	}
-	if pending.bundles.Image != nil {
-		parts = append(parts, struct {
-			name string
-			data []byte
-		}{"image", pending.bundles.Image.Data})
-	}
-	for _, part := range parts {
-		field, err := form.CreateFormField(part.name)
-		if err != nil {
-			return ImportResult{}, errors.New("The exam could not be prepared for the server.")
-		}
-		if _, err := field.Write(part.data); err != nil {
-			return ImportResult{}, errors.New("The exam could not be prepared for the server.")
-		}
-	}
-	if err := form.Close(); err != nil {
+	body, contentType, err := workspaceImportForm(pending, pin)
+	if err != nil {
 		return ImportResult{}, errors.New("The exam could not be prepared for the server.")
 	}
 	var created struct {
@@ -344,18 +307,75 @@ func (s *Service) ImportWorkspaceExam(classID, selectionID, pin string) (ImportR
 	}
 	// A package can be tens of megabytes, which the usual few seconds of a request are too short for.
 	client := clientwire.NewHTTPClient(5 * time.Minute)
-	if err := adminSend(ctx, client, base, token, http.MethodPost, "/admin/class/"+classID+"/workspace-exam", form.FormDataContentType(), body.Bytes(), &created); err != nil {
-		if definite(err) {
-			if refused(err, http.StatusNotFound) {
-				return ImportResult{}, errors.New("The class is no longer on the server. Look at the class list.")
-			}
-			return ImportResult{}, err
-		}
-		return ImportResult{}, errors.New(err.Error() + " Look at the exam list before importing again.")
+	if err := adminSend(ctx, client, base, token, http.MethodPost, "/admin/class/"+classID+"/workspace-exam", contentType, body, &created); err != nil {
+		return ImportResult{}, workspaceImportRefusal(err)
 	}
 	if !validID(created.ID) {
 		return ImportResult{}, errors.New("The server's answer was invalid. Look at the exam list before importing again.")
 	}
 	s.signal()
 	return ImportResult{ExamID: created.ID}, nil
+}
+
+// takeWorkspaceDraft takes the package previewed for the class, so that it is used up whatever happens to the import.
+func (s *Service) takeWorkspaceDraft(classID, selectionID string) (*pendingWorkspace, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	draft := s.examImport
+	if draft == nil || draft.classID != classID || draft.id != selectionID || draft.workspace == nil {
+		return nil, errors.New("Choose a workspace package for this class first.")
+	}
+	s.examImport = nil
+	return draft.workspace, nil
+}
+
+// formPart is one field of a multipart form.
+type formPart struct {
+	name string
+	data []byte
+}
+
+// workspaceImportForm is the multipart form of an import, and its content type: the exam's document with the PIN, the
+// starter bundle, and the grading and image bundles when the package has them.
+func workspaceImportForm(pending *pendingWorkspace, pin string) ([]byte, string, error) {
+	exam := pending.exam
+	exam.PIN = pin
+	document, err := json.Marshal(exam)
+	if err != nil {
+		return nil, "", err
+	}
+	parts := []formPart{{"document", document}, {"starter", pending.bundles.Starter.Data}}
+	if pending.bundles.Grading != nil {
+		parts = append(parts, formPart{"grading", pending.bundles.Grading.Data})
+	}
+	if pending.bundles.Image != nil {
+		parts = append(parts, formPart{"image", pending.bundles.Image.Data})
+	}
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	for _, part := range parts {
+		field, err := form.CreateFormField(part.name)
+		if err != nil {
+			return nil, "", err
+		}
+		if _, err := field.Write(part.data); err != nil {
+			return nil, "", err
+		}
+	}
+	if err := form.Close(); err != nil {
+		return nil, "", err
+	}
+	return body.Bytes(), form.FormDataContentType(), nil
+}
+
+// workspaceImportRefusal says why the server did not store the exam. Only a definite refusal says the exam is not stored; after
+// an unclear failure the exam list says whether it was.
+func workspaceImportRefusal(err error) error {
+	if !definite(err) {
+		return errors.New(err.Error() + " Look at the exam list before importing again.")
+	}
+	if refused(err, http.StatusNotFound) {
+		return errors.New("The class is no longer on the server. Look at the class list.")
+	}
+	return err
 }

@@ -250,40 +250,13 @@ func (s *Service) connect(server string) error {
 	if err != nil {
 		return errors.New("Invalid server address. " + err.Error())
 	}
-	s.mu.Lock()
-	if s.stopped {
-		s.mu.Unlock()
-		return errors.New("The dashboard is closing.")
+	attempt, err := s.beginConnect(normalized)
+	if err != nil {
+		return err
 	}
-	if s.view.Busy {
-		s.mu.Unlock()
-		return errors.New("A control action is in progress. Wait for it to finish.")
-	}
-	if s.view.Connecting {
-		s.mu.Unlock()
-		return errors.New("A connection attempt is already in progress.")
-	}
-	var credential, file string
-	pending := s.pendingCredential
-	switch {
-	case pending != nil:
-		credential, file = pending.token, pending.name
-	case normalized == s.view.Server && s.token != "":
-		credential, file = s.token, s.credentialFile
-	}
-	if credential == "" {
-		credential, file = s.opts.Token, ""
-	}
-	if !validToken(credential) {
-		s.mu.Unlock()
-		return errors.New("Choose the proctor token file first, or launch with an admin-token file.")
-	}
-	s.view.Connecting, s.view.ConnectError = true, ""
-	ctx := s.ctx
-	s.mu.Unlock()
 
 	var catalog Catalog
-	err = getJSON(ctx, s.client, normalized, credential, http.MethodGet, "/admin/exams", nil, &catalog)
+	err = getJSON(attempt.ctx, s.client, normalized, attempt.credential, http.MethodGet, "/admin/exams", nil, &catalog)
 	if err == nil {
 		err = validateCatalog(catalog)
 	}
@@ -298,6 +271,55 @@ func (s *Service) connect(server string) error {
 		s.view.ConnectError = connectionProblem(normalized, err)
 		return errors.New(s.view.ConnectError)
 	}
+	s.connectedLocked(attempt, catalog)
+	return nil
+}
+
+// connectAttempt is a connection attempt: the server, the credential it tries and where the credential came from.
+type connectAttempt struct {
+	ctx        context.Context
+	server     string
+	credential string
+	// file names the credential's file, if it came from one.
+	file string
+	// pending is the credential chosen with ChooseCredential, if any.
+	pending *chosenCredential
+}
+
+// beginConnect marks the dashboard as connecting and chooses the attempt's credential: the file chosen with ChooseCredential,
+// else the live connection's token when the server is unchanged, else the one given at launch. It refuses while the
+// dashboard closes, acts or connects.
+func (s *Service) beginConnect(server string) (connectAttempt, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return connectAttempt{}, errors.New("The dashboard is closing.")
+	}
+	if s.view.Busy {
+		return connectAttempt{}, errors.New("A control action is in progress. Wait for it to finish.")
+	}
+	if s.view.Connecting {
+		return connectAttempt{}, errors.New("A connection attempt is already in progress.")
+	}
+	attempt := connectAttempt{ctx: s.ctx, server: server, pending: s.pendingCredential}
+	switch {
+	case attempt.pending != nil:
+		attempt.credential, attempt.file = attempt.pending.token, attempt.pending.name
+	case server == s.view.Server && s.token != "":
+		attempt.credential, attempt.file = s.token, s.credentialFile
+	}
+	if attempt.credential == "" {
+		attempt.credential, attempt.file = s.opts.Token, ""
+	}
+	if !validToken(attempt.credential) {
+		return connectAttempt{}, errors.New("Choose the proctor token file first, or launch with an admin-token file.")
+	}
+	s.view.Connecting, s.view.ConnectError = true, ""
+	return attempt, nil
+}
+
+// connectedLocked replaces the previous connection with the one the server accepted, and starts a fresh view of its exams.
+func (s *Service) connectedLocked(attempt connectAttempt, catalog Catalog) {
 	if s.disconnect != nil {
 		s.disconnect()
 	}
@@ -305,10 +327,11 @@ func (s *Service) connect(server string) error {
 	s.gen++
 	s.epoch++
 	s.link++
-	s.token, s.credentialFile = credential, file
+	s.token, s.credentialFile = attempt.credential, attempt.file
 	// The server accepted the token, so the address and a token file chosen in the window are worth remembering.
+	pending := attempt.pending
 	s.remember(func(c *Config) {
-		c.Server = normalized
+		c.Server = attempt.server
 		if pending != nil && pending.confirm {
 			c.TokenFile = pending.path
 		}
@@ -320,9 +343,8 @@ func (s *Service) connect(server string) error {
 	s.examImport, s.pendingClass, s.pendingRoster, s.pendingRosterClass = nil, nil, nil, ""
 	s.autoSelect = s.opts.ExamID == ""
 	observation := s.view.Observation
-	s.view = View{Observation: observation, Server: normalized, ExamID: s.opts.ExamID, CredentialAvailable: true, Connected: true, Loading: true, Stale: true, Catalog: catalog, CatalogLoaded: true}
+	s.view = View{Observation: observation, Server: attempt.server, ExamID: s.opts.ExamID, CredentialAvailable: true, Connected: true, Loading: true, Stale: true, Catalog: catalog, CatalogLoaded: true}
 	s.signalLocked()
-	return nil
 }
 
 // connectionProblem says in the operator's terms why a connection attempt failed.
@@ -457,72 +479,99 @@ func (s *Service) refresh() {
 	if !connected || ctx == nil {
 		return
 	}
-	var catalog Catalog
-	catalogErr := getJSON(ctx, s.client, base, token, http.MethodGet, "/admin/exams", nil, &catalog)
-	if catalogErr == nil {
-		catalogErr = validateCatalog(catalog)
-	}
-	var classes ClassList
-	classesErr := getJSON(ctx, s.client, base, token, http.MethodGet, "/admin/classes", nil, &classes)
-	if classesErr == nil {
-		classesErr = validateClasses(classes)
-	}
-	failures := []error{catalogErr, classesErr}
-	selectedKnown := id != "" && catalogErr == nil && catalogHas(catalog, id)
-	if id != "" && catalogErr == nil && !selectedKnown {
-		failures = append(failures, errors.New("The selected exam is not stored on this server."))
-	}
-	var roster Roster
-	rosterLoaded := false
-	var workspaces *WorkspaceRoster
-	workspacesLoaded := false
-	if id != "" && (catalogErr != nil || selectedKnown) {
-		err := getJSON(ctx, s.client, base, token, http.MethodGet, "/admin/sessions?exam_id="+id, nil, &roster)
-		if err == nil {
-			err = validateRoster(roster, id)
-		}
-		rosterLoaded = err == nil
-		failures = append(failures, err)
-		// A workspace exam's students also have workspaces; whether the exam is one is the server's answer, asked once.
-		if rosterLoaded {
-			var isWorkspace bool
-			workspaces, isWorkspace, err = s.workspaceRoster(ctx, base, token, id)
-			workspacesLoaded = err == nil
-			if isWorkspace {
-				failures = append(failures, err)
-			}
-		}
-	}
-	failure := joinDistinct(failures...)
+	read := s.readRefresh(ctx, base, token, id)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if gen != s.gen || epoch != s.epoch || s.stopped {
 		return
 	}
+	s.applyRefreshLocked(read)
+}
+
+// refreshed is what one refresh read from the server: each answer, with whether it can replace the previous observation, and
+// the failures to report.
+type refreshed struct {
+	catalog          Catalog
+	catalogErr       error
+	classes          ClassList
+	classesErr       error
+	roster           Roster
+	rosterLoaded     bool
+	workspaces       *WorkspaceRoster
+	workspacesLoaded bool
+	failure          error
+}
+
+// readRefresh asks the server for the exam catalog, the classes and, when an exam is selected, its live roster.
+func (s *Service) readRefresh(ctx context.Context, base, token, id string) refreshed {
+	var read refreshed
+	read.catalogErr = getJSON(ctx, s.client, base, token, http.MethodGet, "/admin/exams", nil, &read.catalog)
+	if read.catalogErr == nil {
+		read.catalogErr = validateCatalog(read.catalog)
+	}
+	read.classesErr = getJSON(ctx, s.client, base, token, http.MethodGet, "/admin/classes", nil, &read.classes)
+	if read.classesErr == nil {
+		read.classesErr = validateClasses(read.classes)
+	}
+	failures := []error{read.catalogErr, read.classesErr}
+	selectedKnown := id != "" && read.catalogErr == nil && catalogHas(read.catalog, id)
+	if id != "" && read.catalogErr == nil && !selectedKnown {
+		failures = append(failures, errors.New("The selected exam is not stored on this server."))
+	}
+	if id != "" && (read.catalogErr != nil || selectedKnown) {
+		failures = append(failures, s.readSelectedExam(ctx, base, token, id, &read)...)
+	}
+	read.failure = joinDistinct(failures...)
+	return read
+}
+
+// readSelectedExam reads the selected exam's roster and, for a workspace exam, its students' workspaces. It returns the
+// failures to report.
+func (s *Service) readSelectedExam(ctx context.Context, base, token, id string, read *refreshed) []error {
+	err := getJSON(ctx, s.client, base, token, http.MethodGet, "/admin/sessions?exam_id="+id, nil, &read.roster)
+	if err == nil {
+		err = validateRoster(read.roster, id)
+	}
+	read.rosterLoaded = err == nil
+	failures := []error{err}
+	// A workspace exam's students also have workspaces; whether the exam is one is the server's answer, asked once.
+	if read.rosterLoaded {
+		var isWorkspace bool
+		read.workspaces, isWorkspace, err = s.workspaceRoster(ctx, base, token, id)
+		read.workspacesLoaded = err == nil
+		if isWorkspace {
+			failures = append(failures, err)
+		}
+	}
+	return failures
+}
+
+// applyRefreshLocked replaces each observation the refresh could read, and marks the view stale when anything failed.
+func (s *Service) applyRefreshLocked(read refreshed) {
 	s.view.Loading = false
-	s.view.Unreachable = errors.Is(catalogErr, errUnreachable) || errors.Is(classesErr, errUnreachable)
-	if catalogErr == nil {
-		s.view.Catalog, s.view.CatalogLoaded = catalog, true
-		if s.autoSelect && s.view.ExamID == "" && catalog.CurrentExamID != "" {
+	s.view.Unreachable = errors.Is(read.catalogErr, errUnreachable) || errors.Is(read.classesErr, errUnreachable)
+	if read.catalogErr == nil {
+		s.view.Catalog, s.view.CatalogLoaded = read.catalog, true
+		if s.autoSelect && s.view.ExamID == "" && read.catalog.CurrentExamID != "" {
 			// Monitor the published exam as soon as it is known; its roster loads on the next pass.
-			s.selectLocked(catalog.CurrentExamID)
+			s.selectLocked(read.catalog.CurrentExamID)
 			s.view.Loading = true
 			s.signalLocked()
 			return
 		}
 	}
-	if classesErr == nil {
-		s.view.Classes, s.view.ClassesLoaded = classes.Classes, true
+	if read.classesErr == nil {
+		s.view.Classes, s.view.ClassesLoaded = read.classes.Classes, true
 	}
-	if rosterLoaded {
-		s.view.Roster, s.view.Loaded = roster, true
+	if read.rosterLoaded {
+		s.view.Roster, s.view.Loaded = read.roster, true
 	}
-	if workspacesLoaded {
-		s.view.Workspace = workspaces
+	if read.workspacesLoaded {
+		s.view.Workspace = read.workspaces
 	}
-	if failure != nil {
+	if read.failure != nil {
 		s.view.Stale = true
-		s.view.Error = failure.Error()
+		s.view.Error = read.failure.Error()
 		return
 	}
 	now := time.Now().UTC()
@@ -663,14 +712,21 @@ func validateRoster(roster Roster, id string) error {
 	return nil
 }
 
-// linkState is the live connection for reads that do not depend on the monitored exam, such as a session's history.
-func (s *Service) linkState() (context.Context, string, string, uint64, error) {
+// liveConnection is the connection for reads that need no loaded exam, with the counters that later say whether the exam
+// selection (gen) or the connection (link) changed.
+func (s *Service) liveConnection() (ctx context.Context, base, token string, gen, link uint64, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped || !s.view.Connected {
-		return nil, "", "", 0, errors.New("Connect to the server first.")
+		return nil, "", "", 0, 0, errors.New("Connect to the server first.")
 	}
-	return s.connection, s.view.Server, s.token, s.link, nil
+	return s.connection, s.view.Server, s.token, s.gen, s.link, nil
+}
+
+// linkState is the live connection for reads that do not depend on the monitored exam, such as a session's history.
+func (s *Service) linkState() (context.Context, string, string, uint64, error) {
+	ctx, base, token, _, link, err := s.liveConnection()
+	return ctx, base, token, link, err
 }
 func (s *Service) stillLinked(link uint64) error {
 	s.mu.Lock()
@@ -707,37 +763,55 @@ func (s *Service) Timeline(id, cursor string) (Page, error) {
 	if err = s.stillLinked(link); err != nil {
 		return Page{}, err
 	}
-	if page.ServerTime.IsZero() || page.Session.ID != id || page.Items == nil || page.Next != nil && (*page.Next == "" || len(*page.Next) > 1024) {
-		return Page{}, errors.New("Invalid timeline response.")
+	if err = validateTimeline(page, id); err != nil {
+		return Page{}, err
 	}
-	if err = validateSession(page.Session, page.Session.ExamID); err != nil || !validID(page.Session.ExamID) {
-		return Page{}, errors.New("Invalid server session summary.")
+	return page, nil
+}
+
+// validateTimeline refuses a page of session id's history that the server should not have sent: a page of another session,
+// a session summary that is not valid, or an item that is repeated, has no time or is not what its kind says.
+func validateTimeline(page Page, id string) error {
+	if page.ServerTime.IsZero() || page.Session.ID != id || page.Items == nil || page.Next != nil && (*page.Next == "" || len(*page.Next) > 1024) {
+		return errors.New("Invalid timeline response.")
+	}
+	if err := validateSession(page.Session, page.Session.ExamID); err != nil || !validID(page.Session.ExamID) {
+		return errors.New("Invalid server session summary.")
 	}
 	seen := map[string]bool{}
 	for _, item := range page.Items {
 		if seen[item.ID] || item.At.IsZero() {
-			return Page{}, errors.New("Invalid timeline identity or time.")
+			return errors.New("Invalid timeline identity or time.")
 		}
 		seen[item.ID] = true
-		switch item.Kind {
-		case "event":
-			if item.Event == nil || item.Version != nil || item.Event.ID <= 0 {
-				return Page{}, errors.New("Invalid event response.")
-			}
-			for _, image := range item.Event.Screenshots {
-				if image.ID <= 0 || image.EventID != item.Event.ID {
-					return Page{}, errors.New("Image does not match its originating event.")
-				}
-			}
-		case "answer_version":
-			if item.Version == nil || item.Event != nil || item.Version.ID <= 0 || item.Version.Sequence <= 0 || item.Version.Answers == nil {
-				return Page{}, errors.New("Invalid answer-version response.")
-			}
-		default:
-			return Page{}, errors.New("Unknown timeline item.")
+		if err := validateTimelineItem(item); err != nil {
+			return err
 		}
 	}
-	return page, nil
+	return nil
+}
+
+// validateTimelineItem refuses an event with no identity or with a picture of another event, an answer version with no
+// identity or answers, and an item of a kind the dashboard does not know.
+func validateTimelineItem(item Item) error {
+	switch item.Kind {
+	case "event":
+		if item.Event == nil || item.Version != nil || item.Event.ID <= 0 {
+			return errors.New("Invalid event response.")
+		}
+		for _, image := range item.Event.Screenshots {
+			if image.ID <= 0 || image.EventID != item.Event.ID {
+				return errors.New("Image does not match its originating event.")
+			}
+		}
+	case "answer_version":
+		if item.Version == nil || item.Event != nil || item.Version.ID <= 0 || item.Version.Sequence <= 0 || item.Version.Answers == nil {
+			return errors.New("Invalid answer-version response.")
+		}
+	default:
+		return errors.New("Unknown timeline item.")
+	}
+	return nil
 }
 func (s *Service) Image(id int64, thumbnail bool) (Image, error) {
 	data, contentType, err := s.imageBytes(id, thumbnail)

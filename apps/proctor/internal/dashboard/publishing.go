@@ -167,12 +167,8 @@ func readLocalFile(path string, limit int64) ([]byte, error) {
 
 // adminConnection returns the live connection for read-only requests; it needs no loaded exam.
 func (s *Service) adminConnection() (context.Context, string, string, uint64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.stopped || !s.view.Connected {
-		return nil, "", "", 0, errors.New("Connect to the server first.")
-	}
-	return s.connection, s.view.Server, s.token, s.gen, nil
+	ctx, base, token, gen, _, err := s.liveConnection()
+	return ctx, base, token, gen, err
 }
 
 // beginAdmin starts a change to the server's exams or roster. Polling pauses until endAction.
