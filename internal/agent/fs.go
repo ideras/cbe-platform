@@ -380,58 +380,86 @@ func (f *FS) Write(rel, content, base string) (newVersion, current string, err e
 		return "", "", err
 	}
 	defer unix.Close(dir)
+	mode, err := regularFileMode(dir, name)
+	if err != nil {
+		return "", "", err
+	}
+	current, err = checkVersion(dir, name, base)
+	if err != nil {
+		return "", current, err
+	}
+	if err := replaceFile(dir, name, []byte(content), mode); err != nil {
+		return "", "", err
+	}
+	return version([]byte(content)), "", nil
+}
+
+// regularFileMode is the permissions of name in dir, which must be a regular file: a link or anything else is BAD_PATH.
+func regularFileMode(dir int, name string) (uint32, error) {
 	var st unix.Stat_t
 	if err := unix.Fstatat(dir, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return "", "", mapErrno(err)
+		return 0, mapErrno(err)
 	}
 	switch st.Mode & unix.S_IFMT {
 	case unix.S_IFREG:
+		return st.Mode & 0o777, nil
 	case unix.S_IFLNK:
-		return "", "", agentproto.Errorf(agentproto.CodeBadPath, "that is a symbolic link; edit the file it points to")
+		return 0, agentproto.Errorf(agentproto.CodeBadPath, "that is a symbolic link; edit the file it points to")
 	default:
-		return "", "", agentproto.Errorf(agentproto.CodeBadPath, "that is not a regular file")
+		return 0, agentproto.Errorf(agentproto.CodeBadPath, "that is not a regular file")
 	}
+}
+
+// checkVersion reads name in dir as it is now and returns its version. The error is CONFLICT when that is not base, and when the file
+// is no longer text.
+func checkVersion(dir int, name, base string) (string, error) {
 	fd, err := unix.Openat(dir, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return "", "", mapErrno(err)
+		return "", mapErrno(err)
 	}
 	old, readErr := readText(fd)
 	_ = unix.Close(fd)
 	switch {
 	case agentproto.CodeOf(readErr) == agentproto.CodeBinary:
 		// The file was changed from the terminal into something the editor cannot hold: whatever it had open is out of date.
-		return "", "", agentproto.Errorf(agentproto.CodeConflict, "the file changed since you opened it, and is no longer text")
+		return "", agentproto.Errorf(agentproto.CodeConflict, "the file changed since you opened it, and is no longer text")
 	case readErr != nil:
-		return "", "", readErr
+		return "", readErr
 	}
-	current = version(old)
+	current := version(old)
 	if current != base {
-		return "", current, agentproto.Errorf(agentproto.CodeConflict, "the file changed since you opened it")
+		return current, agentproto.Errorf(agentproto.CodeConflict, "the file changed since you opened it")
 	}
+	return current, nil
+}
+
+// replaceFile writes content to a temporary file in dir, with mode, and renames it over name. When a step fails the temporary file is
+// removed, and name is left as it was.
+func replaceFile(dir int, name string, content []byte, mode uint32) error {
 	tmp := agentproto.ReservedPrefix + "write-" + randomName()
 	tfd, err := unix.Openat(dir, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if err != nil {
-		return "", "", mapErrno(err)
+		return mapErrno(err)
 	}
-	if err := writeAll(tfd, []byte(content)); err != nil {
+	if err := writeAll(tfd, content); err != nil {
 		_ = unix.Close(tfd)
 		_ = unix.Unlinkat(dir, tmp, 0)
-		return "", "", mapErrno(err)
+		return mapErrno(err)
 	}
-	if err := unix.Fchmod(tfd, st.Mode&0o777); err != nil {
+	if err := unix.Fchmod(tfd, mode); err != nil {
 		_ = unix.Close(tfd)
 		_ = unix.Unlinkat(dir, tmp, 0)
-		return "", "", mapErrno(err)
+		return mapErrno(err)
 	}
 	if err := unix.Close(tfd); err != nil {
 		_ = unix.Unlinkat(dir, tmp, 0)
-		return "", "", mapErrno(err)
+		return mapErrno(err)
 	}
 	if err := unix.Renameat(dir, tmp, dir, name); err != nil {
 		_ = unix.Unlinkat(dir, tmp, 0)
-		return "", "", mapErrno(err)
+		return mapErrno(err)
 	}
-	return version([]byte(content)), "", nil
+	return nil
 }
 
 // Create makes a new regular file, with content in it when given.

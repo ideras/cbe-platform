@@ -112,50 +112,16 @@ func (ts *Terminals) Open(request *agentproto.PTYOpen) (*Terminal, error) {
 	}
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
-	if len(ts.byID) >= agentproto.MaxTerminals {
-		// A terminal whose program has ended is kept for its output, but it is not one the student is using: the Run and Check buttons
-		// leave one each time. When the table is full the oldest of them makes room (decision P3-9).
-		var drop *Terminal
-		for _, t := range ts.byID {
-			t.mu.Lock()
-			finished := t.exited
-			t.mu.Unlock()
-			if finished && (drop == nil || t.id < drop.id) {
-				drop = t
-			}
-		}
-		if drop == nil {
-			return nil, agentproto.Errorf(agentproto.CodeLimit, "at most %d terminals can be open; close one first", agentproto.MaxTerminals)
-		}
-		delete(ts.byID, drop.id)
-		drop.stop()
+	if err := ts.makeRoomLocked(); err != nil {
+		return nil, err
 	}
-	masterFD, slaveFD, err := openPTY()
+	master, slaveFD, err := openTerminal(request.Cols, request.Rows)
 	if err != nil {
-		return nil, agentproto.Errorf(agentproto.CodeUnavailable, "no terminal can be opened here: %v", err)
+		return nil, err
 	}
 	defer unix.Close(slaveFD)
-	master := os.NewFile(uintptr(masterFD), "ptmx")
-	if err := setWinsize(master, request.Cols, request.Rows); err != nil {
-		master.Close()
-		return nil, agentproto.Errorf(agentproto.CodeInternal, "the terminal size cannot be set: %v", err)
-	}
-	if settings, err := unix.IoctlGetTermios(slaveFD, unix.TCGETS); err == nil {
-		settings.Iflag |= unix.IUTF8
-		_ = unix.IoctlSetTermios(slaveFD, unix.TCSETS, settings)
-	}
-	path, argv := a.cfg.Shell, []string{"-" + filepath.Base(a.cfg.Shell)}
-	if request.Cmd != "" {
-		path, argv = "/bin/sh", []string{"sh", "-c", request.Cmd}
-	}
-	attr := &syscall.ProcAttr{
-		Dir:   dir,
-		Env:   a.childEnv(dir),
-		Files: []uintptr{uintptr(slaveFD), uintptr(slaveFD), uintptr(slaveFD)},
-		Sys:   &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0},
-	}
 	before := a.oomKills()
-	pid, status, err := a.reaper.Start(path, argv, attr)
+	pid, status, err := a.startIn(slaveFD, dir, request.Cmd)
 	if err != nil {
 		master.Close()
 		return nil, agentproto.Errorf(agentproto.CodeUnavailable, "the program cannot be started: %v", err)
@@ -169,6 +135,65 @@ func (ts *Terminals) Open(request *agentproto.PTYOpen) (*Terminal, error) {
 	go t.writeInput()
 	go t.watch(status, before)
 	return t, nil
+}
+
+// makeRoomLocked makes room for a terminal when the table is full. A terminal whose program has ended is kept for its output, but it is
+// not one the student is using: the Run and Check buttons leave one each time. When the table is full the oldest of them makes room
+// (decision P3-9); when none has ended, there is no room. ts.mu is held.
+func (ts *Terminals) makeRoomLocked() error {
+	if len(ts.byID) < agentproto.MaxTerminals {
+		return nil
+	}
+	var drop *Terminal
+	for _, t := range ts.byID {
+		t.mu.Lock()
+		finished := t.exited
+		t.mu.Unlock()
+		if finished && (drop == nil || t.id < drop.id) {
+			drop = t
+		}
+	}
+	if drop == nil {
+		return agentproto.Errorf(agentproto.CodeLimit, "at most %d terminals can be open; close one first", agentproto.MaxTerminals)
+	}
+	delete(ts.byID, drop.id)
+	drop.stop()
+	return nil
+}
+
+// openTerminal makes a pseudo-terminal of the size, which reads its input as UTF-8. It returns the master as a file and the slave.
+func openTerminal(cols, rows int) (*os.File, int, error) {
+	masterFD, slaveFD, err := openPTY()
+	if err != nil {
+		return nil, -1, agentproto.Errorf(agentproto.CodeUnavailable, "no terminal can be opened here: %v", err)
+	}
+	master := os.NewFile(uintptr(masterFD), "ptmx")
+	if err := setWinsize(master, cols, rows); err != nil {
+		master.Close()
+		_ = unix.Close(slaveFD)
+		return nil, -1, agentproto.Errorf(agentproto.CodeInternal, "the terminal size cannot be set: %v", err)
+	}
+	if settings, err := unix.IoctlGetTermios(slaveFD, unix.TCGETS); err == nil {
+		settings.Iflag |= unix.IUTF8
+		_ = unix.IoctlSetTermios(slaveFD, unix.TCSETS, settings)
+	}
+	return master, slaveFD, nil
+}
+
+// startIn starts the program of a terminal on its slave, in dir, as the leader of a session of its own: the login shell, or sh -c cmd
+// when there is a command.
+func (a *Agent) startIn(slaveFD int, dir, cmd string) (int, <-chan ExitStatus, error) {
+	path, argv := a.cfg.Shell, []string{"-" + filepath.Base(a.cfg.Shell)}
+	if cmd != "" {
+		path, argv = "/bin/sh", []string{"sh", "-c", cmd}
+	}
+	attr := &syscall.ProcAttr{
+		Dir:   dir,
+		Env:   a.childEnv(dir),
+		Files: []uintptr{uintptr(slaveFD), uintptr(slaveFD), uintptr(slaveFD)},
+		Sys:   &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0},
+	}
+	return a.reaper.Start(path, argv, attr)
 }
 
 // pump reads the terminal's output and hands it to every connection that is attached. A connection that cannot keep up holds this
