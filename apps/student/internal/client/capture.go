@@ -393,58 +393,81 @@ func (m *captureManager) bindLock(lock uint64, event int64) {
 // held and is tried again soon; one the server refuses is released, since nothing the application does would change that.
 func (m *captureManager) uploadHeld() {
 	for {
-		m.mu.Lock()
-		m.releaseUnbound(func(lock uint64) bool {
-			ended, ok := m.lockEnds[lock]
-			return ok && time.Since(ended) >= m.unboundGrace()
-		})
-		var shot *heldShot
-		var event int64
-		for _, candidate := range m.held {
-			if id := m.lockRecords[candidate.lock]; id > 0 && (shot == nil || candidate.lock < shot.lock || candidate.lock == shot.lock && candidate.index < shot.index) {
-				shot, event = candidate, id
-			}
-		}
-		base, token := m.base, m.token
-		if shot == nil || m.closed || base == "" || token == "" {
-			m.mu.Unlock()
+		shot, event, base, token := m.nextHeld()
+		if shot == nil {
 			return
 		}
-		m.mu.Unlock()
-		var id int64
-		var err error
-		delay := m.retryMin
-		for attempt := 0; attempt < m.options.Attempts; attempt++ {
-			ctx, cancel := context.WithTimeout(m.ctx, m.options.Timeout)
-			var wait time.Duration
-			id, wait, err = m.upload(ctx, base, token, event, shot.index, shot.at, shot.data)
-			cancel()
-			if err == nil || (!retryable(err) && failureCode(err) != 425) || attempt+1 == m.options.Attempts || m.ctx.Err() != nil {
-				break
-			}
-			select {
-			case <-m.ctx.Done():
-			case <-time.After(max(delay, wait)):
-			}
-			delay = min(delay*2, m.retryMax)
-		}
-		m.mu.Lock()
-		if m.closed {
-			m.mu.Unlock()
+		id, err := m.sendHeld(base, token, event, shot)
+		if !m.heldSent(shot, id, err) {
 			return
 		}
-		if err != nil && (retryable(err) || failureCode(err) == 425) {
-			m.mu.Unlock()
-			time.AfterFunc(m.retryMax, func() { signal(m.wake) })
-			return
-		}
-		m.held = slices.DeleteFunc(m.held, func(other *heldShot) bool { return other == shot })
-		shot.data = nil
-		if err == nil {
-			m.state.ScreenshotID = id
-		}
-		m.mu.Unlock()
 	}
+}
+
+// nextHeld is the held screenshot to send next, with the record of its lock and where to send it: the oldest of the earliest
+// lock the server has recorded. Screenshots of a lock that ended without a record are released first. It is nil when there
+// is none to send now.
+func (m *captureManager) nextHeld() (*heldShot, int64, string, string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.releaseUnbound(func(lock uint64) bool {
+		ended, ok := m.lockEnds[lock]
+		return ok && time.Since(ended) >= m.unboundGrace()
+	})
+	var shot *heldShot
+	var event int64
+	for _, candidate := range m.held {
+		if id := m.lockRecords[candidate.lock]; id > 0 && (shot == nil || candidate.lock < shot.lock || candidate.lock == shot.lock && candidate.index < shot.index) {
+			shot, event = candidate, id
+		}
+	}
+	if shot == nil || m.closed || m.base == "" || m.token == "" {
+		return nil, 0, "", ""
+	}
+	return shot, event, m.base, m.token
+}
+
+// sendHeld uploads a held screenshot under the record of its lock, with the bounded attempts of an upload. Each attempt has
+// the upload timeout.
+func (m *captureManager) sendHeld(base, token string, event int64, shot *heldShot) (int64, error) {
+	var id int64
+	var err error
+	delay := m.retryMin
+	for attempt := 0; attempt < m.options.Attempts; attempt++ {
+		ctx, cancel := context.WithTimeout(m.ctx, m.options.Timeout)
+		var wait time.Duration
+		id, wait, err = m.upload(ctx, base, token, event, shot.index, shot.at, shot.data)
+		cancel()
+		if err == nil || (!retryable(err) && failureCode(err) != 425) || attempt+1 == m.options.Attempts || m.ctx.Err() != nil {
+			break
+		}
+		select {
+		case <-m.ctx.Done():
+		case <-time.After(max(delay, wait)):
+		}
+		delay = min(delay*2, m.retryMax)
+	}
+	return id, err
+}
+
+// heldSent takes the outcome of sending a held screenshot, and says whether to send the next. One the server could not be
+// asked about stays held and is tried again soon; one it took, or refused, is released.
+func (m *captureManager) heldSent(shot *heldShot, id int64, err error) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return false
+	}
+	if err != nil && (retryable(err) || failureCode(err) == 425) {
+		time.AfterFunc(m.retryMax, func() { signal(m.wake) })
+		return false
+	}
+	m.held = slices.DeleteFunc(m.held, func(other *heldShot) bool { return other == shot })
+	shot.data = nil
+	if err == nil {
+		m.state.ScreenshotID = id
+	}
+	return true
 }
 func (m *captureManager) bind(incident Incident) {
 	m.mu.Lock()
@@ -464,69 +487,87 @@ func (m *captureManager) uploadLoop() {
 			return
 		case <-m.wake:
 		}
-		for {
-			m.mu.Lock()
-			var job *captureJob
-			for _, candidate := range m.jobs {
-				if len(candidate.data) > 0 && candidate.incident.LossEventID > 0 && !candidate.uploading && (job == nil || job.key.after(candidate.key)) {
-					job = candidate
-				}
-			}
-			if job == nil || m.closed {
-				m.mu.Unlock()
-				break
-			}
-			job.uploading = true
-			base, token := m.base, m.token
-			data := job.data
-			incident := job.incident
-			m.state.State = "uploading"
-			m.state.Incident = incident.Sequence
-			m.state.EventID = incident.LossEventID
-			m.mu.Unlock()
-			var id int64
-			var err error
-			delay := m.retryMin
-			for attempt := 0; attempt < m.options.Attempts; attempt++ {
-				var wait time.Duration
-				id, wait, err = m.upload(job.ctx, base, token, incident.LossEventID, job.key.index, job.at, data)
-				if err == nil || (!retryable(err) && failureCode(err) != 425) || attempt+1 == m.options.Attempts {
-					break
-				}
-				timer := time.NewTimer(max(delay, wait))
-				select {
-				case <-job.ctx.Done():
-					timer.Stop()
-					err = job.ctx.Err()
-				case <-timer.C:
-				}
-				if job.ctx.Err() != nil {
-					break
-				}
-				delay = min(delay*2, m.retryMax)
-			}
-			m.mu.Lock()
-			if m.jobs[job.key] == job {
-				m.state.Incident = incident.Sequence
-				m.state.EventID = incident.LossEventID
-				delete(m.jobs, job.key)
-				job.expiry.Stop()
-				job.cancel()
-				job.data = nil
-				if err != nil && job.key.index > 0 && failureCode(err) == 403 {
-					// The focus loss ended or reached the server's capture limit before this later capture: nothing failed.
-					m.state.State = "uploaded"
-				} else if err != nil {
-					m.state.State = "failed"
-					m.failLocked("Screenshot upload was not confirmed after bounded attempts. The image was released; current answers are preserved and required capture must be retested.")
-				} else {
-					m.state.State = "uploaded"
-					m.state.ScreenshotID = id
-				}
-			}
-			m.mu.Unlock()
+		for m.uploadNextJob() {
 		}
 		m.uploadHeld()
+	}
+}
+
+// uploadNextJob uploads the next screenshot of an absence the server has recorded, and says whether there was one.
+func (m *captureManager) uploadNextJob() bool {
+	m.mu.Lock()
+	var job *captureJob
+	for _, candidate := range m.jobs {
+		if len(candidate.data) > 0 && candidate.incident.LossEventID > 0 && !candidate.uploading && (job == nil || job.key.after(candidate.key)) {
+			job = candidate
+		}
+	}
+	if job == nil || m.closed {
+		m.mu.Unlock()
+		return false
+	}
+	job.uploading = true
+	base, token := m.base, m.token
+	data := job.data
+	incident := job.incident
+	m.state.State = "uploading"
+	m.state.Incident = incident.Sequence
+	m.state.EventID = incident.LossEventID
+	m.mu.Unlock()
+	id, err := m.sendJob(job, base, token, incident, data)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.jobs[job.key] == job {
+		m.jobSentLocked(job, incident, id, err)
+	}
+	return true
+}
+
+// sendJob uploads a screenshot of an absence under the record of its loss, with the bounded attempts of an upload, for as
+// long as the job lasts.
+func (m *captureManager) sendJob(job *captureJob, base, token string, incident Incident, data []byte) (int64, error) {
+	var id int64
+	var err error
+	delay := m.retryMin
+	for attempt := 0; attempt < m.options.Attempts; attempt++ {
+		var wait time.Duration
+		id, wait, err = m.upload(job.ctx, base, token, incident.LossEventID, job.key.index, job.at, data)
+		if err == nil || (!retryable(err) && failureCode(err) != 425) || attempt+1 == m.options.Attempts {
+			break
+		}
+		timer := time.NewTimer(max(delay, wait))
+		select {
+		case <-job.ctx.Done():
+			timer.Stop()
+			err = job.ctx.Err()
+		case <-timer.C:
+		}
+		if job.ctx.Err() != nil {
+			break
+		}
+		delay = min(delay*2, m.retryMax)
+	}
+	return id, err
+}
+
+// jobSentLocked takes the outcome of uploading a screenshot of an absence: the job ends and its image is released, and the
+// capture state says whether the upload was confirmed.
+func (m *captureManager) jobSentLocked(job *captureJob, incident Incident, id int64, err error) {
+	m.state.Incident = incident.Sequence
+	m.state.EventID = incident.LossEventID
+	delete(m.jobs, job.key)
+	job.expiry.Stop()
+	job.cancel()
+	job.data = nil
+	if err != nil && job.key.index > 0 && failureCode(err) == 403 {
+		// The focus loss ended or reached the server's capture limit before this later capture: nothing failed.
+		m.state.State = "uploaded"
+	} else if err != nil {
+		m.state.State = "failed"
+		m.failLocked("Screenshot upload was not confirmed after bounded attempts. The image was released; current answers are preserved and required capture must be retested.")
+	} else {
+		m.state.State = "uploaded"
+		m.state.ScreenshotID = id
 	}
 }
 func (m *captureManager) upload(ctx context.Context, base, token string, event int64, index int, at time.Time, data []byte) (int64, time.Duration, error) {

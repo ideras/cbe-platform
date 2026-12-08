@@ -115,15 +115,32 @@ func (m *captureManager) admit(ctx context.Context) error {
 }
 
 func (m *captureManager) verify(ctx context.Context, admission bool) (CaptureTestResult, error) {
-	var result CaptureTestResult
+	if err := m.beginVerify(admission); err != nil {
+		return CaptureTestResult{}, err
+	}
+	defer m.wg.Done()
+	request, cancel := context.WithTimeout(m.ctx, 2*time.Minute)
+	stop := context.AfterFunc(ctx, cancel)
+	if ctx.Err() != nil {
+		cancel()
+	}
+	defer func() { stop(); cancel() }()
+	result, permission, err := m.testCapture(request)
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.verifiedLocked(ctx, request, admission, result, permission, err)
+}
+
+// beginVerify starts a check, which takes the adapters and no other capture or check in progress. The check of a login drops
+// an earlier success first. A check that begins is counted in the manager's wait group.
+func (m *captureManager) beginVerify(admission bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.closed || m.ctx.Err() != nil || m.options.Test == nil || m.options.Capture == nil {
-		m.mu.Unlock()
-		return result, errors.New("Native screenshot verification is unavailable.")
+		return errors.New("Native screenshot verification is unavailable.")
 	}
 	if m.capturing || m.state.Testing || len(m.reports) > 0 {
-		m.mu.Unlock()
-		return result, errors.New("Wait for the current capture or server log acknowledgment before retesting.")
+		return errors.New("Wait for the current capture or server log acknowledgment before retesting.")
 	}
 	m.state.Testing = true
 	if admission {
@@ -132,14 +149,12 @@ func (m *captureManager) verify(ctx context.Context, admission bool) (CaptureTes
 		m.state.Error = ""
 	}
 	m.wg.Add(1)
-	m.mu.Unlock()
-	defer m.wg.Done()
-	request, cancel := context.WithTimeout(m.ctx, 2*time.Minute)
-	stop := context.AfterFunc(ctx, cancel)
-	if ctx.Err() != nil {
-		cancel()
-	}
-	defer func() { stop(); cancel() }()
+	return nil
+}
+
+// testCapture takes the test screenshot and reads the capture permission. A screenshot of a size no screen has, or a
+// permission that does not allow automatic capture, is a failure.
+func (m *captureManager) testCapture(request context.Context) (CaptureTestResult, CapturePermission, error) {
 	result, err := m.options.Test(request)
 	if err == nil {
 		err = request.Err()
@@ -154,8 +169,13 @@ func (m *captureManager) verify(ctx context.Context, admission bool) (CaptureTes
 			err = errors.New("automatic capture access is unavailable")
 		}
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	return result, permission, err
+}
+
+// verifiedLocked ends a check with what it found. The check also fails when it was cancelled or timed out, or when the
+// capture status changed meanwhile. A failed login check only withholds readiness; a failed retest blocks editing. A
+// retest that succeeds is reported to the server.
+func (m *captureManager) verifiedLocked(ctx, request context.Context, admission bool, result CaptureTestResult, permission CapturePermission, err error) (CaptureTestResult, error) {
 	m.state.Testing = false
 	if m.closed {
 		return CaptureTestResult{}, errors.New("Screenshot test cancelled during shutdown.")
