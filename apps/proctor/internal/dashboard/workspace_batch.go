@@ -64,40 +64,14 @@ func (s *Service) WorkspaceDownloadProgress() WorkspaceBatchProgress {
 // The exam and connection are captured before the picker opens. The caller never supplies a filesystem path.
 func (s *Service) DownloadWorkspaceBatch(examID, server, kind string, overwrite bool) (WorkspaceBatchResult, error) {
 	var result WorkspaceBatchResult
-	suffix, title := "-files", "Download all student files"
-	switch kind {
-	case "files":
-		if overwrite {
-			return result, errors.New("Only evaluation reports can be overwritten.")
-		}
-	case "reports", "reports-json":
-		suffix, title = "-report.md", "Download all evaluation reports"
-		if kind == "reports-json" {
-			suffix = "-report.json"
-		}
-	default:
-		return result, errors.New("Invalid workspace download selection.")
+	suffix, title, err := workspaceBatchKind(kind, overwrite)
+	if err != nil {
+		return result, err
 	}
-	s.mu.Lock()
-	if s.workspaceBatchRunning {
-		s.mu.Unlock()
-		return result, errors.New("A workspace download is already running.")
+	batch, previous, err := s.startWorkspaceBatch(examID, server, kind, overwrite)
+	if err != nil {
+		return result, err
 	}
-	if !validID(examID) || s.stopped || !s.view.Connected || !s.view.Loaded || s.view.Workspace == nil || s.view.ExamID != examID || s.view.Server != server {
-		s.mu.Unlock()
-		return result, errors.New("Load the workspace exam before starting the download.")
-	}
-	ctx, base, token, link, previous := s.connection, s.view.Server, s.token, s.link, s.downloadParent
-	exam := ExamEntry{ID: examID}
-	for _, entry := range s.view.Catalog.Exams {
-		if entry.ID == examID {
-			exam = entry
-			break
-		}
-	}
-	s.workspaceBatchRunning = true
-	s.workspaceBatchProgress = WorkspaceBatchProgress{}
-	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
 		s.workspaceBatchRunning = false
@@ -109,35 +83,18 @@ func (s *Service) DownloadWorkspaceBatch(examID, server, kind string, overwrite 
 		result.Cancelled = err == nil
 		return result, err
 	}
-	if err := s.stillLinked(link); err != nil {
+	if err := s.stillLinked(batch.link); err != nil {
 		return result, err
 	}
-	folder, err = filepath.Abs(folder)
+	folder, root, err := openBatchFolder(folder)
 	if err != nil {
-		return result, errors.New("The chosen folder is not usable.")
-	}
-	info, err := os.Lstat(folder)
-	if err != nil || !info.IsDir() {
-		return result, errors.New("Choose an existing folder, not a symbolic link.")
-	}
-	root, err := os.OpenRoot(folder)
-	if err != nil {
-		return result, errors.New("Cannot open the chosen folder.")
+		return result, err
 	}
 	defer root.Close()
-	opened, err := root.Stat(".")
-	if err != nil || !os.SameFile(info, opened) {
-		return result, errors.New("The chosen folder changed. Choose the folder again.")
-	}
+	batch.root = root
 
-	var roster Roster
-	if err := getJSON(ctx, s.client, base, token, http.MethodGet, "/admin/sessions?exam_id="+examID, nil, &roster); err != nil {
-		return result, err
-	}
-	if err := validateRoster(roster, examID); err != nil {
-		return result, err
-	}
-	if err := s.stillLinked(link); err != nil {
+	roster, err := batch.roster()
+	if err != nil {
 		return result, err
 	}
 	students := batchStudents(roster, suffix)
@@ -147,51 +104,165 @@ func (s *Service) DownloadWorkspaceBatch(examID, server, kind string, overwrite 
 	s.mu.Unlock()
 	result.Folder = folder
 	result.Issues = []WorkspaceBatchIssue{}
-	// Keep the usual timeout for the roster and metadata, but allow time for the server to stream large artifacts.
-	artifactClient := *s.client
-	artifactClient.Timeout = max(artifactClient.Timeout, 5*time.Minute)
 	for i, student := range students {
-		var issue error
-		status := "skipped"
-		switch {
-		case student.session == "":
-			issue = errors.New("No session for this exam.")
-		case ctx.Err() != nil:
-			status, issue = "failed", errBatchConnection
-		case student.problem != "":
-			status, issue = "failed", errors.New(student.problem)
-		default:
-			// Skip existing destinations before transferring artifacts unless the proctor opted in to report replacement.
-			if !overwrite {
-				issue = batchDestAvailable(root, student.target)
-			}
-			if issue == nil {
-				if kind == "files" {
-					issue = s.exportWorkspaceFiles(ctx, base, token, examID, &artifactClient, root, student)
-				} else {
-					issue = s.exportWorkspaceReport(ctx, base, token, exam, root, student, kind, overwrite)
-				}
-			}
-			if issue != nil && !errors.Is(issue, errBatchExists) && !errors.Is(issue, errBatchNoSubmission) && !errors.Is(issue, errBatchNoFiles) && !errors.Is(issue, errBatchNotGraded) && !errors.Is(issue, errBatchNewSubmission) {
-				status = "failed"
-			}
-		}
-		switch {
-		case issue == nil:
-			result.Written++
-		case status == "skipped":
-			result.Skipped++
-		default:
-			result.Failed++
-		}
-		if issue != nil {
-			result.Issues = append(result.Issues, WorkspaceBatchIssue{Student: student.Student, Status: status, Reason: issue.Error()})
-		}
+		status, issue := batch.export(student)
+		result.record(student.Student, status, issue)
 		s.mu.Lock()
 		s.workspaceBatchProgress.Done = i + 1
 		s.mu.Unlock()
 	}
 	return result, nil
+}
+
+// workspaceBatchKind is the destination suffix and the folder dialog's title of a kind of batch: the students' files, or their
+// evaluation reports in Markdown or JSON. Only reports can be overwritten.
+func workspaceBatchKind(kind string, overwrite bool) (suffix, title string, err error) {
+	switch kind {
+	case "files":
+		if overwrite {
+			return "", "", errors.New("Only evaluation reports can be overwritten.")
+		}
+		return "-files", "Download all student files", nil
+	case "reports":
+		return "-report.md", "Download all evaluation reports", nil
+	case "reports-json":
+		return "-report.json", "Download all evaluation reports", nil
+	default:
+		return "", "", errors.New("Invalid workspace download selection.")
+	}
+}
+
+// workspaceBatch is one run of DownloadWorkspaceBatch: the exam and the connection captured before the folder dialog opens,
+// and the folder it writes in.
+type workspaceBatch struct {
+	s           *Service
+	ctx         context.Context
+	base, token string
+	link        uint64
+	exam        ExamEntry
+	kind        string
+	overwrite   bool
+	// artifacts keeps the usual timeout for the roster and metadata, but allows time for the server to stream large artifacts.
+	artifacts *http.Client
+	root      *os.Root
+}
+
+// startWorkspaceBatch captures the exam and the connection of a batch and marks it running. It refuses while another batch
+// runs, or when the exam is not the workspace exam loaded from that server. previous is the folder of the last download, for
+// the folder dialog.
+func (s *Service) startWorkspaceBatch(examID, server, kind string, overwrite bool) (batch *workspaceBatch, previous string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.workspaceBatchRunning {
+		return nil, "", errors.New("A workspace download is already running.")
+	}
+	if !validID(examID) || s.stopped || !s.view.Connected || !s.view.Loaded || s.view.Workspace == nil || s.view.ExamID != examID || s.view.Server != server {
+		return nil, "", errors.New("Load the workspace exam before starting the download.")
+	}
+	artifacts := *s.client
+	artifacts.Timeout = max(artifacts.Timeout, 5*time.Minute)
+	batch = &workspaceBatch{s: s, ctx: s.connection, base: s.view.Server, token: s.token, link: s.link, exam: ExamEntry{ID: examID}, kind: kind, overwrite: overwrite, artifacts: &artifacts}
+	for _, entry := range s.view.Catalog.Exams {
+		if entry.ID == examID {
+			batch.exam = entry
+			break
+		}
+	}
+	s.workspaceBatchRunning = true
+	s.workspaceBatchProgress = WorkspaceBatchProgress{}
+	return batch, s.downloadParent, nil
+}
+
+// openBatchFolder opens the chosen folder so that the batch writes only inside it. It refuses a symbolic link, and a folder
+// that changed while it was being opened.
+func openBatchFolder(chosen string) (string, *os.Root, error) {
+	folder, err := filepath.Abs(chosen)
+	if err != nil {
+		return "", nil, errors.New("The chosen folder is not usable.")
+	}
+	info, err := os.Lstat(folder)
+	if err != nil || !info.IsDir() {
+		return "", nil, errors.New("Choose an existing folder, not a symbolic link.")
+	}
+	root, err := os.OpenRoot(folder)
+	if err != nil {
+		return "", nil, errors.New("Cannot open the chosen folder.")
+	}
+	opened, err := root.Stat(".")
+	if err != nil || !os.SameFile(info, opened) {
+		root.Close()
+		return "", nil, errors.New("The chosen folder changed. Choose the folder again.")
+	}
+	return folder, root, nil
+}
+
+// roster reads the exam's sessions, and discards them when the connection changed meanwhile.
+func (b *workspaceBatch) roster() (Roster, error) {
+	var roster Roster
+	if err := getJSON(b.ctx, b.s.client, b.base, b.token, http.MethodGet, "/admin/sessions?exam_id="+b.exam.ID, nil, &roster); err != nil {
+		return Roster{}, err
+	}
+	if err := validateRoster(roster, b.exam.ID); err != nil {
+		return Roster{}, err
+	}
+	if err := b.s.stillLinked(b.link); err != nil {
+		return Roster{}, err
+	}
+	return roster, nil
+}
+
+// export writes one student's artifact. When it cannot, status says whether the student is skipped, as when they have
+// nothing to download, or failed.
+func (b *workspaceBatch) export(student workspaceBatchStudent) (status string, issue error) {
+	switch {
+	case student.session == "":
+		return "skipped", errors.New("No session for this exam.")
+	case b.ctx.Err() != nil:
+		return "failed", errBatchConnection
+	case student.problem != "":
+		return "failed", errors.New(student.problem)
+	}
+	// Skip existing destinations before transferring artifacts unless the proctor opted in to report replacement.
+	if !b.overwrite {
+		issue = batchDestAvailable(b.root, student.target)
+	}
+	if issue == nil {
+		if b.kind == "files" {
+			issue = b.s.exportWorkspaceFiles(b.ctx, b.base, b.token, b.exam.ID, b.artifacts, b.root, student)
+		} else {
+			issue = b.s.exportWorkspaceReport(b.ctx, b.base, b.token, b.exam, b.root, student, b.kind, b.overwrite)
+		}
+	}
+	if issue != nil && !batchSkips(issue) {
+		return "failed", issue
+	}
+	return "skipped", issue
+}
+
+// batchSkips says whether a problem skips a student instead of failing them: their destination exists, or they have no
+// finished artifact to download.
+func batchSkips(issue error) bool {
+	for _, skip := range []error{errBatchExists, errBatchNoSubmission, errBatchNoFiles, errBatchNotGraded, errBatchNewSubmission} {
+		if errors.Is(issue, skip) {
+			return true
+		}
+	}
+	return false
+}
+
+// record counts one student's outcome, and lists the student when there was a problem.
+func (r *WorkspaceBatchResult) record(student Student, status string, issue error) {
+	switch {
+	case issue == nil:
+		r.Written++
+	case status == "skipped":
+		r.Skipped++
+	default:
+		r.Failed++
+	}
+	if issue != nil {
+		r.Issues = append(r.Issues, WorkspaceBatchIssue{Student: student, Status: status, Reason: issue.Error()})
+	}
 }
 
 type workspaceBatchStudent struct {
