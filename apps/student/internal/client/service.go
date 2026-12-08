@@ -148,24 +148,9 @@ type Service struct {
 }
 
 func New(options Options) (*Service, error) {
-	server, err := validateServer(options.Server)
+	server, err := validateOptions(options)
 	if err != nil {
 		return nil, err
-	}
-	if options.Debounce <= 0 || options.Periodic <= 0 || options.Poll <= 0 || options.RequestTimeout <= 0 || options.RetryMin <= 0 || options.RetryMax < options.RetryMin {
-		return nil, errors.New("Client intervals must be positive and retry bounds ordered.")
-	}
-	if err := options.Monitoring.validate(); err != nil {
-		return nil, err
-	}
-	if err := options.Sound.validate(); err != nil {
-		return nil, err
-	}
-	if options.Screenshots.Required && (options.Screenshots.Capture == nil || options.Screenshots.Test == nil || options.Screenshots.Permission == nil) {
-		return nil, errors.New("Required screenshot verification and capture adapters must be configured.")
-	}
-	if options.Screenshots.Capture != nil && (options.Screenshots.Timeout <= 0 || options.Screenshots.Lifetime < options.Screenshots.Timeout || options.Screenshots.Attempts < 1 || options.Screenshots.Attempts > 3 || options.Screenshots.MaxPending < 1 || options.Screenshots.MaxPending > 2) {
-		return nil, errors.New("Capture intervals/attempts/queue limits are invalid.")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Service{options: options, ctx: ctx, cancel: cancel, server: server, phase: "login", stale: true, wake: make(chan struct{}, 1), pollNow: make(chan struct{}, 1), blockedRevision: -1}
@@ -179,7 +164,44 @@ func New(options Options) (*Service, error) {
 	// The student's own sound settings are recorded here, before anything can change them.
 	s.sound = newSoundManager(options.Sound)
 	s.sound.check()
-	monitoring := options.Monitoring
+	s.monitor = newMonitor(s.ctx, s.http, s.monitoring(options.Monitoring), options.RetryMin, options.RetryMax, s.pollNow)
+	s.tools = newToolQueue(s.ctx, s.http, options.RetryMin, options.RetryMax)
+	s.workspace = newWorkspaceLink(s.ctx, s.http, options.Workspace, options.RetryMin, options.RetryMax)
+	s.wg.Add(4)
+	go s.writeLoop()
+	go s.pollLoop()
+	go func() { defer s.wg.Done(); s.tools.run() }()
+	go func() { defer s.wg.Done(); s.sound.run(s.ctx) }()
+	return s, nil
+}
+
+// validateOptions checks the options a service is made with, and returns the server's address as the service keeps it.
+func validateOptions(options Options) (string, error) {
+	server, err := validateServer(options.Server)
+	if err != nil {
+		return "", err
+	}
+	if options.Debounce <= 0 || options.Periodic <= 0 || options.Poll <= 0 || options.RequestTimeout <= 0 || options.RetryMin <= 0 || options.RetryMax < options.RetryMin {
+		return "", errors.New("Client intervals must be positive and retry bounds ordered.")
+	}
+	if err := options.Monitoring.validate(); err != nil {
+		return "", err
+	}
+	if err := options.Sound.validate(); err != nil {
+		return "", err
+	}
+	if options.Screenshots.Required && (options.Screenshots.Capture == nil || options.Screenshots.Test == nil || options.Screenshots.Permission == nil) {
+		return "", errors.New("Required screenshot verification and capture adapters must be configured.")
+	}
+	if options.Screenshots.Capture != nil && (options.Screenshots.Timeout <= 0 || options.Screenshots.Lifetime < options.Screenshots.Timeout || options.Screenshots.Attempts < 1 || options.Screenshots.Attempts > 3 || options.Screenshots.MaxPending < 1 || options.Screenshots.MaxPending > 2) {
+		return "", errors.New("Capture intervals/attempts/queue limits are invalid.")
+	}
+	return server, nil
+}
+
+// monitoring is the monitor's options: the given ones, with the sound checks, and with each callback the capture manager needs
+// told first, then the given callback, if any.
+func (s *Service) monitoring(monitoring MonitorOptions) MonitorOptions {
 	monitoring.Sound = s.sound.report
 	monitoring.SoundCheck = s.sound.refresh
 	ack, captured := monitoring.OnLossAcknowledged, monitoring.OnCapture
@@ -221,15 +243,7 @@ func New(options Options) (*Service, error) {
 			away(reason)
 		}
 	}
-	s.monitor = newMonitor(s.ctx, s.http, monitoring, options.RetryMin, options.RetryMax, s.pollNow)
-	s.tools = newToolQueue(s.ctx, s.http, options.RetryMin, options.RetryMax)
-	s.workspace = newWorkspaceLink(s.ctx, s.http, options.Workspace, options.RetryMin, options.RetryMax)
-	s.wg.Add(4)
-	go s.writeLoop()
-	go s.pollLoop()
-	go func() { defer s.wg.Done(); s.tools.run() }()
-	go func() { defer s.wg.Done(); s.sound.run(s.ctx) }()
-	return s, nil
+	return monitoring
 }
 func (s *Service) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
 	context.AfterFunc(ctx, s.cancel)
@@ -342,24 +356,13 @@ func (s *Service) Login(ctx context.Context, server, account, pin string) (View,
 		return View{}, errors.New("A login or load is already running.")
 	}
 	defer s.loginMu.Unlock()
-	base, err := validateServer(server)
+	base, account, err := loginInput(server, account, pin)
 	if err != nil {
 		return View{}, err
 	}
-	account = strings.TrimSpace(account)
-	if account == "" || strings.TrimSpace(pin) == "" || !utf8.ValidString(account) || !utf8.ValidString(pin) {
-		return View{}, errors.New("Account number and exam PIN are required.")
+	if err := s.loginAllowed(); err != nil {
+		return View{}, err
 	}
-	s.mu.Lock()
-	if !s.rulesAccepted {
-		s.mu.Unlock()
-		return View{}, errors.New("Read and acknowledge the monitoring disclosure before login.")
-	}
-	if s.token != "" {
-		s.mu.Unlock()
-		return View{}, errors.New("A session is already open. Retry loading it instead of logging in again.")
-	}
-	s.mu.Unlock()
 	request, cancel := s.callContext(ctx)
 	defer cancel()
 	// A real screenshot is taken before the server is asked for a session: no deadline starts while the student is still
@@ -380,6 +383,40 @@ func (s *Service) Login(ctx context.Context, server, account, pin string) (View,
 	if reply.Token == "" || reply.SessionID == "" || reply.DeadlineAt.IsZero() || reply.ServerTime.IsZero() {
 		return View{}, errors.New("Login response is invalid. Retry login to resume; the server may have started the session.")
 	}
+	s.startSession(base, account, reply)
+	return s.load(request)
+}
+
+// loginInput checks what the student typed to log in, and returns the server's address as the service keeps it and the
+// account without the spaces around it.
+func loginInput(server, account, pin string) (string, string, error) {
+	base, err := validateServer(server)
+	if err != nil {
+		return "", "", err
+	}
+	account = strings.TrimSpace(account)
+	if account == "" || strings.TrimSpace(pin) == "" || !utf8.ValidString(account) || !utf8.ValidString(pin) {
+		return "", "", errors.New("Account number and exam PIN are required.")
+	}
+	return base, account, nil
+}
+
+// loginAllowed refuses a login before the student acknowledged the monitoring disclosure, or while a session is open.
+func (s *Service) loginAllowed() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.rulesAccepted {
+		return errors.New("Read and acknowledge the monitoring disclosure before login.")
+	}
+	if s.token != "" {
+		return errors.New("A session is already open. Retry loading it instead of logging in again.")
+	}
+	return nil
+}
+
+// startSession takes the session the server opened: the service, the capture manager, the sound, the monitor and the
+// calculator's queue work for it from now on, and the exam is loaded next.
+func (s *Service) startSession(base, account string, reply loginReply) {
 	// Older servers don't send roster identity; the accepted account number is still available.
 	if reply.AccountNumber != "" {
 		account = reply.AccountNumber
@@ -403,7 +440,6 @@ func (s *Service) Login(ctx context.Context, server, account, pin string) (View,
 	s.locked = reply.Locked
 	s.monitor.setServerLock(reply.Locked)
 	s.mu.Unlock()
-	return s.load(request)
 }
 func (s *Service) RetryLoad(ctx context.Context) (View, error) {
 	if !s.loginMu.TryLock() {
@@ -425,80 +461,128 @@ func (s *Service) load(ctx context.Context) (View, error) {
 	s.mu.Lock()
 	base, token := s.server, s.token
 	s.mu.Unlock()
-	var reply examReply
-	examErr := requestJSON(ctx, s.http, base, token, http.MethodGet, "/exam", nil, &reply)
-	var status Status
-	observedAt := time.Now()
-	statusErr := requestJSON(ctx, s.http, base, token, http.MethodGet, "/session-status", nil, &status)
-	if statusErr == nil {
-		statusErr = validateStatus(status)
-	}
-	// An exam with no exercises is a workspace exam, or a mistake: the server says which.
-	var work *workspaceReply
-	var workErr error
-	if examErr == nil && statusErr == nil && len(reply.Content.Exercises) == 0 {
-		work, workErr = s.fetchWorkspace(ctx, base, token)
-	}
+	l := s.fetchLoad(ctx, base, token)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if statusErr != nil {
+	if l.statusErr != nil {
 		s.stale = true
-		s.statusError = statusErr.Error()
-		return s.viewLocked(true), statusErr
+		s.statusError = l.statusErr.Error()
+		return s.viewLocked(true), l.statusErr
 	}
-	s.observeStatus(status, observedAt)
-	s.monitor.setPolicy(status.Policy)
-	s.monitor.setNetworkLocksLeft(status.NetworkLocksLeft)
-	if finalStatus(status.State) {
+	s.takeStatusLocked(l.status, l.observedAt)
+	if finalStatus(l.status.State) {
 		s.monitor.stop("Session finalized; ordinary telemetry stopped.")
 	}
-	s.stale = false
-	s.statusError = ""
-	s.locked = status.Locked
-	s.monitor.setServerLock(status.Locked)
-	if examErr != nil {
-		if finalStatus(status.State) {
-			s.phase = "complete"
-			s.calcAns, s.calcAnsProgrammer = calc.Quantity{}, calc.Value{} // the exam ended: the calculator's ans goes with it (D11)
-			return s.viewLocked(true), nil
-		}
-		if failureCode(examErr) == 423 {
-			// The exam is locked: the questions are not sent while it is, and the lock screen takes their place.
-			if s.locked == nil {
-				// Locked between the two requests; the next status says since when and why.
-				s.locked = &Lock{Since: time.Now()}
-			}
-			s.phase = "locked"
-			return s.viewLocked(true), nil
-		}
-		return s.viewLocked(true), examErr
+	s.locked = l.status.Locked
+	s.monitor.setServerLock(l.status.Locked)
+	if l.examErr != nil {
+		return s.examRefusedLocked(l.examErr, l.status)
 	}
-	exercises := len(reply.Content.Exercises)
-	if workErr != nil {
-		return s.viewLocked(true), workErr
+	if l.workErr != nil {
+		return s.viewLocked(true), l.workErr
 	}
-	if work != nil && reply.ID != "" && exercises == 0 {
-		s.exam = &reply.Exam
+	if l.work != nil && l.exam.ID != "" && len(l.exam.Content.Exercises) == 0 {
+		s.exam = &l.exam.Exam
 		s.answers = map[string]string{}
 		s.saved = nil
 		s.phase = "exam"
 		s.lastAttempt = time.Now()
-		s.workspace.configure(base, token, work)
-		if finalStatus(status.State) {
-			s.phase = "complete"
-			s.calcAns, s.calcAnsProgrammer = calc.Quantity{}, calc.Value{}
-		}
-		if s.locked != nil {
-			s.phase = "locked"
-		}
-		signal(s.pollNow)
+		s.workspace.configure(base, token, l.work)
+		s.showExamLocked(l.status)
 		return s.viewLocked(true), nil
 	}
+	answers, err := examAnswers(l.exam)
+	if err != nil {
+		return s.viewLocked(true), err
+	}
+	s.exam = &l.exam.Exam
+	s.answers = answers
+	s.saved = l.exam.Latest
+	s.exercise = max(s.exercise, l.exam.CurrentExercise)
+	s.phase = "exam"
+	s.lastAttempt = time.Now()
+	s.showExamLocked(l.status)
+	return s.viewLocked(true), nil
+}
+
+// loaded is what a load asked the server for: the exam, the session's status and, for an exam without exercises, its
+// workspace, each with the error it came with.
+type loaded struct {
+	exam                        examReply
+	status                      Status
+	observedAt                  time.Time
+	work                        *workspaceReply
+	examErr, statusErr, workErr error
+}
+
+// fetchLoad asks the server for the exam and the session's status, and for the workspace of an exam that has no exercises:
+// an exam with none is a workspace exam, or a mistake, and the server says which.
+func (s *Service) fetchLoad(ctx context.Context, base, token string) loaded {
+	var l loaded
+	l.examErr = requestJSON(ctx, s.http, base, token, http.MethodGet, "/exam", nil, &l.exam)
+	l.observedAt = time.Now()
+	l.statusErr = requestJSON(ctx, s.http, base, token, http.MethodGet, "/session-status", nil, &l.status)
+	if l.statusErr == nil {
+		l.statusErr = validateStatus(l.status)
+	}
+	if l.examErr == nil && l.statusErr == nil && len(l.exam.Content.Exercises) == 0 {
+		l.work, l.workErr = s.fetchWorkspace(ctx, base, token)
+	}
+	return l
+}
+
+// takeStatusLocked takes a status the server sent: its timing, the monitoring policy and the student's network locks left.
+// The timing is no longer stale.
+func (s *Service) takeStatusLocked(status Status, observedAt time.Time) {
+	s.observeStatus(status, observedAt)
+	s.monitor.setPolicy(status.Policy)
+	s.monitor.setNetworkLocksLeft(status.NetworkLocksLeft)
+	s.stale = false
+	s.statusError = ""
+}
+
+// examRefusedLocked is what a load shows when the server did not send the exam: the end of a session that is over, the lock
+// screen of an exam that is locked, or else the error.
+func (s *Service) examRefusedLocked(err error, status Status) (View, error) {
+	if finalStatus(status.State) {
+		s.phase = "complete"
+		s.calcAns, s.calcAnsProgrammer = calc.Quantity{}, calc.Value{} // the exam ended: the calculator's ans goes with it (D11)
+		return s.viewLocked(true), nil
+	}
+	if failureCode(err) == 423 {
+		// The exam is locked: the questions are not sent while it is, and the lock screen takes their place.
+		if s.locked == nil {
+			// Locked between the two requests; the next status says since when and why.
+			s.locked = &Lock{Since: time.Now()}
+		}
+		s.phase = "locked"
+		return s.viewLocked(true), nil
+	}
+	return s.viewLocked(true), err
+}
+
+// showExamLocked shows the exam a load brought: complete when the session is over, the lock screen while it is locked, and
+// otherwise the exam. The poll is woken to bring the status up to date.
+func (s *Service) showExamLocked(status Status) {
+	if finalStatus(status.State) {
+		s.phase = "complete"
+		s.calcAns, s.calcAnsProgrammer = calc.Quantity{}, calc.Value{} // the exam ended: the calculator's ans goes with it (D11)
+	}
+	if s.locked != nil {
+		s.phase = "locked"
+	}
+	signal(s.pollNow)
+}
+
+// examAnswers checks the question exam a load received and returns its answers, one for each answer field: every field must
+// have a name, and a name of its own.
+func examAnswers(reply examReply) (map[string]string, error) {
+	exercises := len(reply.Content.Exercises)
 	if reply.ID == "" || exercises == 0 || reply.Answers == nil || reply.Navigation != "free" && reply.Navigation != "forward_only" || reply.CurrentExercise < 0 || reply.CurrentExercise >= exercises {
-		return s.viewLocked(true), errors.New("Exam response is invalid. Retry loading the session.")
+		return nil, errors.New("Exam response is invalid. Retry loading the session.")
 	}
 	if reply.Latest != nil && (reply.Latest.Sequence <= 0 || reply.Latest.SavedAt.IsZero()) {
-		return s.viewLocked(true), errors.New("Saved version metadata is invalid.")
+		return nil, errors.New("Saved version metadata is invalid.")
 	}
 	answers := map[string]string{}
 	for _, exercise := range reply.Content.Exercises {
@@ -508,29 +592,15 @@ func (s *Service) load(ctx context.Context) (View, error) {
 		}
 		for _, slot := range slots {
 			if slot.ID == "" {
-				return s.viewLocked(true), errors.New("Exam answer field identity is invalid.")
+				return nil, errors.New("Exam answer field identity is invalid.")
 			}
 			if _, duplicate := answers[slot.ID]; duplicate {
-				return s.viewLocked(true), errors.New("Exam answer field identity is duplicated.")
+				return nil, errors.New("Exam answer field identity is duplicated.")
 			}
 			answers[slot.ID] = reply.Answers[slot.ID]
 		}
 	}
-	s.exam = &reply.Exam
-	s.answers = answers
-	s.saved = reply.Latest
-	s.exercise = max(s.exercise, reply.CurrentExercise)
-	s.phase = "exam"
-	s.lastAttempt = time.Now()
-	if finalStatus(status.State) {
-		s.phase = "complete"
-		s.calcAns, s.calcAnsProgrammer = calc.Quantity{}, calc.Value{} // the exam ended: the calculator's ans goes with it (D11)
-	}
-	if s.locked != nil {
-		s.phase = "locked"
-	}
-	signal(s.pollNow)
-	return s.viewLocked(true), nil
+	return answers, nil
 }
 func (s *Service) checkAnswers(answers map[string]string) (map[string]string, error) {
 	if s.exam == nil || answers == nil {
@@ -663,111 +733,160 @@ func (s *Service) writeLoop() {
 func (s *Service) writeOnce() {
 	defer s.notifyCompletion()
 	s.mu.Lock()
-	now := time.Now()
-	if s.token == "" || s.exam == nil || s.phase == "loading" || !s.retryAt.IsZero() && now.Before(s.retryAt) {
-		s.mu.Unlock()
-		return
-	}
-	submit := s.pendingSubmit != nil
-	moving := !submit && s.pendingAdvance != nil && s.phase == "exam"
-	if !submit && !moving && (s.phase != "exam" || s.revision <= s.acknowledged || s.revision == s.blockedRevision || now.Sub(s.lastEdit) < s.options.Debounce && now.Sub(s.lastAttempt) < s.options.Periodic && s.retryAt.IsZero()) {
-		s.mu.Unlock()
-		return
-	}
-	work := snapshot{maps.Clone(s.answers), s.revision}
-	from := 0
-	if submit {
-		work = *s.pendingSubmit
-	} else if moving {
-		work, from = s.pendingAdvance.snapshot, s.pendingAdvance.from
-	}
-	base, token := s.server, s.token
-	s.inflight = true
-	s.lastAttempt = now
+	w, due := s.nextWriteLocked(time.Now())
 	s.mu.Unlock()
-	path := "/autosave"
-	var input, output any = struct {
-		Answers map[string]string `json:"answers"`
-	}{work.answers}, nil
-	var saved Saved
-	var final Final
-	var moved advanceReply
-	switch {
-	case submit:
-		path = "/submit"
-		output = &final
-	case moving:
-		path = "/advance"
-		input = struct {
-			Answers map[string]string `json:"answers"`
-			From    int               `json:"from_exercise"`
-		}{work.answers, from}
-		output = &moved
-	default:
-		output = &saved
+	if !due {
+		return
 	}
-	err := requestJSON(s.ctx, s.http, base, token, http.MethodPost, path, input, output)
-	if err == nil {
-		switch {
-		case submit && (final.VersionID <= 0 || final.Sequence <= 0 || final.SubmittedAt.IsZero() || !finalStatus(final.Status)),
-			moving && (moved.CurrentExercise != from+1 || moved.Sequence <= 0 || moved.SavedAt.IsZero()),
-			!submit && !moving && (saved.Sequence <= 0 || saved.SavedAt.IsZero()):
-			err = &apiFailure{message: "Write response is invalid. Acknowledgment is unavailable."}
-		}
-	}
+	reply, err := s.sendWrite(w)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.inflight = false
 	if err != nil {
-		if failureCode(err) == 423 {
-			// The exam is locked: nothing is lost. The answers stay and are sent once a proctor unlocks the exam; the next
-			// status says since when and why.
-			if s.locked == nil {
-				s.locked = &Lock{Since: time.Now()}
-			}
-			s.phase = "locked"
-			s.retryAt = time.Now().Add(s.options.Poll)
-			signal(s.pollNow)
-			return
-		}
-		switch {
-		case submit:
-			s.submitError = err.Error()
-		case moving:
-			s.advanceError = err.Error()
-		default:
-			s.saveError = err.Error()
-		}
-		if retryable(err) {
-			s.backoff = min(max(s.backoff*2, s.options.RetryMin), s.options.RetryMax)
-			s.retryAt = time.Now().Add(s.backoff)
-		} else {
-			s.retryAt = time.Time{}
-			switch {
-			case submit:
-				s.blockedRevision = work.revision
-				s.pendingSubmit = nil
-			case moving:
-				// The server refused to move on (it may already have the student elsewhere); editing resumes and the next
-				// status poll brings the exercise up to date.
-				s.pendingAdvance = nil
-				signal(s.pollNow)
-			default:
-				s.blockedRevision = work.revision
-			}
-		}
-		if failureCode(err) == 403 || failureCode(err) == 401 {
-			s.stale = true
-			signal(s.pollNow)
-		}
+		s.writeFailedLocked(w, err)
 		return
 	}
+	s.writeDoneLocked(w, reply)
+}
+
+// write is one write of the answers: the submission, a forward-only student's move to the next exercise from the exercise
+// from, or an autosave.
+type write struct {
+	submit, moving bool
+	work           snapshot
+	from           int
+	base, token    string
+}
+
+// writeReply is what the server answered to a write: the version it saved, or the final version of a submission, or the
+// exercise a move took the student to.
+type writeReply struct {
+	saved Saved
+	final Final
+	moved advanceReply
+}
+
+// nextWriteLocked is the write due at now, if any: a pending submission first, then a pending move, then an autosave of
+// answers the server has not acknowledged, once the student paused typing or the periodic save is due. Nothing is due before
+// a retry's time or while the exam is loading. The write it returns is in flight.
+func (s *Service) nextWriteLocked(now time.Time) (write, bool) {
+	if s.token == "" || s.exam == nil || s.phase == "loading" || !s.retryAt.IsZero() && now.Before(s.retryAt) {
+		return write{}, false
+	}
+	w := write{submit: s.pendingSubmit != nil, base: s.server, token: s.token}
+	w.moving = !w.submit && s.pendingAdvance != nil && s.phase == "exam"
+	if !w.submit && !w.moving && (s.phase != "exam" || s.revision <= s.acknowledged || s.revision == s.blockedRevision || now.Sub(s.lastEdit) < s.options.Debounce && now.Sub(s.lastAttempt) < s.options.Periodic && s.retryAt.IsZero()) {
+		return write{}, false
+	}
+	switch {
+	case w.submit:
+		w.work = *s.pendingSubmit
+	case w.moving:
+		w.work, w.from = s.pendingAdvance.snapshot, s.pendingAdvance.from
+	default:
+		w.work = snapshot{maps.Clone(s.answers), s.revision}
+	}
+	s.inflight = true
+	s.lastAttempt = now
+	return w, true
+}
+
+// sendWrite sends a write and checks what the server answered.
+func (s *Service) sendWrite(w write) (writeReply, error) {
+	var reply writeReply
+	path := "/autosave"
+	var input, output any = struct {
+		Answers map[string]string `json:"answers"`
+	}{w.work.answers}, &reply.saved
+	switch {
+	case w.submit:
+		path, output = "/submit", &reply.final
+	case w.moving:
+		path = "/advance"
+		input = struct {
+			Answers map[string]string `json:"answers"`
+			From    int               `json:"from_exercise"`
+		}{w.work.answers, w.from}
+		output = &reply.moved
+	}
+	err := requestJSON(s.ctx, s.http, w.base, w.token, http.MethodPost, path, input, output)
+	if err == nil && !reply.valid(w) {
+		err = &apiFailure{message: "Write response is invalid. Acknowledgment is unavailable."}
+	}
+	return reply, err
+}
+
+// valid says whether the reply answers w: a submission must come back final, a move at the next exercise, and each with the
+// version it saved.
+func (r writeReply) valid(w write) bool {
+	switch {
+	case w.submit:
+		return r.final.VersionID > 0 && r.final.Sequence > 0 && !r.final.SubmittedAt.IsZero() && finalStatus(r.final.Status)
+	case w.moving:
+		return r.moved.CurrentExercise == w.from+1 && r.moved.Sequence > 0 && !r.moved.SavedAt.IsZero()
+	default:
+		return r.saved.Sequence > 0 && !r.saved.SavedAt.IsZero()
+	}
+}
+
+// writeFailedLocked handles a write the server did not take. A locked exam keeps the answers for after the unlock. Otherwise
+// the error is shown; an error worth retrying is retried after a growing wait, and any other ends that write. A refused
+// authorization makes the timing stale until a status confirms the session.
+func (s *Service) writeFailedLocked(w write, err error) {
+	if failureCode(err) == 423 {
+		// The exam is locked: nothing is lost. The answers stay and are sent once a proctor unlocks the exam; the next
+		// status says since when and why.
+		if s.locked == nil {
+			s.locked = &Lock{Since: time.Now()}
+		}
+		s.phase = "locked"
+		s.retryAt = time.Now().Add(s.options.Poll)
+		signal(s.pollNow)
+		return
+	}
+	switch {
+	case w.submit:
+		s.submitError = err.Error()
+	case w.moving:
+		s.advanceError = err.Error()
+	default:
+		s.saveError = err.Error()
+	}
+	if retryable(err) {
+		s.backoff = min(max(s.backoff*2, s.options.RetryMin), s.options.RetryMax)
+		s.retryAt = time.Now().Add(s.backoff)
+	} else {
+		s.retryAt = time.Time{}
+		switch {
+		case w.submit:
+			s.blockedRevision = w.work.revision
+			s.pendingSubmit = nil
+		case w.moving:
+			// The server refused to move on (it may already have the student elsewhere); editing resumes and the next
+			// status poll brings the exercise up to date.
+			s.pendingAdvance = nil
+			signal(s.pollNow)
+		default:
+			s.blockedRevision = w.work.revision
+		}
+	}
+	if failureCode(err) == 403 || failureCode(err) == 401 {
+		s.stale = true
+		signal(s.pollNow)
+	}
+}
+
+// writeDoneLocked takes what the server answered to a write: a submission ends the exam, a move takes the student to the next
+// exercise, and each acknowledges the answers it sent.
+func (s *Service) writeDoneLocked(w write, reply writeReply) {
 	s.retryAt = time.Time{}
 	s.backoff = 0
 	s.saveError = ""
 	s.submitError = ""
 	s.advanceError = ""
-	if submit {
+	switch {
+	case w.submit:
+		final := reply.final
 		s.final = &final
 		s.monitor.stop("Session finalized; ordinary telemetry stopped.")
 		s.phase = "complete"
@@ -775,14 +894,15 @@ func (s *Service) writeOnce() {
 		s.pendingSubmit = nil
 		// A final response may select earlier expiry/proctor work, not this local snapshot.
 		signal(s.pollNow)
-	} else if moving {
-		s.saved = &Saved{Sequence: moved.Sequence, SavedAt: moved.SavedAt}
-		s.acknowledged = max(s.acknowledged, work.revision)
-		s.exercise = max(s.exercise, moved.CurrentExercise)
+	case w.moving:
+		s.saved = &Saved{Sequence: reply.moved.Sequence, SavedAt: reply.moved.SavedAt}
+		s.acknowledged = max(s.acknowledged, w.work.revision)
+		s.exercise = max(s.exercise, reply.moved.CurrentExercise)
 		s.pendingAdvance = nil
-	} else {
+	default:
+		saved := reply.saved
 		s.saved = &saved
-		s.acknowledged = max(s.acknowledged, work.revision)
+		s.acknowledged = max(s.acknowledged, w.work.revision)
 	}
 }
 func (s *Service) pollLoop() {
@@ -841,12 +961,14 @@ func (s *Service) pollOnce() {
 	if s.status != nil {
 		previousDeadline, _ = ownTimes(*s.status)
 	}
-	s.observeStatus(status, observedAt)
-	s.monitor.setPolicy(status.Policy)
-	s.monitor.setNetworkLocksLeft(status.NetworkLocksLeft)
-	s.stale = false
-	s.statusError = ""
+	s.takeStatusLocked(status, observedAt)
 	defer s.syncWorkspace()
+	s.followStatusLocked(status, previousDeadline)
+}
+
+// followStatusLocked follows what a polled status says: the exercise a forward-only student is on, and the end of the exam,
+// its lock, or a proctor's unlock. previousDeadline is the deadline before this status, or zero.
+func (s *Service) followStatusLocked(status Status, previousDeadline time.Time) {
 	// The server only ever moves a student forward, so a status read before an advance was confirmed cannot move them back.
 	if s.exam != nil && s.exam.forwardOnly() && status.CurrentExercise < len(s.exam.Content.Exercises) {
 		s.exercise = max(s.exercise, status.CurrentExercise)
@@ -868,26 +990,30 @@ func (s *Service) pollOnce() {
 		s.phase = "locked"
 	default:
 		s.monitor.setServerLock(nil)
-		if s.locked == nil {
-			return
+		if s.locked != nil {
+			s.unlockedLocked(status, previousDeadline)
 		}
-		// A proctor unlocked the exam. The time given back is how far the deadline moved.
-		s.locked = nil
-		s.unlockNote, s.addedSeconds = "Unlocked by your instructor", 0
-		if !previousDeadline.IsZero() {
-			deadline, _ := ownTimes(status)
-			s.addedSeconds = max(0, int64(deadline.Sub(previousDeadline)/time.Second))
-		}
-		if s.exam == nil {
-			// The application started on the lock screen and never had the questions: the server sends them now.
-			s.phase, s.loadAfterUnlock = "loading", true
-			signal(s.pollNow)
-			return
-		}
-		// The questions and the unsaved answers were kept: the exam comes back where the student was.
-		s.phase = "exam"
-		signal(s.wake)
 	}
+}
+
+// unlockedLocked brings the exam back after a proctor unlocked it, and says how much time was given back: how far the
+// deadline moved.
+func (s *Service) unlockedLocked(status Status, previousDeadline time.Time) {
+	s.locked = nil
+	s.unlockNote, s.addedSeconds = "Unlocked by your instructor", 0
+	if !previousDeadline.IsZero() {
+		deadline, _ := ownTimes(status)
+		s.addedSeconds = max(0, int64(deadline.Sub(previousDeadline)/time.Second))
+	}
+	if s.exam == nil {
+		// The application started on the lock screen and never had the questions: the server sends them now.
+		s.phase, s.loadAfterUnlock = "loading", true
+		signal(s.pollNow)
+		return
+	}
+	// The questions and the unsaved answers were kept: the exam comes back where the student was.
+	s.phase = "exam"
+	signal(s.wake)
 }
 
 // loadUnlockedExam loads the exam after a proctor unlocked it, for an application that started on the lock screen. A failure
