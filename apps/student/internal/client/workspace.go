@@ -254,71 +254,98 @@ func (l *workspaceLink) run(ctx context.Context) {
 		} else {
 			l.setState(connConnecting, "")
 		}
-		dialCtx, cancelDial := context.WithTimeout(ctx, 10*time.Second)
-		conn, response, err := websocket.Dial(dialCtx, websocketURL(base), &websocket.DialOptions{HTTPClient: l.http, HTTPHeader: http.Header{"Authorization": {"Bearer " + token}}})
-		cancelDial()
+		conn, status, err := l.dial(ctx, base, token)
 		if err != nil {
-			status := 0
-			if response != nil {
-				status = response.StatusCode
-			}
-			switch status {
-			case http.StatusUnauthorized:
-				l.setState(connClosed, "This computer's session is no longer valid: the account was opened on another computer. Call your instructor.")
-				l.holdUntilAsked()
-			case http.StatusLocked:
-				l.setState(connLocked, "Your exam is locked. Call your instructor.")
-				l.wait(ctx, l.retryMax)
-			case http.StatusGone, http.StatusNotFound, http.StatusForbidden:
-				l.setState(connEnded, "The exam is over.")
-				l.holdUntilAsked()
-			default:
-				l.wait(ctx, backoff)
-				backoff = min(backoff*2, l.retryMax)
-			}
+			backoff = l.dialRefused(ctx, status, backoff)
 			continue
 		}
-		conn.SetReadLimit(workspaceReadLimit)
-		l.mu.Lock()
-		l.conn, l.gen = conn, l.gen+1
-		l.state, l.note = connConnected, ""
-		l.mu.Unlock()
 		everConnected = true
 		began := time.Now()
-		reason := l.serve(ctx, conn)
-		l.mu.Lock()
-		l.conn = nil
-		l.failPendingLocked()
-		l.mu.Unlock()
-		_ = conn.CloseNow()
-		l.mu.Lock()
-		stillAllowed := l.allowed
-		l.mu.Unlock()
-		switch {
-		case !stillAllowed:
-			// The application itself closed it, for a lock, the end of the exam or its own shutdown: nothing to retry until it is open again.
-			l.setState(connIdle, "")
-		case strings.HasPrefix(reason, "replaced by a newer connection"):
-			l.mu.Lock()
-			l.manual = true
-			l.mu.Unlock()
-			l.setState(connReplaced, "This exam is open in another window, which took the workspace over. Close the other window, or take it back here.")
-		case reason == "the exam is over":
-			l.setState(connEnded, "The exam is over.")
-			l.holdUntilAsked()
-		case reason == "the exam is locked":
-			l.setState(connLocked, "Your exam is locked. Call your instructor.")
-			l.wait(ctx, l.retryMin)
-		default:
-			// A connection that lasted a while is not a reason to wait longer than the first time.
-			if time.Since(began) > 5*time.Second {
-				backoff = l.retryMin
-			}
-			l.setState(connReconnecting, "")
-			l.wait(ctx, backoff)
-			backoff = min(backoff*2, l.retryMax)
-		}
+		reason := l.use(ctx, conn)
+		backoff = l.ended(ctx, reason, time.Since(began), backoff)
 	}
+}
+
+// dial opens the connection to the student's workspace. A dial the server answered comes back with its status.
+func (l *workspaceLink) dial(ctx context.Context, base, token string) (*websocket.Conn, int, error) {
+	dialCtx, cancelDial := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelDial()
+	conn, response, err := websocket.Dial(dialCtx, websocketURL(base), &websocket.DialOptions{HTTPClient: l.http, HTTPHeader: http.Header{"Authorization": {"Bearer " + token}}})
+	status := 0
+	if err != nil && response != nil {
+		status = response.StatusCode
+	}
+	return conn, status, err
+}
+
+// dialRefused waits after a dial that failed with status, and returns the wait before the next failure. Another computer's
+// session and an exam that is over wait for the page to ask again; a locked exam is retried after a while; any other failure
+// after a growing wait.
+func (l *workspaceLink) dialRefused(ctx context.Context, status int, backoff time.Duration) time.Duration {
+	switch status {
+	case http.StatusUnauthorized:
+		l.setState(connClosed, "This computer's session is no longer valid: the account was opened on another computer. Call your instructor.")
+		l.holdUntilAsked()
+	case http.StatusLocked:
+		l.setState(connLocked, "Your exam is locked. Call your instructor.")
+		l.wait(ctx, l.retryMax)
+	case http.StatusGone, http.StatusNotFound, http.StatusForbidden:
+		l.setState(connEnded, "The exam is over.")
+		l.holdUntilAsked()
+	default:
+		l.wait(ctx, backoff)
+		backoff = min(backoff*2, l.retryMax)
+	}
+	return backoff
+}
+
+// use serves a connection until it ends, and returns the reason the server closed it with, if it did. Requests still waiting
+// for an answer fail when it ends.
+func (l *workspaceLink) use(ctx context.Context, conn *websocket.Conn) string {
+	conn.SetReadLimit(workspaceReadLimit)
+	l.mu.Lock()
+	l.conn, l.gen = conn, l.gen+1
+	l.state, l.note = connConnected, ""
+	l.mu.Unlock()
+	reason := l.serve(ctx, conn)
+	l.mu.Lock()
+	l.conn = nil
+	l.failPendingLocked()
+	l.mu.Unlock()
+	_ = conn.CloseNow()
+	return reason
+}
+
+// ended waits after a connection that lasted lasted ended for reason, and returns the wait before the next failure.
+func (l *workspaceLink) ended(ctx context.Context, reason string, lasted, backoff time.Duration) time.Duration {
+	l.mu.Lock()
+	stillAllowed := l.allowed
+	l.mu.Unlock()
+	switch {
+	case !stillAllowed:
+		// The application itself closed it, for a lock, the end of the exam or its own shutdown: nothing to retry until it is open again.
+		l.setState(connIdle, "")
+	case strings.HasPrefix(reason, "replaced by a newer connection"):
+		l.mu.Lock()
+		l.manual = true
+		l.mu.Unlock()
+		l.setState(connReplaced, "This exam is open in another window, which took the workspace over. Close the other window, or take it back here.")
+	case reason == "the exam is over":
+		l.setState(connEnded, "The exam is over.")
+		l.holdUntilAsked()
+	case reason == "the exam is locked":
+		l.setState(connLocked, "Your exam is locked. Call your instructor.")
+		l.wait(ctx, l.retryMin)
+	default:
+		// A connection that lasted a while is not a reason to wait longer than the first time.
+		if lasted > 5*time.Second {
+			backoff = l.retryMin
+		}
+		l.setState(connReconnecting, "")
+		l.wait(ctx, backoff)
+		backoff = min(backoff*2, l.retryMax)
+	}
+	return backoff
 }
 
 // holdUntilAsked waits for the page to ask again (Reconnect) or for the exam to change; used when retrying would be of no use.
