@@ -74,63 +74,16 @@ func (s *Sessions) extendGrace(ctx context.Context, id string, minutes int, reas
 	var result GraceExtension
 	var decisionErr error
 	err := s.repository.WithSessionTransaction(ctx, func(tx SessionTransaction) error {
-		now := s.clock.Now().UTC()
-		extra := time.Duration(minutes) * time.Minute
-		var sessions []domain.Session
-		scope := "session"
-		if everyone {
-			scope = "exam"
-			exam, err := tx.Exam(ctx, id)
-			if err != nil {
-				return err
-			}
-			exam.ExtraGraceSeconds += int64(extra / time.Second)
-			if _, _, err := examTiming(exam); err != nil {
-				return ErrInvalidInput
-			}
-			records, err := tx.ProctorSessions(ctx, id)
-			if err != nil {
-				return err
-			}
-			for _, record := range records {
-				sessions = append(sessions, record.Session)
-			}
-			if err := tx.AddExamGrace(ctx, id, int64(extra/time.Second)); err != nil {
-				return err
-			}
-		} else {
-			session, err := tx.SessionByID(ctx, id)
-			if err != nil {
-				return err
-			}
-			sessions = []domain.Session{session}
+		change := graceChange{reason: reason, extra: time.Duration(minutes) * time.Minute, now: s.clock.Now().UTC()}
+		sessions, scope, err := graceTargets(ctx, tx, id, change.extra, everyone)
+		if err != nil {
+			return err
 		}
+		change.scope = scope
 		for _, session := range sessions {
-			principal, _, err := s.reconcileSession(ctx, tx, session, now)
-			if err != nil {
+			if err := s.extendSessionGrace(ctx, tx, session, change, &result); err != nil {
 				return err
 			}
-			session = principal.Session
-			if terminal(session) {
-				result.Skipped++
-				continue
-			}
-			session.GraceUntil = session.GraceUntil.Add(extra)
-			if err := tx.SetGraceUntil(ctx, session.ID, session.GraceUntil); err != nil {
-				return err
-			}
-			detail, _ := json.Marshal(struct {
-				Reason   string `json:"operator_reason"`
-				Extended int64  `json:"extended_ms"`
-				Scope    string `json:"scope"`
-			}{reason, extra.Milliseconds(), scope})
-			if err := tx.AddEvent(ctx, domain.Event{SessionID: session.ID, Type: "grace_extended", OccurredAt: now, Detail: detail}); err != nil {
-				return err
-			}
-			_, grace := session.EffectiveTimes()
-			result.GraceUntil = &grace
-			result.Capped = result.Capped || grace.Before(session.GraceUntil)
-			result.Changed++
 		}
 		if !everyone && result.Changed == 0 {
 			decisionErr = ErrAlreadySubmitted
@@ -141,4 +94,74 @@ func (s *Sessions) extendGrace(ctx context.Context, id string, minutes int, reas
 		return GraceExtension{}, err
 	}
 	return result, decisionErr
+}
+
+// graceChange is one extension of grace: why, by how much, when, and whether it is for a session or a whole exam.
+type graceChange struct {
+	reason, scope string
+	extra         time.Duration
+	now           time.Time
+}
+
+// graceTargets is the sessions an extension is for, and its scope: the session id, or every session of the exam id. An
+// extension for the whole exam is added to the exam too.
+func graceTargets(ctx context.Context, tx SessionTransaction, id string, extra time.Duration, everyone bool) ([]domain.Session, string, error) {
+	if !everyone {
+		session, err := tx.SessionByID(ctx, id)
+		if err != nil {
+			return nil, "", err
+		}
+		return []domain.Session{session}, "session", nil
+	}
+	exam, err := tx.Exam(ctx, id)
+	if err != nil {
+		return nil, "", err
+	}
+	exam.ExtraGraceSeconds += int64(extra / time.Second)
+	if _, _, err := examTiming(exam); err != nil {
+		return nil, "", ErrInvalidInput
+	}
+	records, err := tx.ProctorSessions(ctx, id)
+	if err != nil {
+		return nil, "", err
+	}
+	var sessions []domain.Session
+	for _, record := range records {
+		sessions = append(sessions, record.Session)
+	}
+	if err := tx.AddExamGrace(ctx, id, int64(extra/time.Second)); err != nil {
+		return nil, "", err
+	}
+	return sessions, "exam", nil
+}
+
+// extendSessionGrace moves the end of grace of one session, once it is brought up to date, and counts it in result: a
+// finished session is skipped.
+func (s *Sessions) extendSessionGrace(ctx context.Context, tx SessionTransaction, session domain.Session, change graceChange, result *GraceExtension) error {
+	principal, _, err := s.reconcileSession(ctx, tx, session, change.now)
+	if err != nil {
+		return err
+	}
+	session = principal.Session
+	if terminal(session) {
+		result.Skipped++
+		return nil
+	}
+	session.GraceUntil = session.GraceUntil.Add(change.extra)
+	if err := tx.SetGraceUntil(ctx, session.ID, session.GraceUntil); err != nil {
+		return err
+	}
+	detail, _ := json.Marshal(struct {
+		Reason   string `json:"operator_reason"`
+		Extended int64  `json:"extended_ms"`
+		Scope    string `json:"scope"`
+	}{change.reason, change.extra.Milliseconds(), change.scope})
+	if err := tx.AddEvent(ctx, domain.Event{SessionID: session.ID, Type: "grace_extended", OccurredAt: change.now, Detail: detail}); err != nil {
+		return err
+	}
+	_, grace := session.EffectiveTimes()
+	result.GraceUntil = &grace
+	result.Capped = result.Capped || grace.Before(session.GraceUntil)
+	result.Changed++
+	return nil
 }

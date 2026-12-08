@@ -54,7 +54,7 @@ func (s *Sessions) ensureGap(ctx context.Context, tx SessionTransaction, session
 // (empty when it did not say) and the sound level.
 func (s *Sessions) Heartbeat(ctx context.Context, token, hostname, remoteAddr, appVersion string, sound domain.Sound) (HeartbeatResult, error) {
 	hostname = strings.TrimSpace(hostname)
-	if !validText(hostname, 255) || !validText(remoteAddr, 128) || !ValidAppVersion(appVersion) || strings.ContainsFunc(hostname, unicode.IsControl) || strings.ContainsFunc(remoteAddr, unicode.IsControl) || sound.VolumePercent != nil && (*sound.VolumePercent < 0 || *sound.VolumePercent > 100) {
+	if !validHeartbeat(hostname, remoteAddr, appVersion, sound) {
 		return HeartbeatResult{}, ErrInvalidInput
 	}
 	var result HeartbeatResult
@@ -64,45 +64,8 @@ func (s *Sessions) Heartbeat(ctx context.Context, token, hostname, remoteAddr, a
 			return err
 		}
 		now := principal.ServerTime
-		if session.LastSeen == nil {
-			detail, err := json.Marshal(struct {
-				Hostname   string `json:"hostname"`
-				RemoteAddr string `json:"remote_addr"`
-			}{hostname, remoteAddr})
-			if err != nil {
-				return err
-			}
-			if err := tx.AddEvent(ctx, domain.Event{SessionID: session.ID, Type: "network_connected", OccurredAt: now, Detail: detail}); err != nil {
-				return err
-			}
-		} else if session.NetworkGapSince != nil {
-			detail, err := json.Marshal(struct {
-				LastSeen      *time.Time `json:"last_seen_before_gap"`
-				OverdueAfter  time.Time  `json:"overdue_after"`
-				GapMillis     int64      `json:"gap_duration_ms"`
-				OverdueMillis int64      `json:"overdue_duration_ms"`
-				Hostname      string     `json:"hostname"`
-				RemoteAddr    string     `json:"remote_addr"`
-			}{session.LastSeen, *session.NetworkGapSince, domain.NonnegativeElapsed(now, *session.LastSeen).Milliseconds(), domain.NonnegativeElapsed(now, *session.NetworkGapSince).Milliseconds(), hostname, remoteAddr})
-			if err != nil {
-				return err
-			}
-			if err := tx.AddEvent(ctx, domain.Event{SessionID: session.ID, Type: "network_reconnected", OccurredAt: now, Detail: detail}); err != nil {
-				return err
-			}
-		} else if session.LastSeen != nil && (session.Hostname != hostname || session.RemoteAddr != remoteAddr) {
-			detail, err := json.Marshal(struct {
-				PreviousHostname   string `json:"previous_hostname"`
-				PreviousRemoteAddr string `json:"previous_remote_addr"`
-				Hostname           string `json:"hostname"`
-				RemoteAddr         string `json:"remote_addr"`
-			}{session.Hostname, session.RemoteAddr, hostname, remoteAddr})
-			if err != nil {
-				return err
-			}
-			if err := tx.AddEvent(ctx, domain.Event{SessionID: session.ID, Type: "connection_changed", OccurredAt: now, Detail: detail}); err != nil {
-				return err
-			}
+		if err := recordConnection(ctx, tx, session, hostname, remoteAddr, now); err != nil {
+			return err
 		}
 		if err := tx.TouchHeartbeat(ctx, session.ID, hostname, remoteAddr, appVersion, sound, now); err != nil {
 			return err
@@ -114,6 +77,54 @@ func (s *Sessions) Heartbeat(ctx context.Context, token, hostname, remoteAddr, a
 		return HeartbeatResult{}, err
 	}
 	return result, nil
+}
+
+// validHeartbeat says whether what a heartbeat reports can be stored: short texts without control characters, a release
+// in the expected form (or none) and a volume from 0 to 100.
+func validHeartbeat(hostname, remoteAddr, appVersion string, sound domain.Sound) bool {
+	return validText(hostname, 255) && validText(remoteAddr, 128) && ValidAppVersion(appVersion) &&
+		!strings.ContainsFunc(hostname, unicode.IsControl) && !strings.ContainsFunc(remoteAddr, unicode.IsControl) &&
+		(sound.VolumePercent == nil || *sound.VolumePercent >= 0 && *sound.VolumePercent <= 100)
+}
+
+// recordConnection records what a heartbeat says about the connection: the first contact, contact back after a network
+// gap, or another computer name or address than the last heartbeat's.
+func recordConnection(ctx context.Context, tx SessionTransaction, session domain.Session, hostname, remoteAddr string, now time.Time) error {
+	var eventType string
+	var detail any
+	switch {
+	case session.LastSeen == nil:
+		eventType = "network_connected"
+		detail = struct {
+			Hostname   string `json:"hostname"`
+			RemoteAddr string `json:"remote_addr"`
+		}{hostname, remoteAddr}
+	case session.NetworkGapSince != nil:
+		eventType = "network_reconnected"
+		detail = struct {
+			LastSeen      *time.Time `json:"last_seen_before_gap"`
+			OverdueAfter  time.Time  `json:"overdue_after"`
+			GapMillis     int64      `json:"gap_duration_ms"`
+			OverdueMillis int64      `json:"overdue_duration_ms"`
+			Hostname      string     `json:"hostname"`
+			RemoteAddr    string     `json:"remote_addr"`
+		}{session.LastSeen, *session.NetworkGapSince, domain.NonnegativeElapsed(now, *session.LastSeen).Milliseconds(), domain.NonnegativeElapsed(now, *session.NetworkGapSince).Milliseconds(), hostname, remoteAddr}
+	case session.Hostname != hostname || session.RemoteAddr != remoteAddr:
+		eventType = "connection_changed"
+		detail = struct {
+			PreviousHostname   string `json:"previous_hostname"`
+			PreviousRemoteAddr string `json:"previous_remote_addr"`
+			Hostname           string `json:"hostname"`
+			RemoteAddr         string `json:"remote_addr"`
+		}{session.Hostname, session.RemoteAddr, hostname, remoteAddr}
+	default:
+		return nil
+	}
+	data, err := json.Marshal(detail)
+	if err != nil {
+		return err
+	}
+	return tx.AddEvent(ctx, domain.Event{SessionID: session.ID, Type: eventType, OccurredAt: now, Detail: data})
 }
 
 // Presence observes committed signals without changing lifecycle or incident history.
@@ -139,64 +150,91 @@ func (s *Sessions) presence(ctx context.Context, tx SessionTransaction, session 
 	if err != nil {
 		return domain.Presence{}, err
 	}
-	policy := session.Policy
 	lifecycle := domain.EvaluateSession(session, now)
 	monitoring := lifecycle.Status == domain.Active || lifecycle.Status == domain.Grace
 	result := domain.Presence{SessionID: session.ID, ServerTime: now, Monitoring: monitoring, Connectivity: "no_heartbeat", Hostname: session.Hostname, RemoteAddr: session.RemoteAddr, AppVersion: session.AppVersion, LastSeen: session.LastSeen, EverOverdue: ever, Focus: domain.Focus{State: domain.FocusUnknown}, VolumePercent: session.Sound.VolumePercent, VolumeMuted: session.Sound.Muted, Remote: []domain.RemoteFinding{}}
 	if session.LastSeen != nil {
-		// Monitoring ends with the session: a finished one is measured up to its submission (or the end of grace, when
-		// it expired), so its heartbeat age and missed intervals stop growing.
-		until := now
-		if !monitoring {
-			_, end := session.EffectiveTimes()
-			if session.SubmittedAt != nil && session.SubmittedAt.Before(end) {
-				end = *session.SubmittedAt
-			}
-			if end.Before(until) {
-				until = end
-			}
-		}
-		age := domain.NonnegativeElapsed(until, *session.LastSeen)
-		millis := age.Milliseconds()
-		result.HeartbeatAgeMillis = &millis
-		result.MissedIntervals = int64(age / policy.HeartbeatInterval)
-		result.Overdue = monitoring && (session.NetworkGapSince != nil || age > policy.OverdueThreshold)
-		result.Connectivity = "healthy"
-		if result.Overdue {
-			result.Connectivity = "overdue"
-			result.EverOverdue = true
-		}
+		heartbeatAge(&result, session, monitoring, now)
 	}
 	if !monitoring {
 		result.Connectivity = "terminal"
+		return result, nil
 	}
-	if monitoring && session.LastSeen != nil && !result.Overdue {
-		event, err := tx.LatestFocusEvent(ctx, session.ID)
-		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+	if session.LastSeen == nil {
+		return result, nil
+	}
+	if !result.Overdue {
+		if result.Focus, err = latestFocus(ctx, tx, session, now); err != nil {
 			return domain.Presence{}, err
 		}
-		if err == nil {
-			switch event.Type {
-			case "focus_regained":
-				result.Focus = domain.Focus{State: domain.FocusFocused, Since: &event.OccurredAt}
-			case "focus_lost":
-				elapsed := domain.NonnegativeElapsed(now, event.OccurredAt)
-				duration := elapsed.Milliseconds()
-				result.Focus = domain.Focus{State: domain.FocusUnfocused, Since: &event.OccurredAt, IncidentID: &event.ID, DurationMillis: &duration, ThresholdExceeded: elapsed > policy.FocusThreshold}
-			}
-		}
 	}
-	if monitoring && session.LastSeen != nil {
-		// What the application last said it found stays the last word, even while contact is lost: it is the latest there is.
-		event, err := tx.LatestRemoteEvent(ctx, session.ID)
-		if err != nil && !errors.Is(err, domain.ErrNotFound) {
-			return domain.Presence{}, err
-		}
-		if err == nil {
-			result.Remote = remoteFindings(event.Detail)
-		}
+	// What the application last said it found stays the last word, even while contact is lost: it is the latest there is.
+	if result.Remote, err = latestRemote(ctx, tx, session); err != nil {
+		return domain.Presence{}, err
 	}
 	return result, nil
+}
+
+// heartbeatAge fills in result what the last heartbeat says: how old it is, how many heartbeats were missed since, and
+// whether contact is lost.
+func heartbeatAge(result *domain.Presence, session domain.Session, monitoring bool, now time.Time) {
+	// Monitoring ends with the session: a finished one is measured up to its submission (or the end of grace, when
+	// it expired), so its heartbeat age and missed intervals stop growing.
+	until := now
+	if !monitoring {
+		_, end := session.EffectiveTimes()
+		if session.SubmittedAt != nil && session.SubmittedAt.Before(end) {
+			end = *session.SubmittedAt
+		}
+		if end.Before(until) {
+			until = end
+		}
+	}
+	age := domain.NonnegativeElapsed(until, *session.LastSeen)
+	millis := age.Milliseconds()
+	result.HeartbeatAgeMillis = &millis
+	result.MissedIntervals = int64(age / session.Policy.HeartbeatInterval)
+	result.Overdue = monitoring && (session.NetworkGapSince != nil || age > session.Policy.OverdueThreshold)
+	result.Connectivity = "healthy"
+	if result.Overdue {
+		result.Connectivity = "overdue"
+		result.EverOverdue = true
+	}
+}
+
+// latestFocus is the focus the application last reported: focused since it came back, or away since the loss. It is unknown
+// before the first report.
+func latestFocus(ctx context.Context, tx SessionTransaction, session domain.Session, now time.Time) (domain.Focus, error) {
+	unknown := domain.Focus{State: domain.FocusUnknown}
+	event, err := tx.LatestFocusEvent(ctx, session.ID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return unknown, nil
+	}
+	if err != nil {
+		return domain.Focus{}, err
+	}
+	switch event.Type {
+	case "focus_regained":
+		return domain.Focus{State: domain.FocusFocused, Since: &event.OccurredAt}, nil
+	case "focus_lost":
+		elapsed := domain.NonnegativeElapsed(now, event.OccurredAt)
+		duration := elapsed.Milliseconds()
+		return domain.Focus{State: domain.FocusUnfocused, Since: &event.OccurredAt, IncidentID: &event.ID, DurationMillis: &duration, ThresholdExceeded: elapsed > session.Policy.FocusThreshold}, nil
+	}
+	return unknown, nil
+}
+
+// latestRemote is what the application last reported finding that shows the computer is watched or controlled from
+// elsewhere; none before the first report.
+func latestRemote(ctx context.Context, tx SessionTransaction, session domain.Session) ([]domain.RemoteFinding, error) {
+	event, err := tx.LatestRemoteEvent(ctx, session.ID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return []domain.RemoteFinding{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return remoteFindings(event.Detail), nil
 }
 
 func (s *Sessions) StudentsWithoutSession(ctx context.Context, examID string) ([]domain.Student, error) {
