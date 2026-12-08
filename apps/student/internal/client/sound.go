@@ -202,25 +202,8 @@ func (m *soundManager) check() {
 	defer m.answer(asked)
 	report := m.read()
 	m.mu.Lock()
-	if m.originalVolume == nil && report.Volume != nil {
-		original := *report.Volume
-		m.originalVolume = &original
-	}
-	if m.originalMuted == nil && report.Muted != nil {
-		original := *report.Muted
-		m.originalMuted = &original
-	}
+	reported, initial := m.observeLocked(report)
 	originalVolume, originalMuted, minimum := m.originalVolume, m.originalMuted, m.minimum
-	reported := report
-	if reported.Volume != nil {
-		clamped := min(max(*reported.Volume, 0), 100)
-		reported.Volume = &clamped
-	}
-	m.observed, m.observedAt = reported, time.Now()
-	initial := m.first
-	if report.Volume != nil || report.Muted != nil {
-		m.first = false
-	}
 	m.mu.Unlock()
 	if minimum <= 0 {
 		return
@@ -235,6 +218,36 @@ func (m *soundManager) check() {
 		m.mu.Unlock()
 		return
 	}
+	m.correct(report, reported, initial, unmute, raise, minimum)
+}
+
+// observeLocked takes a reading: the first reading of each value is the student's original, and what was read, with the
+// volume kept between 0 and 100, is what the heartbeat reports. It returns that, and whether this was the first reading.
+func (m *soundManager) observeLocked(report SoundReport) (SoundReport, bool) {
+	if m.originalVolume == nil && report.Volume != nil {
+		original := *report.Volume
+		m.originalVolume = &original
+	}
+	if m.originalMuted == nil && report.Muted != nil {
+		original := *report.Muted
+		m.originalMuted = &original
+	}
+	reported := report
+	if reported.Volume != nil {
+		clamped := min(max(*reported.Volume, 0), 100)
+		reported.Volume = &clamped
+	}
+	m.observed, m.observedAt = reported, time.Now()
+	initial := m.first
+	if report.Volume != nil || report.Muted != nil {
+		m.first = false
+	}
+	return reported, initial
+}
+
+// correct unmutes the sound, raises it to minimum, or both, and announces the outcome. A correction succeeds only when the
+// system then reads back sound that is on and loud enough.
+func (m *soundManager) correct(report, reported SoundReport, initial, unmute, raise bool, minimum int) {
 	m.mu.Lock()
 	m.found, m.foundAt = &reported, time.Now()
 	m.mu.Unlock()
