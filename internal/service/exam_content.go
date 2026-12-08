@@ -112,43 +112,53 @@ func validatePart(label, id, title string, points *float64, body string, slots [
 	}
 	size := len(id) + len(title) + len(body)
 	for k, slot := range slots {
-		slotLabel := fmt.Sprintf("%s slot %d", label, k+1)
-		if slot.ID != "" {
-			slotLabel = fmt.Sprintf("%s slot %s", label, slot.ID)
-		}
-		switch {
-		case !slotIDPattern.MatchString(slot.ID):
-			problems.add("%s: id is required and may only use letters, digits, _, . and -, at most 128 characters", slotLabel)
-		case slotIDs[slot.ID]:
-			problems.add("%s: id is already used by another slot", slotLabel)
-		case strings.Count(body, slotAttribute+slot.ID+`"`) != 1:
-			problems.add("%s: must appear exactly once in the body", slotLabel)
-		}
-		slotIDs[slot.ID] = true
-		switch slot.Kind {
-		case domain.BlankSlot:
-			if slot.Language != "" || slot.Lines != 0 || slot.Starter != "" {
-				problems.add("%s: a blank takes no language, lines or starter", slotLabel)
-			}
-		case domain.TextSlot, domain.CodeSlot:
-			if slot.Lines < 0 || slot.Lines > maxSlotLines {
-				problems.add("%s: lines must be between 0 and %d", slotLabel, maxSlotLines)
-			}
-			if slot.Language != "" && (slot.Kind != domain.CodeSlot || !languagePattern.MatchString(slot.Language)) {
-				problems.add("%s: language is a short lowercase name and only applies to code", slotLabel)
-			}
-			if !utf8.ValidString(slot.Starter) || len(slot.Starter) > maxStarterBytes {
-				problems.add("%s: starter must be UTF-8 text of at most %d bytes", slotLabel, maxStarterBytes)
-			}
-		default:
-			problems.add("%s: kind must be blank, text or code", slotLabel)
-		}
+		validateSlot(label, k, slot, body, slotIDs, problems)
 		size += len(slot.ID) + len(slot.Starter)
 	}
 	if strings.Count(body, slotAttribute) != len(slots) {
 		problems.add("%s: body holds answer slots that are not listed", label)
 	}
 	return size
+}
+
+// validateSlot checks answer slot k of a part: an id of its own that the body holds once, and what its kind allows.
+func validateSlot(label string, k int, slot domain.Slot, body string, slotIDs map[string]bool, problems *ValidationError) {
+	slotLabel := fmt.Sprintf("%s slot %d", label, k+1)
+	if slot.ID != "" {
+		slotLabel = fmt.Sprintf("%s slot %s", label, slot.ID)
+	}
+	switch {
+	case !slotIDPattern.MatchString(slot.ID):
+		problems.add("%s: id is required and may only use letters, digits, _, . and -, at most 128 characters", slotLabel)
+	case slotIDs[slot.ID]:
+		problems.add("%s: id is already used by another slot", slotLabel)
+	case strings.Count(body, slotAttribute+slot.ID+`"`) != 1:
+		problems.add("%s: must appear exactly once in the body", slotLabel)
+	}
+	slotIDs[slot.ID] = true
+	switch slot.Kind {
+	case domain.BlankSlot:
+		if slot.Language != "" || slot.Lines != 0 || slot.Starter != "" {
+			problems.add("%s: a blank takes no language, lines or starter", slotLabel)
+		}
+	case domain.TextSlot, domain.CodeSlot:
+		validateAnswerSlot(slotLabel, slot, problems)
+	default:
+		problems.add("%s: kind must be blank, text or code", slotLabel)
+	}
+}
+
+// validateAnswerSlot checks a text or code slot: its lines, a language only for code, and its starter.
+func validateAnswerSlot(slotLabel string, slot domain.Slot, problems *ValidationError) {
+	if slot.Lines < 0 || slot.Lines > maxSlotLines {
+		problems.add("%s: lines must be between 0 and %d", slotLabel, maxSlotLines)
+	}
+	if slot.Language != "" && (slot.Kind != domain.CodeSlot || !languagePattern.MatchString(slot.Language)) {
+		problems.add("%s: language is a short lowercase name and only applies to code", slotLabel)
+	}
+	if !utf8.ValidString(slot.Starter) || len(slot.Starter) > maxStarterBytes {
+		problems.add("%s: starter must be UTF-8 text of at most %d bytes", slotLabel, maxStarterBytes)
+	}
 }
 
 // startingAnswers are the answers of a session with no saved version: each text or code slot holds its starter.

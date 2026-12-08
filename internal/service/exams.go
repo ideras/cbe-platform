@@ -233,14 +233,9 @@ func (s *Exams) Delete(ctx context.Context, examID string, submissions int) (Del
 // withoutPIN skips the PIN, for a preview.
 func (s *Exams) build(ctx context.Context, input CreateExamInput, withoutPIN bool) (domain.Exam, error) {
 	var problems ValidationError
-	var grace int64
-	if input.GraceSeconds != nil {
-		grace = *input.GraceSeconds
-	} else {
-		var err error
-		if grace, err = s.grace.DefaultGraceSeconds(ctx); err != nil {
-			return domain.Exam{}, err
-		}
+	grace, err := s.examGrace(ctx, input)
+	if err != nil {
+		return domain.Exam{}, err
 	}
 	volume := DefaultMinVolumePercent
 	if input.MinVolumePercent != nil {
@@ -252,21 +247,57 @@ func (s *Exams) build(ctx context.Context, input CreateExamInput, withoutPIN boo
 	}
 	exam := domain.Exam{Title: strings.TrimSpace(input.Title), PIN: input.PIN, DurationSeconds: input.DurationSeconds,
 		GraceSeconds: grace, MinVolumePercent: volume, Navigation: navigation, Content: input.Content, OpensAt: input.OpensAt, ClosesAt: input.ClosesAt}
-	if input.Tools != nil {
-		if found := input.Tools.Validate(); len(found) > 0 {
-			for _, problem := range found {
-				problems.add("%s", problem)
-			}
-		} else {
-			exam.Tools = input.Tools
-		}
-	}
+	exam.Tools = checkedTools(input.Tools, &problems)
 	if !validText(exam.Title, 512) {
 		problems.add("title is required and must be at most 512 bytes of text")
 	}
 	if !withoutPIN && !validText(exam.PIN, 256) {
 		problems.add("pin is required and must be at most 256 bytes of text")
 	}
+	checkTiming(exam, &problems)
+	if volume < 0 || volume > 100 {
+		problems.add("min_volume_percent must be between 0 and 100")
+	}
+	if exam.OpensAt != nil && exam.ClosesAt != nil && !exam.OpensAt.Before(*exam.ClosesAt) {
+		problems.add("opens_at must be earlier than closes_at")
+	}
+	if navigation != domain.FreeNavigation && navigation != domain.ForwardOnly {
+		problems.add("navigation must be free or forward_only")
+	}
+	exam.SourceMarkdown = checkedSource(input.SourceMarkdown, &problems)
+	validateContent(exam.Content, &problems)
+	if len(problems.Problems) > 0 {
+		return domain.Exam{}, &problems
+	}
+	return exam, nil
+}
+
+// examGrace is the grace period the exam names, or the proctor's default when it names none.
+func (s *Exams) examGrace(ctx context.Context, input CreateExamInput) (int64, error) {
+	if input.GraceSeconds != nil {
+		return *input.GraceSeconds, nil
+	}
+	return s.grace.DefaultGraceSeconds(ctx)
+}
+
+// checkedTools is the exam's tools, or none when they have problems, which are added to problems.
+func checkedTools(tools *calc.Tools, problems *ValidationError) *calc.Tools {
+	if tools == nil {
+		return nil
+	}
+	found := tools.Validate()
+	for _, problem := range found {
+		problems.add("%s", problem)
+	}
+	if len(found) > 0 {
+		return nil
+	}
+	return tools
+}
+
+// checkTiming adds to problems what is wrong with the exam's duration and grace: each must be positive, and both together
+// must fit in a time.Duration.
+func checkTiming(exam domain.Exam, problems *ValidationError) {
 	const maxSeconds = math.MaxInt64 / int64(time.Second)
 	switch {
 	case exam.DurationSeconds <= 0:
@@ -282,30 +313,23 @@ func (s *Exams) build(ctx context.Context, input CreateExamInput, withoutPIN boo
 	case exam.DurationSeconds > 0 && exam.DurationSeconds <= maxSeconds && exam.GraceSeconds > maxSeconds-exam.DurationSeconds:
 		problems.add("duration_seconds plus grace_seconds is too large")
 	}
-	if volume < 0 || volume > 100 {
-		problems.add("min_volume_percent must be between 0 and 100")
+}
+
+// checkedSource is the exam's Markdown source, kept when there is one that is UTF-8 and within the size limit; a source
+// that is not is added to problems.
+func checkedSource(source *string, problems *ValidationError) *string {
+	if source == nil || *source == "" {
+		return nil
 	}
-	if exam.OpensAt != nil && exam.ClosesAt != nil && !exam.OpensAt.Before(*exam.ClosesAt) {
-		problems.add("opens_at must be earlier than closes_at")
+	switch {
+	case !utf8.ValidString(*source):
+		problems.add("source_markdown must be UTF-8 text")
+	case len(*source) > MaxSourceMarkdownBytes:
+		problems.add("source_markdown must be at most %d MiB", MaxSourceMarkdownBytes>>20)
+	default:
+		return source
 	}
-	if navigation != domain.FreeNavigation && navigation != domain.ForwardOnly {
-		problems.add("navigation must be free or forward_only")
-	}
-	if input.SourceMarkdown != nil && *input.SourceMarkdown != "" {
-		switch {
-		case !utf8.ValidString(*input.SourceMarkdown):
-			problems.add("source_markdown must be UTF-8 text")
-		case len(*input.SourceMarkdown) > MaxSourceMarkdownBytes:
-			problems.add("source_markdown must be at most %d MiB", MaxSourceMarkdownBytes>>20)
-		default:
-			exam.SourceMarkdown = input.SourceMarkdown
-		}
-	}
-	validateContent(exam.Content, &problems)
-	if len(problems.Problems) > 0 {
-		return domain.Exam{}, &problems
-	}
-	return exam, nil
+	return nil
 }
 
 func validText(value string, maxBytes int) bool {

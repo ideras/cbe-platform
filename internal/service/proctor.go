@@ -524,48 +524,68 @@ func (s *Sessions) Submission(ctx context.Context, id string) (Submission, error
 		if err != nil {
 			return err
 		}
-		session := record.Session
-		lifecycle := domain.EvaluateSession(session, s.clock.Now().UTC())
-		status := lifecycle.Status
-		if lifecycle.FinalizationPending {
-			// The session's time is over but the worker has not finalized it yet; report it as still finishing, not as submitted.
-			status = domain.Grace
+		result = submissionOf(record, s.clock.Now().UTC())
+		if terminal(record.Session) {
+			return addFinalVersion(ctx, tx, id, record.Session, &result)
 		}
-		result = Submission{SessionID: session.ID, ExamID: session.ExamID, AccountNumber: session.AccountNumber, StudentName: record.StudentName, Status: status, Final: terminal(session), SubmittedAt: session.SubmittedAt}
-		var version domain.Version
-		if terminal(session) {
-			if session.FinalVersionID == nil || session.SubmittedAt == nil {
-				return fmt.Errorf("invalid terminal session")
-			}
-			version, err = tx.Version(ctx, id, *session.FinalVersionID)
-			if err != nil {
-				return err
-			}
-			if version.SessionID != id || version.ID != *session.FinalVersionID {
-				return fmt.Errorf("inconsistent final version")
-			}
-			ending, err := finalizationEnding(ctx, tx, session)
-			if err != nil {
-				return err
-			}
-			result.Reason, result.OperatorReason = ending.Reason, ending.OperatorReason
-		} else {
-			version, err = tx.LatestVersion(ctx, id)
-			if errors.Is(err, domain.ErrNotFound) {
-				return nil // the student never saved; version stays null
-			}
-			if err != nil {
-				return err
-			}
-			if version.SessionID != id {
-				return fmt.Errorf("inconsistent latest version")
-			}
-		}
-		result.Version = &SubmissionVersion{VersionID: version.ID, Sequence: version.Sequence, SavedAt: version.SavedAt, Answers: version.Answers}
-		return nil
+		return addLatestVersion(ctx, tx, id, &result)
 	})
 	if err != nil {
 		return Submission{}, err
 	}
 	return result, nil
+}
+
+// submissionOf is the submission of the session of record, without its answers.
+func submissionOf(record domain.ProctorRecord, now time.Time) Submission {
+	session := record.Session
+	lifecycle := domain.EvaluateSession(session, now)
+	status := lifecycle.Status
+	if lifecycle.FinalizationPending {
+		// The session's time is over but the worker has not finalized it yet; report it as still finishing, not as submitted.
+		status = domain.Grace
+	}
+	return Submission{SessionID: session.ID, ExamID: session.ExamID, AccountNumber: session.AccountNumber, StudentName: record.StudentName, Status: status, Final: terminal(session), SubmittedAt: session.SubmittedAt}
+}
+
+// addFinalVersion adds to result the final answers of the finished session id and how it ended, once it is checked that
+// they agree with the session.
+func addFinalVersion(ctx context.Context, tx SessionTransaction, id string, session domain.Session, result *Submission) error {
+	if session.FinalVersionID == nil || session.SubmittedAt == nil {
+		return fmt.Errorf("invalid terminal session")
+	}
+	version, err := tx.Version(ctx, id, *session.FinalVersionID)
+	if err != nil {
+		return err
+	}
+	if version.SessionID != id || version.ID != *session.FinalVersionID {
+		return fmt.Errorf("inconsistent final version")
+	}
+	ending, err := finalizationEnding(ctx, tx, session)
+	if err != nil {
+		return err
+	}
+	result.Reason, result.OperatorReason = ending.Reason, ending.OperatorReason
+	result.Version = submissionVersion(version)
+	return nil
+}
+
+// addLatestVersion adds to result the latest answers the session id saved, if it saved any.
+func addLatestVersion(ctx context.Context, tx SessionTransaction, id string, result *Submission) error {
+	version, err := tx.LatestVersion(ctx, id)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil // the student never saved; version stays null
+	}
+	if err != nil {
+		return err
+	}
+	if version.SessionID != id {
+		return fmt.Errorf("inconsistent latest version")
+	}
+	result.Version = submissionVersion(version)
+	return nil
+}
+
+func submissionVersion(version domain.Version) *SubmissionVersion {
+	return &SubmissionVersion{VersionID: version.ID, Sequence: version.Sequence, SavedAt: version.SavedAt, Answers: version.Answers}
 }
