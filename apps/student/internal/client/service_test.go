@@ -64,6 +64,8 @@ type fixture struct {
 	// exam is to the question-exam routes.
 	workspace http.Handler
 	emptyExam bool
+	// content, when set, is the exam's content in place of sampleContent.
+	content *Content
 }
 
 // sampleContent has two exercises: q1, a text answer whose body carries markup to keep inert, and q2, a code answer.
@@ -129,6 +131,9 @@ func (f *fixture) handle(w http.ResponseWriter, r *http.Request) {
 		content := sampleContent
 		if f.emptyExam {
 			content = Content{Exercises: []Exercise{}}
+		}
+		if f.content != nil {
+			content = *f.content
 		}
 		reply := examReply{Exam: Exam{ID: "exam", Title: "Sample", Navigation: f.navigation, Content: content, Tools: f.examTools}, CurrentExercise: f.status.CurrentExercise, Answers: maps.Clone(f.answers), Latest: f.saved}
 		f.mu.Unlock()
