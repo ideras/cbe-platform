@@ -93,6 +93,8 @@ func TestCalculatorProblemsNameTheirLines(t *testing.T) {
 		"unclosed mode list":  {calculatorSource("mode=[scientific"), "line 4: calculator: mode=[scientific is not a list"},
 		"unknown disabled":    {calculatorSource("disabled=[solve]"), `line 4: calculator: disabled=[…] names nothing in the registry: "solve"`},
 		"empty disabled list": {calculatorSource("disabled=[]"), "line 4: calculator: the disabled list is empty"},
+		"unclosed disabled":   {calculatorSource("disabled=[softmax"), "line 4: calculator: disabled=[softmax is not a list"},
+		"not a pair":          {calculatorSource("angle"), `line 4: calculator: "angle" is not a setting=value pair`},
 		"unknown setting":     {calculatorSource("wx=3"), `line 4: calculator: unknown setting "wx"`},
 		"not a setting":       {calculatorSource("mode=[scientific] angle=rad"), "line 4: calculator: mode=[scientific] angle=rad is not a list"},
 		"angle twice":         {calculatorSource("angle=rad, angle=deg"), "line 4: calculator: angle is set twice"},

@@ -39,128 +39,161 @@ type bundleEntry struct {
 // so the same package gives the same archive on a computer that has no executable bit. Everything it cannot take it reports
 // through problem, with the path from the package root, and it goes on to find the rest; ok is false then.
 func buildBundle(pkg fs.FS, dir string, problem func(format string, args ...any)) (Bundle, bool) {
-	var entries []bundleEntry
-	var files int
-	var size int64
-	ok := true
-	fail := func(format string, args ...any) {
-		ok = false
-		problem(format, args...)
+	b := &bundler{pkg: pkg, dir: dir, problem: problem, ok: true}
+	if walkErr := fs.WalkDir(pkg, dir, b.visit); walkErr != nil {
+		b.fail("%s/: %v", dir, walkErr)
 	}
-	tooMany, tooBig := false, false
-	walkErr := fs.WalkDir(pkg, dir, func(name string, d fs.DirEntry, err error) error {
-		if err != nil {
-			fail("%s: %v", name, err)
-			if d != nil && d.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if name == dir {
-			return nil
-		}
-		relative := strings.TrimPrefix(name, dir+"/")
-		if reason := nameProblem(relative); reason != "" {
-			fail("%s: %s", name, reason)
-			if d.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		kind := d.Type()
-		switch {
-		case kind.IsDir():
-			entries = append(entries, bundleEntry{name: relative, kind: tar.TypeDir})
-			return nil
-		case kind&fs.ModeSymlink != 0:
-			files++
-			target, err := fs.ReadLink(pkg, name)
-			if err != nil {
-				fail("%s: the symbolic link cannot be read: %v", name, err)
-				return nil
-			}
-			if runtime.GOOS == "windows" {
-				// Windows writes a link's target with backslashes; the bundle is for Linux and holds it with slashes.
-				target = filepath.ToSlash(target)
-			}
-			if reason := linkProblem(relative, target); reason != "" {
-				fail("%s: the symbolic link %s", name, reason)
-				return nil
-			}
-			entries = append(entries, bundleEntry{name: relative, kind: tar.TypeSymlink, link: target})
-		case kind.IsRegular():
-			files++
-			info, err := d.Info()
-			if err != nil {
-				fail("%s: %v", name, err)
-				return nil
-			}
-			if size += info.Size(); size > MaxBundleBytes && !tooBig {
-				tooBig = true
-				fail("%s/ holds more than %d MiB of files; the limit is %d MiB", dir, MaxBundleBytes>>20, MaxBundleBytes>>20)
-			}
-			if files > MaxBundleFiles && !tooMany {
-				tooMany = true
-				fail("%s/ holds more than %d files; the limit is %d", dir, MaxBundleFiles, MaxBundleFiles)
-			}
-			if tooBig || tooMany {
-				return nil
-			}
-			data, err := fs.ReadFile(pkg, name)
-			if err != nil {
-				fail("%s: the file cannot be read: %v", name, err)
-				return nil
-			}
-			entries = append(entries, bundleEntry{name: relative, kind: tar.TypeReg, data: data, exec: info.Mode().Perm()&0o111 != 0 || isProgram(data)})
-		default:
-			fail("%s: it is %s; a package may hold only folders, regular files and symbolic links", name, describeIrregular(kind))
-		}
-		return nil
-	})
-	if walkErr != nil {
-		fail("%s/: %v", dir, walkErr)
+	if b.files > MaxBundleFiles && !b.tooMany {
+		b.fail("%s/ holds more than %d files; the limit is %d", dir, MaxBundleFiles, MaxBundleFiles)
 	}
-	if files > MaxBundleFiles && !tooMany {
-		fail("%s/ holds more than %d files; the limit is %d", dir, MaxBundleFiles, MaxBundleFiles)
-	}
-	if !ok {
+	if !b.ok {
 		return Bundle{}, false
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].name < entries[j].name })
+	return b.archive()
+}
+
+// bundler packs one folder of a package: the entries taken so far, how many files (links included) and bytes they hold, and
+// whether anything was wrong.
+type bundler struct {
+	pkg             fs.FS
+	dir             string
+	problem         func(format string, args ...any)
+	entries         []bundleEntry
+	files           int
+	size            int64
+	ok              bool
+	tooMany, tooBig bool
+}
+
+// fail reports a problem; the folder is not bundled.
+func (b *bundler) fail(format string, args ...any) {
+	b.ok = false
+	b.problem(format, args...)
+}
+
+// visit takes one entry of the folder, or reports why it cannot, and goes on to find the rest.
+func (b *bundler) visit(name string, d fs.DirEntry, err error) error {
+	if err != nil {
+		b.fail("%s: %v", name, err)
+		if d != nil && d.IsDir() {
+			return fs.SkipDir
+		}
+		return nil
+	}
+	if name == b.dir {
+		return nil
+	}
+	relative := strings.TrimPrefix(name, b.dir+"/")
+	if reason := nameProblem(relative); reason != "" {
+		b.fail("%s: %s", name, reason)
+		if d.IsDir() {
+			return fs.SkipDir
+		}
+		return nil
+	}
+	kind := d.Type()
+	switch {
+	case kind.IsDir():
+		b.entries = append(b.entries, bundleEntry{name: relative, kind: tar.TypeDir})
+	case kind&fs.ModeSymlink != 0:
+		b.link(name, relative)
+	case kind.IsRegular():
+		b.file(name, relative, d)
+	default:
+		b.fail("%s: it is %s; a package may hold only folders, regular files and symbolic links", name, describeIrregular(kind))
+	}
+	return nil
+}
+
+// link takes a symbolic link whose target stays inside the folder.
+func (b *bundler) link(name, relative string) {
+	b.files++
+	target, err := fs.ReadLink(b.pkg, name)
+	if err != nil {
+		b.fail("%s: the symbolic link cannot be read: %v", name, err)
+		return
+	}
+	if runtime.GOOS == "windows" {
+		// Windows writes a link's target with backslashes; the bundle is for Linux and holds it with slashes.
+		target = filepath.ToSlash(target)
+	}
+	if reason := linkProblem(relative, target); reason != "" {
+		b.fail("%s: the symbolic link %s", name, reason)
+		return
+	}
+	b.entries = append(b.entries, bundleEntry{name: relative, kind: tar.TypeSymlink, link: target})
+}
+
+// file takes a regular file while the folder is within its limits, which are reported once each.
+func (b *bundler) file(name, relative string, d fs.DirEntry) {
+	b.files++
+	info, err := d.Info()
+	if err != nil {
+		b.fail("%s: %v", name, err)
+		return
+	}
+	if b.size += info.Size(); b.size > MaxBundleBytes && !b.tooBig {
+		b.tooBig = true
+		b.fail("%s/ holds more than %d MiB of files; the limit is %d MiB", b.dir, MaxBundleBytes>>20, MaxBundleBytes>>20)
+	}
+	if b.files > MaxBundleFiles && !b.tooMany {
+		b.tooMany = true
+		b.fail("%s/ holds more than %d files; the limit is %d", b.dir, MaxBundleFiles, MaxBundleFiles)
+	}
+	if b.tooBig || b.tooMany {
+		return
+	}
+	data, err := fs.ReadFile(b.pkg, name)
+	if err != nil {
+		b.fail("%s: the file cannot be read: %v", name, err)
+		return
+	}
+	b.entries = append(b.entries, bundleEntry{name: relative, kind: tar.TypeReg, data: data, exec: info.Mode().Perm()&0o111 != 0 || isProgram(data)})
+}
+
+// archive writes the entries, sorted by name, as a tar archive, and returns it with its hash.
+func (b *bundler) archive() (Bundle, bool) {
+	sort.Slice(b.entries, func(i, j int) bool { return b.entries[i].name < b.entries[j].name })
 	var archive bytes.Buffer
 	writer := tar.NewWriter(&archive)
-	size = 0
-	for _, entry := range entries {
-		header := &tar.Header{Name: entry.name, ModTime: bundleTime, Format: tar.FormatPAX}
-		switch entry.kind {
-		case tar.TypeDir:
-			header.Typeflag, header.Name, header.Mode = tar.TypeDir, entry.name+"/", 0o755
-		case tar.TypeSymlink:
-			header.Typeflag, header.Linkname, header.Mode = tar.TypeSymlink, entry.link, 0o777
-		default:
-			header.Typeflag, header.Size, header.Mode = tar.TypeReg, int64(len(entry.data)), 0o644
-			if entry.exec {
-				header.Mode = 0o755
-			}
-			size += int64(len(entry.data))
-		}
-		if err := writer.WriteHeader(header); err != nil {
-			fail("%s/%s: %v", dir, entry.name, err)
+	var size int64
+	for _, entry := range b.entries {
+		if err := writer.WriteHeader(bundleHeader(entry)); err != nil {
+			b.fail("%s/%s: %v", b.dir, entry.name, err)
 			return Bundle{}, false
 		}
 		if entry.kind == tar.TypeReg {
+			size += int64(len(entry.data))
 			if _, err := writer.Write(entry.data); err != nil {
-				fail("%s/%s: %v", dir, entry.name, err)
+				b.fail("%s/%s: %v", b.dir, entry.name, err)
 				return Bundle{}, false
 			}
 		}
 	}
 	if err := writer.Close(); err != nil {
-		fail("%s/: %v", dir, err)
+		b.fail("%s/: %v", b.dir, err)
 		return Bundle{}, false
 	}
 	sum := sha256.Sum256(archive.Bytes())
-	return Bundle{Data: archive.Bytes(), Hash: "sha256:" + hex.EncodeToString(sum[:]), Files: files, Size: size}, true
+	return Bundle{Data: archive.Bytes(), Hash: "sha256:" + hex.EncodeToString(sum[:]), Files: b.files, Size: size}, true
+}
+
+// bundleHeader is the tar header of one entry: owner 0, the fixed time, 0755 for folders and executable files, 0777 for links
+// and 0644 for the rest.
+func bundleHeader(entry bundleEntry) *tar.Header {
+	header := &tar.Header{Name: entry.name, ModTime: bundleTime, Format: tar.FormatPAX}
+	switch entry.kind {
+	case tar.TypeDir:
+		header.Typeflag, header.Name, header.Mode = tar.TypeDir, entry.name+"/", 0o755
+	case tar.TypeSymlink:
+		header.Typeflag, header.Linkname, header.Mode = tar.TypeSymlink, entry.link, 0o777
+	default:
+		header.Typeflag, header.Size, header.Mode = tar.TypeReg, int64(len(entry.data)), 0o644
+		if entry.exec {
+			header.Mode = 0o755
+		}
+	}
+	return header
 }
 
 // isProgram says whether data starts like something the system can run: a script with a #! line or an ELF program.

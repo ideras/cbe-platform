@@ -64,117 +64,157 @@ func CompileWorkspaceDir(dir string) (WorkspaceExam, WorkspaceBundles, error) {
 // The document it returns holds the hashes of the two bundles and nothing of the grading folder. The bundles hold the bytes.
 // Everything wrong with the package comes back together as Problems, each naming its line or its path.
 func CompileWorkspaceFS(pkg fs.FS) (WorkspaceExam, WorkspaceBundles, error) {
-	var problems Problems
-	add := func(format string, args ...any) {
-		if len(problems) == maxProblems {
-			problems = append(problems, "more problems were found; fix these first")
-		}
-		if len(problems) < maxProblems {
-			problems = append(problems, fmt.Sprintf(format, args...))
-		}
-	}
-	report := func(line int, format string, args ...any) { add("line %d: "+format, append([]any{line}, args...)...) }
-
-	var exam WorkspaceExam
-	var bundles WorkspaceBundles
 	entries, err := fs.ReadDir(pkg, ".")
 	if err != nil {
-		return exam, bundles, Problems{"the package folder cannot be read: " + err.Error()}
+		return WorkspaceExam{}, WorkspaceBundles{}, Problems{"the package folder cannot be read: " + err.Error()}
 	}
-	kinds := map[string]fs.FileMode{}
+	w := &workspaceCompile{pkg: pkg, kinds: map[string]fs.FileMode{}}
+	strangers := w.readEntries(entries)
+	pictureRoots := w.markdown()
+	w.checkStrangers(strangers, pictureRoots)
+	w.project()
+	w.grading()
+	w.image()
+	// An exam has an image: a course image the server has (image:), or a base of its own (image/Containerfile and no image:).
+	if _, hasFolder := w.kinds["image"]; !hasFolder && !w.exam.Workspace.imageGiven && len(w.problems) == 0 {
+		w.add("the exam needs an image: name a course image of the server in the front matter (image: cbe/cpp20), or give the package an image/ folder whose Containerfile starts FROM any base image (image: is then left out)")
+	}
+	if len(w.problems) > 0 {
+		return WorkspaceExam{}, WorkspaceBundles{}, w.problems
+	}
+	w.exam.Kind = KindWorkspace
+	return w.exam, w.bundles, nil
+}
+
+// workspaceCompile is one compile of a workspace package: the kind of each entry at its root, what has been compiled so far,
+// and the problems found.
+type workspaceCompile struct {
+	pkg      fs.FS
+	kinds    map[string]fs.FileMode
+	exam     WorkspaceExam
+	bundles  WorkspaceBundles
+	problems Problems
+}
+
+// add records a problem, up to maxProblems and a last one saying there are more.
+func (w *workspaceCompile) add(format string, args ...any) {
+	if len(w.problems) == maxProblems {
+		w.problems = append(w.problems, "more problems were found; fix these first")
+	}
+	if len(w.problems) < maxProblems {
+		w.problems = append(w.problems, fmt.Sprintf(format, args...))
+	}
+}
+
+// report records a problem of workspace.md with its line.
+func (w *workspaceCompile) report(line int, format string, args ...any) {
+	w.add("line %d: "+format, append([]any{line}, args...)...)
+}
+
+// readEntries notes the kind of each entry at the package root, and returns the names that are not part of a package.
+func (w *workspaceCompile) readEntries(entries []fs.DirEntry) []string {
 	var strangers []string
 	for _, entry := range entries {
 		name := entry.Name()
-		kinds[name] = entry.Type()
+		w.kinds[name] = entry.Type()
 		if !workspaceFiles[name] && !strings.HasPrefix(name, ".") && name != "Thumbs.db" && name != "desktop.ini" {
 			strangers = append(strangers, name)
 		}
 	}
-	pictureRoots := map[string]bool{}
+	return strangers
+}
 
-	// workspace.md
-	switch mode, found := kinds["workspace.md"]; {
+// markdown compiles workspace.md, and returns the first name of every picture path its instructions use.
+func (w *workspaceCompile) markdown() map[string]bool {
+	switch mode, found := w.kinds["workspace.md"]; {
 	case !found:
-		add("workspace.md is missing: it holds the settings, the instructions and the TODO list")
+		w.add("workspace.md is missing: it holds the settings, the instructions and the TODO list")
 	case !mode.IsRegular():
-		add("workspace.md must be a regular file")
+		w.add("workspace.md must be a regular file")
 	default:
-		source, err := readSource(pkg, "workspace.md")
+		source, err := readSource(w.pkg, "workspace.md")
 		if err != nil {
-			add("workspace.md: %v", err)
+			w.add("workspace.md: %v", err)
 			break
 		}
-		pictureRoots = compileWorkspaceMarkdown(source, pkg, &exam, report, add)
+		return compileWorkspaceMarkdown(source, w.pkg, &w.exam, w.report, w.add)
 	}
-	// Anything else in the package must be a picture the instructions use, next to workspace.md or in a folder under the package. A
-	// picture they do not show is told how to show it: its name, like any other, needs nothing more.
+	return map[string]bool{}
+}
+
+// checkStrangers reports what else the package holds. Anything else in the package must be a picture the instructions use, next
+// to workspace.md or in a folder under the package. A picture they do not show is told how to show it: its name, like any other,
+// needs nothing more.
+func (w *workspaceCompile) checkStrangers(strangers []string, pictureRoots map[string]bool) {
 	for _, name := range strangers {
 		switch {
 		case pictureRoots[name]:
-		case kinds[name].IsRegular() && picturePattern.MatchString(name):
+		case w.kinds[name].IsRegular() && picturePattern.MatchString(name):
 			written := name
 			if strings.ContainsAny(name, " \t") {
 				written = "<" + name + ">"
 			}
-			add("%s: the instructions do not show this picture; show it with ![what it shows](%s) in workspace.md, put it in project/ for the students to open, or move it out of the package", name, written)
+			w.add("%s: the instructions do not show this picture; show it with ![what it shows](%s) in workspace.md, put it in project/ for the students to open, or move it out of the package", name, written)
 		default:
-			add("%s: a workspace package holds only workspace.md, project/, grading/, image/ and the pictures the instructions use; move it out of the package, or into project/ if the students need it (.git, .DS_Store and other hidden files are left out)", name)
+			w.add("%s: a workspace package holds only workspace.md, project/, grading/, image/ and the pictures the instructions use; move it out of the package, or into project/ if the students need it (.git, .DS_Store and other hidden files are left out)", name)
 		}
 	}
+}
 
-	// project/ and grading/
-	switch mode, found := kinds["project"]; {
+// project bundles project/, the starter files.
+func (w *workspaceCompile) project() {
+	switch mode, found := w.kinds["project"]; {
 	case !found:
-		add("project/ is missing: it holds the starter files, and it may be empty")
+		w.add("project/ is missing: it holds the starter files, and it may be empty")
 	case !mode.IsDir():
-		add("project must be a folder")
+		w.add("project must be a folder")
 	default:
-		if bundle, ok := buildBundle(pkg, "project", add); ok {
-			bundles.Starter = bundle
-			exam.StarterBundle = bundle.Hash
+		if bundle, ok := buildBundle(w.pkg, "project", w.add); ok {
+			w.bundles.Starter = bundle
+			w.exam.StarterBundle = bundle.Hash
 		}
 	}
-	if mode, found := kinds["grading"]; found {
-		if !mode.IsDir() {
-			add("grading must be a folder")
-		} else if bundle, ok := buildBundle(pkg, "grading", add); ok {
-			if reason := gradeProblem(pkg); reason != "" {
-				add("grading/grade: %s", reason)
-			} else {
-				bundles.Grading = &bundle
-				exam.GradingBundle = bundle.Hash
-			}
+}
+
+// grading bundles grading/, the hidden tests, when the package has it.
+func (w *workspaceCompile) grading() {
+	mode, found := w.kinds["grading"]
+	if !found {
+		return
+	}
+	if !mode.IsDir() {
+		w.add("grading must be a folder")
+	} else if bundle, ok := buildBundle(w.pkg, "grading", w.add); ok {
+		if reason := gradeProblem(w.pkg); reason != "" {
+			w.add("grading/grade: %s", reason)
+		} else {
+			w.bundles.Grading = &bundle
+			w.exam.GradingBundle = bundle.Hash
 		}
 	}
+}
 
-	// image/: the build context of a per-exam image (Phase 7, decisions P7-2 to P7-5).
-	if mode, found := kinds["image"]; found {
-		switch {
-		case !mode.IsDir():
-			add("image must be a folder: it holds the Containerfile and the files it copies")
-		default:
-			if bundle, ok := buildBundle(pkg, "image", add); ok {
-				if warnings, ok := checkContainerfile(pkg, exam.Workspace.Image, !exam.Workspace.imageGiven, add); ok {
-					bundles.Image = &bundle
-					if exam.Workspace.ImageWarnings == nil || *exam.Workspace.ImageWarnings {
-						bundles.ImageWarnings = warnings
-					}
-					exam.ImageBundle = bundle.Hash
-				}
-			}
+// image bundles image/, the build context of a per-exam image (Phase 7, decisions P7-2 to P7-5), when the package has it.
+func (w *workspaceCompile) image() {
+	mode, found := w.kinds["image"]
+	if !found {
+		return
+	}
+	if !mode.IsDir() {
+		w.add("image must be a folder: it holds the Containerfile and the files it copies")
+		return
+	}
+	bundle, ok := buildBundle(w.pkg, "image", w.add)
+	if !ok {
+		return
+	}
+	if warnings, ok := checkContainerfile(w.pkg, w.exam.Workspace.Image, !w.exam.Workspace.imageGiven, w.add); ok {
+		w.bundles.Image = &bundle
+		if w.exam.Workspace.ImageWarnings == nil || *w.exam.Workspace.ImageWarnings {
+			w.bundles.ImageWarnings = warnings
 		}
+		w.exam.ImageBundle = bundle.Hash
 	}
-
-	// An exam has an image: a course image the server has (image:), or a base of its own (image/Containerfile and no image:).
-	if _, hasFolder := kinds["image"]; !hasFolder && !exam.Workspace.imageGiven && len(problems) == 0 {
-		add("the exam needs an image: name a course image of the server in the front matter (image: cbe/cpp20), or give the package an image/ folder whose Containerfile starts FROM any base image (image: is then left out)")
-	}
-
-	if len(problems) > 0 {
-		return WorkspaceExam{}, WorkspaceBundles{}, problems
-	}
-	exam.Kind = KindWorkspace
-	return exam, bundles, nil
 }
 
 // readSource reads workspace.md, never more than the limit plus one byte.
@@ -318,87 +358,123 @@ func (v visibleAssets) Open(name string) (fs.File, error) {
 func parseWorkspaceFrontMatter(lines []string, report func(int, string, ...any)) (settings, WorkspaceSettings) {
 	var s settings
 	workspace := WorkspaceSettings{Terminal: true, Ignore: DefaultIgnore(), Resources: Resources{CPU: DefaultCPU, MemoryMB: DefaultMemoryMB, DiskMB: DefaultDiskMB}}
+	front := workspaceFront{workspace: &workspace, report: report}
 	seen := readFrontMatter(lines, report, func(line int, key, value string) {
-		if s.common(line, key, value, report) {
-			return
-		}
-		switch key {
-		case "image":
-			switch {
-			case value == "":
-				report(line, "image needs the name of a course image, such as image: cbe/cpp20")
-			case len(value) > maxImageNameBytes || !imagePattern.MatchString(value):
-				report(line, "image must be the name of a course image, such as cbe/cpp20: lowercase words joined by / . _ or -, with no tag or digest (the server pins the version)")
-			default:
-				workspace.Image = value
-			}
-		case "image_warnings":
-			switch value {
-			case "on":
-				workspace.ImageWarnings = nil
-			case "off":
-				off := false
-				workspace.ImageWarnings = &off
-			default:
-				report(line, "image_warnings must be on or off")
-			}
-		case "terminal":
-			switch value {
-			case "on":
-				workspace.Terminal = true
-			case "off":
-				workspace.Terminal = false
-			default:
-				report(line, "terminal must be on or off")
-			}
-		case "run", "check":
-			if reason := commandProblem(value); reason != "" {
-				report(line, "%s %s", key, reason)
-				return
-			}
-			if key == "run" {
-				workspace.Run = value
-			} else {
-				workspace.Check = value
-			}
-		case "submit", "ignore":
-			globs, ok := globList(key, value, report, line)
-			if !ok {
-				return
-			}
-			if key == "submit" {
-				workspace.Submit = globs
-			} else {
-				workspace.Ignore = globs
-			}
-		case "resources":
-			if resources, ok := parseResources(value, report, line); ok {
-				workspace.Resources = resources
-			}
-		case "snapshot":
-			seconds, ok := wholeSeconds(value)
-			if !ok || seconds < MinSnapshotSeconds || seconds > MaxSnapshotSeconds {
-				report(line, "snapshot must be a length of time from %ds to %dm, such as snapshot: 30s", MinSnapshotSeconds, MaxSnapshotSeconds/60)
-				return
-			}
-			workspace.SnapshotSeconds = &seconds
-		case "grade_timeout":
-			seconds, ok := wholeSeconds(value)
-			if !ok || seconds < MinGradeTimeoutSeconds || seconds > MaxGradeTimeoutSeconds {
-				report(line, "grade_timeout must be a length of time from %ds to %dm, such as grade_timeout: 10m", MinGradeTimeoutSeconds, MaxGradeTimeoutSeconds/60)
-				return
-			}
-			workspace.GradeTimeoutSeconds = &seconds
-		case "navigation":
-			report(line, "navigation is not allowed in a workspace exam: it is one page")
-		default:
-			report(line, "unknown front matter key %q", key)
+		if !s.common(line, key, value, report) {
+			front.read(line, key, value)
 		}
 	})
 	s.requireBasics(seen, report)
 	// Whether there is an image is decided with the package's folders (an image/ folder with a Containerfile is an image of its own): CompileWorkspaceFS.
 	workspace.imageGiven = seen["image"]
 	return s, workspace
+}
+
+// workspaceFront reads the front matter keys that only a workspace exam has into workspace.
+type workspaceFront struct {
+	workspace *WorkspaceSettings
+	report    func(int, string, ...any)
+}
+
+// read reads one key that question exams do not have, and reports a key no exam has.
+func (f workspaceFront) read(line int, key, value string) {
+	switch key {
+	case "image":
+		f.image(line, value)
+	case "image_warnings":
+		switch value {
+		case "on":
+			f.workspace.ImageWarnings = nil
+		case "off":
+			off := false
+			f.workspace.ImageWarnings = &off
+		default:
+			f.report(line, "image_warnings must be on or off")
+		}
+	case "terminal":
+		switch value {
+		case "on":
+			f.workspace.Terminal = true
+		case "off":
+			f.workspace.Terminal = false
+		default:
+			f.report(line, "terminal must be on or off")
+		}
+	case "run", "check":
+		f.command(line, key, value)
+	case "submit", "ignore":
+		f.globs(line, key, value)
+	case "resources":
+		if resources, ok := parseResources(value, f.report, line); ok {
+			f.workspace.Resources = resources
+		}
+	case "snapshot":
+		f.snapshot(line, value)
+	case "grade_timeout":
+		f.gradeTimeout(line, value)
+	case "navigation":
+		f.report(line, "navigation is not allowed in a workspace exam: it is one page")
+	default:
+		f.report(line, "unknown front matter key %q", key)
+	}
+}
+
+// image reads the name of the course image the exam runs on.
+func (f workspaceFront) image(line int, value string) {
+	switch {
+	case value == "":
+		f.report(line, "image needs the name of a course image, such as image: cbe/cpp20")
+	case len(value) > maxImageNameBytes || !imagePattern.MatchString(value):
+		f.report(line, "image must be the name of a course image, such as cbe/cpp20: lowercase words joined by / . _ or -, with no tag or digest (the server pins the version)")
+	default:
+		f.workspace.Image = value
+	}
+}
+
+// command reads the command behind the Run or Check button.
+func (f workspaceFront) command(line int, key, value string) {
+	if reason := commandProblem(value); reason != "" {
+		f.report(line, "%s %s", key, reason)
+		return
+	}
+	if key == "run" {
+		f.workspace.Run = value
+	} else {
+		f.workspace.Check = value
+	}
+}
+
+// globs reads submit or ignore: one glob, or a bracketed list of them.
+func (f workspaceFront) globs(line int, key, value string) {
+	globs, ok := globList(key, value, f.report, line)
+	if !ok {
+		return
+	}
+	if key == "submit" {
+		f.workspace.Submit = globs
+	} else {
+		f.workspace.Ignore = globs
+	}
+}
+
+// snapshot reads how often the student's files are saved.
+func (f workspaceFront) snapshot(line int, value string) {
+	seconds, ok := wholeSeconds(value)
+	if !ok || seconds < MinSnapshotSeconds || seconds > MaxSnapshotSeconds {
+		f.report(line, "snapshot must be a length of time from %ds to %dm, such as snapshot: 30s", MinSnapshotSeconds, MaxSnapshotSeconds/60)
+		return
+	}
+	f.workspace.SnapshotSeconds = &seconds
+}
+
+// gradeTimeout reads how long a grading run may take.
+func (f workspaceFront) gradeTimeout(line int, value string) {
+	seconds, ok := wholeSeconds(value)
+	if !ok || seconds < MinGradeTimeoutSeconds || seconds > MaxGradeTimeoutSeconds {
+		f.report(line, "grade_timeout must be a length of time from %ds to %dm, such as grade_timeout: 10m", MinGradeTimeoutSeconds, MaxGradeTimeoutSeconds/60)
+		return
+	}
+	f.workspace.GradeTimeoutSeconds = &seconds
 }
 
 // commandProblem says what is wrong with the command behind a Run or Check button, or returns "".
