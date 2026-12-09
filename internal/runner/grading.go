@@ -128,62 +128,94 @@ func (s *Service) Grade(ctx context.Context, req GradeRequest, submission, bundl
 	}
 	defer s.lock(gradeWorkID(req.Grading))()
 	started := time.Now()
-
-	// What goes in is checked before anything is made. The submission is the student's: what a container cannot be given is left out and
-	// named. The bundle is the exam's: it is refused if it is not what the compiler makes, and it must have a grade that can be run.
-	var work, grading bytes.Buffer
-	_, skipped, err := sanitize(io.LimitReader(submission, MaxSubmissionBytes+MaxSeedFiles*1024+1<<20), &work, sanitizeLimits{bytes: MaxSubmissionBytes, files: s.cfg.Inodes, what: "submission"}, true)
+	work, grading, skipped, err := s.gradeInputs(submission, bundle)
 	if err != nil {
 		return GradeResult{}, err
 	}
-	if _, _, err := sanitize(io.LimitReader(bundle, maxSeedBody), &grading, sanitizeLimits{bytes: MaxSeedBytes, files: MaxSeedFiles, what: "grading bundle"}, false); err != nil {
-		return GradeResult{}, err
-	}
-	if !hasGrade(grading.Bytes()) {
-		return GradeResult{}, badRequest("the grading bundle has no file called grade that can be run")
-	}
-
-	name := GradeContainerName(req.Exam, req.Grading)
-	if err := os.MkdirAll(s.gradeNotes(), 0o700); err != nil {
-		return GradeResult{}, err
-	}
-	note, _ := json.Marshal(gradeNote{Grading: req.Grading, Exam: req.Exam})
-	if err := os.WriteFile(s.gradeNotePath(req.Grading), note, 0o600); err != nil {
+	if err := s.writeGradeNote(req); err != nil {
 		return GradeResult{}, err
 	}
 	// Whatever happens next, what the run made is removed, with a context of its own: the request's may be the reason it is ending.
 	defer s.removeGrading(req.Grading, req.Exam)
-
-	dir := filepath.Join(s.cfg.GradeRoot, req.Grading)
-	if err := os.MkdirAll(filepath.Join(dir, "grading"), 0o755); err != nil {
-		return GradeResult{}, err
-	}
-	if err := extractBundle(&grading, filepath.Join(dir, "grading")); err != nil {
-		return GradeResult{}, err
-	}
-	if err := s.checkImage(ctx, req.Exam, req.Build, reference); err != nil {
-		return GradeResult{}, err
-	}
-	if _, err := s.quota.Create(gradeWorkID(req.Grading), resources.DiskMB, s.cfg.Inodes); err != nil {
-		return GradeResult{}, fmt.Errorf("the /work folder of the run: %w", err)
-	}
-	if _, err := s.rt.Create(ctx, BuildGradingSpec(s.cfg, req, resources, reference)); err != nil {
-		return GradeResult{}, fmt.Errorf("the grading container: %w", err)
-	}
-	if err := s.rt.CopyTo(ctx, name, WorkPath, &work); err != nil {
-		return GradeResult{}, fmt.Errorf("putting the submission in /work: %w", err)
-	}
-	// What it prints is read from the moment it starts, to the end of its output.
-	collector, err := s.rt.Attach(ctx, name, int64(s.cfg.GradeOutputBytes))
+	collector, err := s.startGrading(ctx, req, resources, reference, grading, work)
 	if err != nil {
-		return GradeResult{}, fmt.Errorf("attaching to the grading container: %w", err)
+		return GradeResult{}, err
 	}
 	defer collector.Close()
-	if err := s.rt.Start(ctx, name); err != nil {
-		return GradeResult{}, fmt.Errorf("starting the grading container: %w", err)
-	}
-
 	result := GradeResult{Grading: req.Grading, Skipped: skipped}
+	if err := s.waitGrading(ctx, GradeContainerName(req.Exam, req.Grading), timeout, &result); err != nil {
+		return GradeResult{}, err
+	}
+	s.collectGrading(req, collector, &result)
+	result.DurationMS = time.Since(started).Milliseconds()
+	s.logger.Info("grading run ended", "grading", req.Grading, "exam", req.Exam, "exit_code", result.ExitCode, "timed_out", result.TimedOut, "oom", result.OOMKilled, "ms", result.DurationMS)
+	return result, nil
+}
+
+// gradeInputs checks what goes in before anything is made, and returns the two archives as a container may be given them. The
+// submission is the student's: what a container cannot be given is left out and named. The bundle is the exam's: it is refused if it
+// is not what the compiler makes, and it must have a grade that can be run.
+func (s *Service) gradeInputs(submission, bundle io.Reader) (work, grading *bytes.Buffer, skipped []string, err error) {
+	work, grading = &bytes.Buffer{}, &bytes.Buffer{}
+	_, skipped, err = sanitize(io.LimitReader(submission, MaxSubmissionBytes+MaxSeedFiles*1024+1<<20), work, sanitizeLimits{bytes: MaxSubmissionBytes, files: s.cfg.Inodes, what: "submission"}, true)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if _, _, err := sanitize(io.LimitReader(bundle, maxSeedBody), grading, sanitizeLimits{bytes: MaxSeedBytes, files: MaxSeedFiles, what: "grading bundle"}, false); err != nil {
+		return nil, nil, nil, err
+	}
+	if !hasGrade(grading.Bytes()) {
+		return nil, nil, nil, badRequest("the grading bundle has no file called grade that can be run")
+	}
+	return work, grading, skipped, nil
+}
+
+// writeGradeNote writes down the run in progress, so that a runner that was restarted can remove what it left.
+func (s *Service) writeGradeNote(req GradeRequest) error {
+	if err := os.MkdirAll(s.gradeNotes(), 0o700); err != nil {
+		return err
+	}
+	note, _ := json.Marshal(gradeNote{Grading: req.Grading, Exam: req.Exam})
+	return os.WriteFile(s.gradeNotePath(req.Grading), note, 0o600)
+}
+
+// startGrading makes the run and starts it: the bundle in a folder of its own, the /work folder with its quota, and the container with
+// the submission in /work. What it prints is read from the moment it starts, to the end of its output.
+func (s *Service) startGrading(ctx context.Context, req GradeRequest, resources Resources, reference string, grading, work *bytes.Buffer) (Collector, error) {
+	dir := filepath.Join(s.cfg.GradeRoot, req.Grading, "grading")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	if err := extractBundle(grading, dir); err != nil {
+		return nil, err
+	}
+	if err := s.checkImage(ctx, req.Exam, req.Build, reference); err != nil {
+		return nil, err
+	}
+	if _, err := s.quota.Create(gradeWorkID(req.Grading), resources.DiskMB, s.cfg.Inodes); err != nil {
+		return nil, fmt.Errorf("the /work folder of the run: %w", err)
+	}
+	if _, err := s.rt.Create(ctx, BuildGradingSpec(s.cfg, req, resources, reference)); err != nil {
+		return nil, fmt.Errorf("the grading container: %w", err)
+	}
+	name := GradeContainerName(req.Exam, req.Grading)
+	if err := s.rt.CopyTo(ctx, name, WorkPath, work); err != nil {
+		return nil, fmt.Errorf("putting the submission in /work: %w", err)
+	}
+	collector, err := s.rt.Attach(ctx, name, int64(s.cfg.GradeOutputBytes))
+	if err != nil {
+		return nil, fmt.Errorf("attaching to the grading container: %w", err)
+	}
+	if err := s.rt.Start(ctx, name); err != nil {
+		_ = collector.Close()
+		return nil, fmt.Errorf("starting the grading container: %w", err)
+	}
+	return collector, nil
+}
+
+// waitGrading waits for the run to end, for at most timeout, and puts its exit code in result. It returns the request's error when the
+// request ends first.
+func (s *Service) waitGrading(ctx context.Context, name string, timeout time.Duration, result *GradeResult) error {
 	running, stop := context.WithTimeout(ctx, timeout)
 	code, waitErr := s.rt.Wait(running, name)
 	stop()
@@ -191,7 +223,7 @@ func (s *Service) Grade(ctx context.Context, req GradeRequest, submission, bundl
 	case waitErr == nil:
 		result.ExitCode = code
 	case ctx.Err() != nil:
-		return GradeResult{}, ctx.Err()
+		return ctx.Err()
 	case errors.Is(waitErr, context.DeadlineExceeded):
 		// Time is up: the container is stopped (killed after a second), and what it had printed is what is returned.
 		result.TimedOut = true
@@ -199,11 +231,16 @@ func (s *Service) Grade(ctx context.Context, req GradeRequest, submission, bundl
 		_ = s.rt.Stop(bg, name, time.Second)
 		cancel()
 	default:
-		return GradeResult{}, fmt.Errorf("waiting for the grading container: %w", waitErr)
+		return fmt.Errorf("waiting for the grading container: %w", waitErr)
 	}
+	return nil
+}
+
+// collectGrading puts in result how the run ended and what it printed.
+func (s *Service) collectGrading(req GradeRequest, collector Collector, result *GradeResult) {
 	bg, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if found, err := s.rt.Inspect(bg, name); err == nil {
+	if found, err := s.rt.Inspect(bg, GradeContainerName(req.Exam, req.Grading)); err == nil {
 		result.OOMKilled = found.OOMKilled
 		if result.TimedOut {
 			result.ExitCode = found.ExitCode
@@ -219,9 +256,6 @@ func (s *Service) Grade(ctx context.Context, req GradeRequest, submission, bundl
 	}
 	result.Stdout, result.Stderr = strings.ToValidUTF8(string(out.Stdout), "�"), strings.ToValidUTF8(string(out.Stderr), "�")
 	result.StdoutTruncated, result.StderrTruncated = out.StdoutTruncated, out.StderrTruncated
-	result.DurationMS = time.Since(started).Milliseconds()
-	s.logger.Info("grading run ended", "grading", req.Grading, "exam", req.Exam, "exit_code", result.ExitCode, "timed_out", result.TimedOut, "oom", result.OOMKilled, "ms", result.DurationMS)
-	return result, nil
 }
 
 // removeGrading removes everything a grading run made: its container, its /work folder, its copy of the bundle and its note.
@@ -295,41 +329,47 @@ func extractBundle(r io.Reader, dir string) error {
 		if err != nil {
 			return err
 		}
-		target := filepath.Join(dir, filepath.FromSlash(strings.TrimSuffix(header.Name, "/")))
-		switch header.Typeflag {
-		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0o755); err != nil {
-				return err
-			}
-			if err := os.Chmod(target, 0o755); err != nil {
-				return err
-			}
-		case tar.TypeSymlink:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return err
-			}
-			if err := os.Symlink(header.Linkname, target); err != nil {
-				return err
-			}
-		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return err
-			}
-			file, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-			if err != nil {
-				return err
-			}
-			_, copyErr := io.CopyN(file, reader, header.Size)
-			closeErr := file.Close()
-			if copyErr != nil {
-				return copyErr
-			}
-			if closeErr != nil {
-				return closeErr
-			}
-			if err := os.Chmod(target, os.FileMode(header.Mode&0o777)); err != nil {
-				return err
-			}
+		if err := extractEntry(reader, header, filepath.Join(dir, filepath.FromSlash(strings.TrimSuffix(header.Name, "/")))); err != nil {
+			return err
 		}
 	}
+}
+
+// extractEntry writes one entry of a bundle at target: a folder, a link or a file. Anything else is not written.
+func extractEntry(reader io.Reader, header *tar.Header, target string) error {
+	switch header.Typeflag {
+	case tar.TypeDir:
+		if err := os.MkdirAll(target, 0o755); err != nil {
+			return err
+		}
+		return os.Chmod(target, 0o755)
+	case tar.TypeSymlink:
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		return os.Symlink(header.Linkname, target)
+	case tar.TypeReg:
+		return extractFile(reader, header, target)
+	}
+	return nil
+}
+
+// extractFile writes a file of a bundle, which must not be there already, with the mode sanitize chose.
+func extractFile(reader io.Reader, header *tar.Header, target string) error {
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.CopyN(file, reader, header.Size)
+	closeErr := file.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Chmod(target, os.FileMode(header.Mode&0o777))
 }

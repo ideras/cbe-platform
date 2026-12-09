@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"strings"
@@ -46,221 +47,233 @@ const UpgradeProtocol = "cbe-agent/1"
 // Every request carries the shared secret as a bearer token. Anything else is 404 or 405; bodies are strict JSON, and a field that
 // is not in the request is refused, so there is no way to ask for a mount, a capability or a network.
 func Handler(svc *Service, secret string, logger *slog.Logger) http.Handler {
+	a := &runnerAPI{svc: svc, logger: logger}
 	mux := http.NewServeMux()
-	write := func(w http.ResponseWriter, status int, value any) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(value)
-	}
-	// answer is the status and the words an error is answered with, and logs the ones that are the runner's own.
-	answer := func(operation string, err error) (int, string) {
-		status := http.StatusInternalServerError
-		switch {
-		case errors.Is(err, ErrBadRequest):
-			status = http.StatusBadRequest
-		case errors.Is(err, ErrNotApproved):
-			status = http.StatusForbidden
-		case errors.Is(err, ErrNotFound):
-			status = http.StatusNotFound
-		case errors.Is(err, ErrConflict):
-			status = http.StatusConflict
-		case errors.Is(err, ErrFrozen):
-			status = http.StatusLocked
-		case errors.Is(err, ErrCapacity):
-			status = http.StatusServiceUnavailable
-		}
-		message := err.Error()
-		if status == http.StatusInternalServerError {
-			logger.Error("runner operation failed", "operation", operation, "error", err)
-			message = "the operation failed; see the runner's log"
-		}
-		return status, message
-	}
-	fail := func(w http.ResponseWriter, operation string, err error) {
-		status, message := answer(operation, err)
-		write(w, status, map[string]string{"error": message})
-	}
 	mux.HandleFunc("GET /v1/ping", func(w http.ResponseWriter, r *http.Request) {
-		write(w, http.StatusOK, map[string]string{"runner": "cbe-runner"})
+		writeJSON(w, http.StatusOK, map[string]string{"runner": "cbe-runner"})
 	})
-	mux.HandleFunc("POST /v1/containers", func(w http.ResponseWriter, r *http.Request) {
-		var req CreateRequest
-		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBody))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&req); err != nil || decoder.More() {
-			fail(w, "container.create", badRequest("the request is not the JSON container.create takes (session, exam, image, resources)"))
-			return
-		}
-		status, err := svc.Create(r.Context(), req)
-		if err != nil {
-			fail(w, "container.create", err)
-			return
-		}
-		write(w, http.StatusCreated, status)
-	})
-	mux.HandleFunc("PUT /v1/containers/{session}/seed", func(w http.ResponseWriter, r *http.Request) {
-		status, err := svc.Seed(r.Context(), r.PathValue("session"), http.MaxBytesReader(w, r.Body, maxSeedBody))
-		if err != nil {
-			fail(w, "container.seed", err)
-			return
-		}
-		write(w, http.StatusOK, status)
-	})
+	mux.HandleFunc("POST /v1/containers", a.create)
+	mux.HandleFunc("PUT /v1/containers/{session}/seed", a.seed)
 	for action, do := range map[string]func(context.Context, string) (Status, error){"start": svc.Start, "pause": svc.Pause, "unpause": svc.Unpause, "stop": svc.Stop} {
-		mux.HandleFunc("POST /v1/containers/{session}/"+action, func(w http.ResponseWriter, r *http.Request) {
-			status, err := do(r.Context(), r.PathValue("session"))
-			if err != nil {
-				fail(w, "container."+action, err)
-				return
-			}
-			write(w, http.StatusOK, status)
-		})
+		mux.HandleFunc("POST /v1/containers/{session}/"+action, a.change("container."+action, do))
 	}
-	mux.HandleFunc("POST /v1/containers/{session}/remove", func(w http.ResponseWriter, r *http.Request) {
-		if err := svc.Remove(r.Context(), r.PathValue("session")); err != nil {
-			fail(w, "container.remove", err)
-			return
-		}
-		write(w, http.StatusOK, map[string]bool{"removed": true})
-	})
-	mux.HandleFunc("GET /v1/containers/{session}", func(w http.ResponseWriter, r *http.Request) {
-		status, err := svc.Status(r.Context(), r.PathValue("session"))
-		if err != nil {
-			fail(w, "container.status", err)
-			return
-		}
-		write(w, http.StatusOK, status)
-	})
-	mux.HandleFunc("GET /v1/containers/{session}/stats", func(w http.ResponseWriter, r *http.Request) {
-		stats, err := svc.Stats(r.Context(), r.PathValue("session"))
-		if err != nil {
-			fail(w, "container.stats", err)
-			return
-		}
-		write(w, http.StatusOK, stats)
-	})
-	mux.HandleFunc("GET /v1/exams/{exam}/stats", func(w http.ResponseWriter, r *http.Request) {
-		stats, err := svc.ExamStats(r.Context(), r.PathValue("exam"))
-		if err != nil {
-			fail(w, "container.stats", err)
-			return
-		}
-		if stats == nil {
-			stats = []Stats{}
-		}
-		write(w, http.StatusOK, map[string][]Stats{"containers": stats})
-	})
-	mux.HandleFunc("GET /v1/containers/{session}/archive", func(w http.ResponseWriter, r *http.Request) {
-		stream, err := svc.Archive(r.Context(), r.PathValue("session"), r.URL.Query().Get("path"))
-		if err != nil {
-			fail(w, "container.archive", err)
-			return
-		}
-		defer stream.Close()
-		w.Header().Set("Content-Type", "application/x-tar")
-		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.Copy(w, stream)
-	})
-	mux.HandleFunc("GET /v1/containers/{session}/agent", func(w http.ResponseWriter, r *http.Request) {
-		if !strings.EqualFold(r.Header.Get("Upgrade"), UpgradeProtocol) {
-			fail(w, "agent.connect", badRequest("agent.connect upgrades the connection: send Upgrade: %s", UpgradeProtocol))
-			return
-		}
-		agent, err := svc.ConnectAgent(r.Context(), r.PathValue("session"))
-		if err != nil {
-			fail(w, "agent.connect", err)
-			return
-		}
-		relay(w, agent, logger)
-	})
-	mux.HandleFunc("GET /v1/images", func(w http.ResponseWriter, r *http.Request) {
-		status, err := svc.ImageInspect(r.Context(), r.URL.Query().Get("name"))
-		if err != nil {
-			fail(w, "image.inspect", err)
-			return
-		}
-		write(w, http.StatusOK, status)
-	})
-	mux.HandleFunc("POST /v1/grading", func(w http.ResponseWriter, r *http.Request) {
-		r.Body = http.MaxBytesReader(w, r.Body, maxGradeBody)
-		reader, err := r.MultipartReader()
-		if err != nil {
-			fail(w, "grading.run", badRequest("grading.run takes multipart/form-data with the parts request, submission and grading"))
-			return
-		}
-		// The request comes first, so that it is checked before the two archives are read.
-		first, err := reader.NextPart()
-		if err != nil || first.FormName() != "request" {
-			fail(w, "grading.run", badRequest("the first part of grading.run is request"))
-			return
-		}
-		var req GradeRequest
-		decoder := json.NewDecoder(io.LimitReader(first, maxJSONBody))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&req); err != nil || decoder.More() {
-			fail(w, "grading.run", badRequest("the request is not the JSON grading.run takes (grading, exam, image, timeout_seconds, resources)"))
-			return
-		}
-		// The two archives are read in turn, each when the service asks for it, and in the order the plan names them.
-		next := func(name string) func() (io.Reader, error) {
-			return func() (io.Reader, error) {
-				part, err := reader.NextPart()
-				if err != nil || part.FormName() != name {
-					return nil, badRequest("the next part of grading.run is %s", name)
-				}
-				return part, nil
-			}
-		}
-		result, err := svc.Grade(r.Context(), req, &lazyPart{open: next("submission")}, &drained{part: &lazyPart{open: next("grading")}, body: r.Body})
-		if err != nil {
-			fail(w, "grading.run", err)
-			return
-		}
-		write(w, http.StatusOK, result)
-	})
-	mux.HandleFunc("POST /v1/images/build", func(w http.ResponseWriter, r *http.Request) {
-		r.Body = http.MaxBytesReader(w, r.Body, maxBuildBody)
-		reader, err := r.MultipartReader()
-		if err != nil {
-			fail(w, "image.build", badRequest("image.build takes multipart/form-data with the parts request and context"))
-			return
-		}
-		first, err := reader.NextPart()
-		if err != nil || first.FormName() != "request" {
-			fail(w, "image.build", badRequest("the first part of image.build is request"))
-			return
-		}
-		var req BuildRequest
-		decoder := json.NewDecoder(io.LimitReader(first, maxJSONBody))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&req); err != nil || decoder.More() {
-			fail(w, "image.build", badRequest("the request is not the JSON image.build takes (exam, image, rebuild, timeout_seconds)"))
-			return
-		}
-		part, err := reader.NextPart()
-		if err != nil || part.FormName() != "context" {
-			fail(w, "image.build", badRequest("the second part of image.build is context"))
-			return
-		}
-		// What the build prints goes to the client as it is printed (below), and the result is the last message.
-		stream := newStreamWriter(w)
-		defer stream.close()
-		result, err := svc.BuildImageLive(r.Context(), req, &drained{part: part, body: r.Body}, stream)
-		if err != nil {
-			if stream.started() {
-				// The answer has begun, with its status: the failure is the last message of the stream.
-				status, message := answer("image.build", err)
-				stream.fail(status, message)
-				return
-			}
-			fail(w, "image.build", err)
-			return
-		}
-		stream.finish(result)
-	})
+	mux.HandleFunc("POST /v1/containers/{session}/remove", a.remove)
+	mux.HandleFunc("GET /v1/containers/{session}", a.status)
+	mux.HandleFunc("GET /v1/containers/{session}/stats", a.stats)
+	mux.HandleFunc("GET /v1/exams/{exam}/stats", a.examStats)
+	mux.HandleFunc("GET /v1/containers/{session}/archive", a.archive)
+	mux.HandleFunc("GET /v1/containers/{session}/agent", a.agent)
+	mux.HandleFunc("GET /v1/images", a.imageInspect)
+	mux.HandleFunc("POST /v1/grading", a.grade)
+	mux.HandleFunc("POST /v1/images/build", a.buildImage)
 	return authenticate(secret, mux, logger)
+}
+
+// runnerAPI is what the handlers of the runner's API share: the service they call and the log of the runner's own failures.
+type runnerAPI struct {
+	svc    *Service
+	logger *slog.Logger
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+// answer is the status and the words an error is answered with, and logs the ones that are the runner's own.
+func (a *runnerAPI) answer(operation string, err error) (int, string) {
+	status := http.StatusInternalServerError
+	switch {
+	case errors.Is(err, ErrBadRequest):
+		status = http.StatusBadRequest
+	case errors.Is(err, ErrNotApproved):
+		status = http.StatusForbidden
+	case errors.Is(err, ErrNotFound):
+		status = http.StatusNotFound
+	case errors.Is(err, ErrConflict):
+		status = http.StatusConflict
+	case errors.Is(err, ErrFrozen):
+		status = http.StatusLocked
+	case errors.Is(err, ErrCapacity):
+		status = http.StatusServiceUnavailable
+	}
+	message := err.Error()
+	if status == http.StatusInternalServerError {
+		a.logger.Error("runner operation failed", "operation", operation, "error", err)
+		message = "the operation failed; see the runner's log"
+	}
+	return status, message
+}
+
+func (a *runnerAPI) fail(w http.ResponseWriter, operation string, err error) {
+	status, message := a.answer(operation, err)
+	writeJSON(w, status, map[string]string{"error": message})
+}
+
+// reply answers with the value and the status, or with the error when there is one.
+func (a *runnerAPI) reply(w http.ResponseWriter, operation string, status int, value any, err error) {
+	if err != nil {
+		a.fail(w, operation, err)
+		return
+	}
+	writeJSON(w, status, value)
+}
+
+// decodeStrict reads one JSON value into into, refusing a field into does not have and anything after the value.
+func decodeStrict(r io.Reader, into any) bool {
+	decoder := json.NewDecoder(r)
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(into) == nil && !decoder.More()
+}
+
+func (a *runnerAPI) create(w http.ResponseWriter, r *http.Request) {
+	var req CreateRequest
+	if !decodeStrict(http.MaxBytesReader(w, r.Body, maxJSONBody), &req) {
+		a.fail(w, "container.create", badRequest("the request is not the JSON container.create takes (session, exam, image, resources)"))
+		return
+	}
+	status, err := a.svc.Create(r.Context(), req)
+	a.reply(w, "container.create", http.StatusCreated, status, err)
+}
+
+func (a *runnerAPI) seed(w http.ResponseWriter, r *http.Request) {
+	status, err := a.svc.Seed(r.Context(), r.PathValue("session"), http.MaxBytesReader(w, r.Body, maxSeedBody))
+	a.reply(w, "container.seed", http.StatusOK, status, err)
+}
+
+// change is the handler of an action on a session's container: start, pause, unpause or stop.
+func (a *runnerAPI) change(operation string, do func(context.Context, string) (Status, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		status, err := do(r.Context(), r.PathValue("session"))
+		a.reply(w, operation, http.StatusOK, status, err)
+	}
+}
+
+func (a *runnerAPI) remove(w http.ResponseWriter, r *http.Request) {
+	err := a.svc.Remove(r.Context(), r.PathValue("session"))
+	a.reply(w, "container.remove", http.StatusOK, map[string]bool{"removed": true}, err)
+}
+
+func (a *runnerAPI) status(w http.ResponseWriter, r *http.Request) {
+	status, err := a.svc.Status(r.Context(), r.PathValue("session"))
+	a.reply(w, "container.status", http.StatusOK, status, err)
+}
+
+func (a *runnerAPI) stats(w http.ResponseWriter, r *http.Request) {
+	stats, err := a.svc.Stats(r.Context(), r.PathValue("session"))
+	a.reply(w, "container.stats", http.StatusOK, stats, err)
+}
+
+func (a *runnerAPI) examStats(w http.ResponseWriter, r *http.Request) {
+	stats, err := a.svc.ExamStats(r.Context(), r.PathValue("exam"))
+	if stats == nil {
+		stats = []Stats{}
+	}
+	a.reply(w, "container.stats", http.StatusOK, map[string][]Stats{"containers": stats}, err)
+}
+
+func (a *runnerAPI) archive(w http.ResponseWriter, r *http.Request) {
+	stream, err := a.svc.Archive(r.Context(), r.PathValue("session"), r.URL.Query().Get("path"))
+	if err != nil {
+		a.fail(w, "container.archive", err)
+		return
+	}
+	defer stream.Close()
+	w.Header().Set("Content-Type", "application/x-tar")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, stream)
+}
+
+func (a *runnerAPI) agent(w http.ResponseWriter, r *http.Request) {
+	if !strings.EqualFold(r.Header.Get("Upgrade"), UpgradeProtocol) {
+		a.fail(w, "agent.connect", badRequest("agent.connect upgrades the connection: send Upgrade: %s", UpgradeProtocol))
+		return
+	}
+	agent, err := a.svc.ConnectAgent(r.Context(), r.PathValue("session"))
+	if err != nil {
+		a.fail(w, "agent.connect", err)
+		return
+	}
+	relay(w, agent, a.logger)
+}
+
+func (a *runnerAPI) imageInspect(w http.ResponseWriter, r *http.Request) {
+	status, err := a.svc.ImageInspect(r.Context(), r.URL.Query().Get("name"))
+	a.reply(w, "image.inspect", http.StatusOK, status, err)
+}
+
+// openMultipart opens a multipart request whose first part, request, is the JSON of the operation (fields names what it holds),
+// and reads that part into req. When the request is not that, it answers it and returns false.
+func (a *runnerAPI) openMultipart(w http.ResponseWriter, r *http.Request, operation, parts, fields string, req any) (*multipart.Reader, bool) {
+	reader, err := r.MultipartReader()
+	if err != nil {
+		a.fail(w, operation, badRequest("%s takes multipart/form-data with the parts %s", operation, parts))
+		return nil, false
+	}
+	first, err := reader.NextPart()
+	if err != nil || first.FormName() != "request" {
+		a.fail(w, operation, badRequest("the first part of %s is request", operation))
+		return nil, false
+	}
+	if !decodeStrict(io.LimitReader(first, maxJSONBody), req) {
+		a.fail(w, operation, badRequest("the request is not the JSON %s takes (%s)", operation, fields))
+		return nil, false
+	}
+	return reader, true
+}
+
+func (a *runnerAPI) grade(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxGradeBody)
+	// The request comes first, so that it is checked before the two archives are read.
+	var req GradeRequest
+	reader, ok := a.openMultipart(w, r, "grading.run", "request, submission and grading", "grading, exam, image, timeout_seconds, resources", &req)
+	if !ok {
+		return
+	}
+	// The two archives are read in turn, each when the service asks for it, and in the order the plan names them.
+	next := func(name string) *lazyPart {
+		return &lazyPart{open: func() (io.Reader, error) {
+			part, err := reader.NextPart()
+			if err != nil || part.FormName() != name {
+				return nil, badRequest("the next part of grading.run is %s", name)
+			}
+			return part, nil
+		}}
+	}
+	result, err := a.svc.Grade(r.Context(), req, next("submission"), &drained{part: next("grading"), body: r.Body})
+	a.reply(w, "grading.run", http.StatusOK, result, err)
+}
+
+func (a *runnerAPI) buildImage(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBuildBody)
+	var req BuildRequest
+	reader, ok := a.openMultipart(w, r, "image.build", "request and context", "exam, image, rebuild, timeout_seconds", &req)
+	if !ok {
+		return
+	}
+	part, err := reader.NextPart()
+	if err != nil || part.FormName() != "context" {
+		a.fail(w, "image.build", badRequest("the second part of image.build is context"))
+		return
+	}
+	// What the build prints goes to the client as it is printed (below), and the result is the last message.
+	stream := newStreamWriter(w)
+	defer stream.close()
+	result, err := a.svc.BuildImageLive(r.Context(), req, &drained{part: part, body: r.Body}, stream)
+	if err != nil {
+		if stream.started() {
+			// The answer has begun, with its status: the failure is the last message of the stream.
+			status, message := a.answer("image.build", err)
+			stream.fail(status, message)
+			return
+		}
+		a.fail(w, "image.build", err)
+		return
+	}
+	stream.finish(result)
 }
 
 // drained is a part of a request that, when it has been read to its end, reads the rest of the request's body to its end (the closing boundary, which is
