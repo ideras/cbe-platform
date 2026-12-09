@@ -151,12 +151,9 @@ func (s *Snapshots) TakeManifest(ctx context.Context, session, reason string) (r
 // controls: a name that is unsafe, a type that is not a file, a folder or a link, and a hard link whose target is not in the archive
 // are left out and counted, never followed and never an error.
 func (s *Snapshots) ingest(r io.Reader) (Manifest, int64, int, error) {
-	reader := tar.NewReader(r)
-	byPath := map[string]Entry{}
-	var total int64
-	skipped := 0
+	in := &ingestion{s: s, reader: tar.NewReader(r), byPath: map[string]Entry{}}
 	for {
-		header, err := reader.Next()
+		header, err := in.reader.Next()
 		if errors.Is(err, io.EOF) {
 			break
 		}
@@ -165,60 +162,88 @@ func (s *Snapshots) ingest(r io.Reader) (Manifest, int64, int, error) {
 		}
 		name, ok := safeName(header.Name)
 		if !ok {
-			skipped++
+			in.skipped++
 			continue
 		}
 		if name == "" {
 			continue
 		}
-		if len(byPath) >= s.limits.MaxFiles {
+		if len(in.byPath) >= s.limits.MaxFiles {
 			return Manifest{}, 0, 0, ErrSnapshotTooLarge
 		}
-		entry := Entry{Path: name, Mode: header.Mode & 0o777}
-		switch header.Typeflag {
-		case tar.TypeDir:
-			entry.Type = "dir"
-		case tar.TypeReg:
-			if header.Size > s.limits.MaxFileBytes || total+header.Size > s.limits.MaxBytes {
-				return Manifest{}, 0, 0, ErrSnapshotTooLarge
-			}
-			hash, size, err := s.blobs.Put(reader, s.limits.MaxFileBytes)
-			if err != nil {
-				if errors.Is(err, ErrTooLarge) {
-					return Manifest{}, 0, 0, ErrSnapshotTooLarge
-				}
-				return Manifest{}, 0, 0, err
-			}
-			total += size
-			entry.Type, entry.Size, entry.Hash = "file", size, hash
-		case tar.TypeSymlink:
-			if !validLink(header.Linkname) {
-				skipped++
-				continue
-			}
-			entry.Type, entry.Link = "link", header.Linkname
-		case tar.TypeLink:
-			// The first name of an inode is a file in the archive and the others are links to it: the content is the same.
-			target, found := safeName(header.Linkname)
-			prior, known := byPath[target]
-			if !found || !known || prior.Type != "file" {
-				skipped++
-				continue
-			}
-			entry.Type, entry.Size, entry.Hash = "file", prior.Size, prior.Hash
-			total += prior.Size
-		default:
-			skipped++
+		entry, keep, err := in.entry(header, name)
+		if err != nil {
+			return Manifest{}, 0, 0, err
+		}
+		if !keep {
+			in.skipped++
 			continue
 		}
-		byPath[name] = entry
+		in.byPath[name] = entry
 	}
-	manifest := Manifest{Version: 1, Entries: make([]Entry, 0, len(byPath))}
-	for _, e := range byPath {
+	manifest := Manifest{Version: 1, Entries: make([]Entry, 0, len(in.byPath))}
+	for _, e := range in.byPath {
 		manifest.Entries = append(manifest.Entries, e)
 	}
 	sort.Slice(manifest.Entries, func(i, j int) bool { return manifest.Entries[i].Path < manifest.Entries[j].Path })
-	return manifest, total, skipped, nil
+	return manifest, in.total, in.skipped, nil
+}
+
+// ingestion is one ingest: the entries read so far by path, the bytes of their files, and how many entries were left out.
+type ingestion struct {
+	s       *Snapshots
+	reader  *tar.Reader
+	byPath  map[string]Entry
+	total   int64
+	skipped int
+}
+
+// entry is the manifest entry of one header of the tar. keep is false for an entry the snapshot leaves out: a link that is not
+// valid, a hard link to no file of the archive, and a type that is not a file, a folder or a link.
+func (in *ingestion) entry(header *tar.Header, name string) (entry Entry, keep bool, err error) {
+	entry = Entry{Path: name, Mode: header.Mode & 0o777}
+	switch header.Typeflag {
+	case tar.TypeDir:
+		entry.Type = "dir"
+	case tar.TypeReg:
+		return in.file(entry, header.Size)
+	case tar.TypeSymlink:
+		if !validLink(header.Linkname) {
+			return Entry{}, false, nil
+		}
+		entry.Type, entry.Link = "link", header.Linkname
+	case tar.TypeLink:
+		// The first name of an inode is a file in the archive and the others are links to it: the content is the same.
+		target, found := safeName(header.Linkname)
+		prior, known := in.byPath[target]
+		if !found || !known || prior.Type != "file" {
+			return Entry{}, false, nil
+		}
+		entry.Type, entry.Size, entry.Hash = "file", prior.Size, prior.Hash
+		in.total += prior.Size
+	default:
+		return Entry{}, false, nil
+	}
+	return entry, true, nil
+}
+
+// file keeps the content of a file in the blob store. A file over the limits, alone or with the files before it, makes the
+// snapshot too large.
+func (in *ingestion) file(entry Entry, size int64) (Entry, bool, error) {
+	limits := in.s.limits
+	if size > limits.MaxFileBytes || in.total+size > limits.MaxBytes {
+		return Entry{}, false, ErrSnapshotTooLarge
+	}
+	hash, stored, err := in.s.blobs.Put(in.reader, limits.MaxFileBytes)
+	if err != nil {
+		if errors.Is(err, ErrTooLarge) {
+			return Entry{}, false, ErrSnapshotTooLarge
+		}
+		return Entry{}, false, err
+	}
+	in.total += stored
+	entry.Type, entry.Size, entry.Hash = "file", stored, hash
+	return entry, true, nil
 }
 
 // Manifest reads the manifest of a snapshot.
