@@ -156,6 +156,24 @@ func (c *compiler) newMarkdown(headingAttributes bool) goldmark.Markdown {
 func (c *compiler) content() Content {
 	c.markdown = c.newMarkdown(true)
 	document := c.markdown.Parser().Parse(text.NewReader(c.body))
+	instructions, exercises, items := c.sections(document)
+	var content Content
+	if slots := c.collect(instructions, ""); len(slots) > 0 {
+		c.report(slots[0].line, "answer fields cannot be in the general instructions; put them under an exercise (##) or item (###)")
+	}
+	content.Instructions = c.render(instructions)
+	if len(exercises) == 0 {
+		c.report(c.frontLines+1, "the exam has no exercises; start each one with a ## heading")
+	}
+	for i, ex := range exercises {
+		content.Exercises = append(content.Exercises, c.exercise(ex, strconv.Itoa(i+1), items[i]))
+	}
+	return content
+}
+
+// sections splits the document's top-level blocks into the instructions before the first exercise, the exercises (##) and the
+// items (###) of each exercise, and reports a # heading.
+func (c *compiler) sections(document ast.Node) (section, []section, [][]section) {
 	instructions := section{}
 	var exercises []section
 	var items [][]section
@@ -179,45 +197,46 @@ func (c *compiler) content() Content {
 			exercises[len(exercises)-1].nodes = append(exercises[len(exercises)-1].nodes, node)
 		}
 	}
-	var content Content
-	if slots := c.collect(instructions, ""); len(slots) > 0 {
-		c.report(slots[0].line, "answer fields cannot be in the general instructions; put them under an exercise (##) or item (###)")
-	}
-	content.Instructions = c.render(instructions)
-	if len(exercises) == 0 {
-		c.report(c.frontLines+1, "the exam has no exercises; start each one with a ## heading")
-	}
-	for i, ex := range exercises {
-		exercise := Exercise{}
-		exercise.ID, exercise.Title, exercise.Points = c.heading(ex.heading, strconv.Itoa(i+1))
-		exercise.Slots = c.slots(c.collect(ex, exercise.ID))
-		exercise.Body = c.render(ex)
-		total, complete, count := 0.0, true, len(exercise.Slots)
-		for j, it := range items[i] {
-			item := Item{}
-			item.ID, item.Title, item.Points = c.heading(it.heading, exercise.ID+label(j))
-			item.Slots = c.slots(c.collect(it, item.ID))
-			item.Body = c.render(it)
-			if len(item.Slots) == 0 {
-				c.report(c.line(it.heading), "item %q has no answer field; add a {{blank}} or an ```answer block", item.Title)
-			}
-			if item.Points == nil {
-				complete = false
-			} else {
-				total += *item.Points
-			}
-			count += len(item.Slots)
-			exercise.Items = append(exercise.Items, item)
+	return instructions, exercises, items
+}
+
+// exercise reads one exercise and its items, and reports an exercise without an answer field or whose items' points do not
+// add up to its own.
+func (c *compiler) exercise(ex section, fallbackID string, items []section) Exercise {
+	exercise := Exercise{}
+	exercise.ID, exercise.Title, exercise.Points = c.heading(ex.heading, fallbackID)
+	exercise.Slots = c.slots(c.collect(ex, exercise.ID))
+	exercise.Body = c.render(ex)
+	total, complete, count := 0.0, true, len(exercise.Slots)
+	for j, it := range items {
+		item := c.item(it, exercise.ID+label(j))
+		if item.Points == nil {
+			complete = false
+		} else {
+			total += *item.Points
 		}
-		if count == 0 && len(exercise.Items) == 0 {
-			c.report(c.line(ex.heading), "exercise %q has no answer field; add a {{blank}} or an ```answer block", exercise.Title)
-		}
-		if exercise.Points != nil && complete && len(exercise.Items) > 0 && !samePoints(total, *exercise.Points) {
-			c.report(c.line(ex.heading), "the items of exercise %q add up to %s points, not %s", exercise.Title, formatPoints(total), formatPoints(*exercise.Points))
-		}
-		content.Exercises = append(content.Exercises, exercise)
+		count += len(item.Slots)
+		exercise.Items = append(exercise.Items, item)
 	}
-	return content
+	if count == 0 && len(exercise.Items) == 0 {
+		c.report(c.line(ex.heading), "exercise %q has no answer field; add a {{blank}} or an ```answer block", exercise.Title)
+	}
+	if exercise.Points != nil && complete && len(exercise.Items) > 0 && !samePoints(total, *exercise.Points) {
+		c.report(c.line(ex.heading), "the items of exercise %q add up to %s points, not %s", exercise.Title, formatPoints(total), formatPoints(*exercise.Points))
+	}
+	return exercise
+}
+
+// item reads one item of an exercise, and reports an item without an answer field.
+func (c *compiler) item(it section, fallbackID string) Item {
+	item := Item{}
+	item.ID, item.Title, item.Points = c.heading(it.heading, fallbackID)
+	item.Slots = c.slots(c.collect(it, item.ID))
+	item.Body = c.render(it)
+	if len(item.Slots) == 0 {
+		c.report(c.line(it.heading), "item %q has no answer field; add a {{blank}} or an ```answer block", item.Title)
+	}
+	return item
 }
 
 // heading reads an exercise or item heading: its text is the title and {#id points=N} sets the rest.
@@ -266,31 +285,55 @@ type found struct {
 // collect turns the answer blocks of a section into slot nodes, names every slot with the section's ID, and reports what an
 // exam may not contain. The slots come back in reading order.
 func (c *compiler) collect(s section, prefix string) []found {
+	answers := c.answerBlocks(s)
+	c.placeAnswers(s, answers, prefix)
+	slots := c.fields(s, prefix)
+	c.checkHeading(s.heading)
+	return slots
+}
+
+// answerBlocks returns the ```answer blocks of a section, notes its pictures, and reports the links, HTML and nested headings
+// an exam may not contain.
+func (c *compiler) answerBlocks(s section) []*ast.FencedCodeBlock {
 	var answers []*ast.FencedCodeBlock
 	for _, node := range s.nodes {
 		ast.Walk(node, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 			if !entering {
 				return ast.WalkContinue, nil
 			}
-			switch n := n.(type) {
-			case *ast.FencedCodeBlock:
-				if string(n.Language(c.body)) == "answer" {
-					answers = append(answers, n)
-				}
-			case *ast.Image:
-				c.picture(n)
-			case *ast.Link, *ast.AutoLink:
-				c.report(c.line(n), "links are not allowed: following one would leave the exam window")
-			case *ast.RawHTML, *ast.HTMLBlock:
-				c.report(c.line(n), "HTML is not allowed in an exam file; use Markdown")
-			case *ast.Heading:
-				if n.Level <= 3 && n.Parent() != nil && n.Parent().Kind() != ast.KindDocument {
-					c.report(c.line(n), "## and ### headings must start at the beginning of a line, outside lists and quotes")
-				}
+			if block := c.inspect(n); block != nil {
+				answers = append(answers, block)
 			}
 			return ast.WalkContinue, nil
 		})
 	}
+	return answers
+}
+
+// inspect looks at one node of a section: an answer block is returned, a picture noted, and what an exam may not contain is
+// reported.
+func (c *compiler) inspect(n ast.Node) *ast.FencedCodeBlock {
+	switch n := n.(type) {
+	case *ast.FencedCodeBlock:
+		if string(n.Language(c.body)) == "answer" {
+			return n
+		}
+	case *ast.Image:
+		c.picture(n)
+	case *ast.Link, *ast.AutoLink:
+		c.report(c.line(n), "links are not allowed: following one would leave the exam window")
+	case *ast.RawHTML, *ast.HTMLBlock:
+		c.report(c.line(n), "HTML is not allowed in an exam file; use Markdown")
+	case *ast.Heading:
+		if n.Level <= 3 && n.Parent() != nil && n.Parent().Kind() != ast.KindDocument {
+			c.report(c.line(n), "## and ### headings must start at the beginning of a line, outside lists and quotes")
+		}
+	}
+	return nil
+}
+
+// placeAnswers puts an answer node, which renders as the field, in place of each answer block of a section.
+func (c *compiler) placeAnswers(s section, answers []*ast.FencedCodeBlock, prefix string) {
 	for _, block := range answers {
 		slot, ok := c.answer(block, prefix)
 		start, end := answerBlockRange(c.body, block)
@@ -302,6 +345,10 @@ func (c *compiler) collect(s section, prefix string) []found {
 			}
 		}
 	}
+}
+
+// fields returns the answer fields of a section in reading order, and records where each one sits in the body.
+func (c *compiler) fields(s section, prefix string) []found {
 	var slots []found
 	for _, node := range s.nodes {
 		ast.Walk(node, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
@@ -310,15 +357,9 @@ func (c *compiler) collect(s section, prefix string) []found {
 			}
 			switch n := n.(type) {
 			case *blankNode:
-				line := lineOf(c.body, n.offset, c.frontLines)
-				if n.problem != "" {
-					c.report(line, "%s", n.problem)
-					break
+				if field, ok := c.blankField(n, prefix); ok {
+					slots = append(slots, field)
 				}
-				n.id = prefix + "." + n.name
-				slot := Slot{ID: n.id, Kind: Blank}
-				slots = append(slots, found{slot, line})
-				c.ranges = append(c.ranges, answerRange{start: n.offset, end: n.endOffset, slot: slot, blank: true, inTable: inTableCell(n)})
 			case *answerNode:
 				if n.ok {
 					slots = append(slots, found{n.slot, n.line})
@@ -328,73 +369,49 @@ func (c *compiler) collect(s section, prefix string) []found {
 			return ast.WalkContinue, nil
 		})
 	}
-	if s.heading != nil {
-		ast.Walk(s.heading, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
-			if blank, ok := n.(*blankNode); ok && entering {
-				c.report(c.line(s.heading), "answer fields cannot be in headings; put {{%s}} in the text below", blank.name)
-			}
-			if _, ok := n.(*ast.Image); ok && entering && !c.skipImages {
-				c.report(c.line(s.heading), "images cannot be in headings: a title is plain text; put the image in the text below")
-			}
-			return ast.WalkContinue, nil
-		})
-	}
 	return slots
+}
+
+// blankField names a {{name}} blank with its section's ID and records where it sits, or reports why it cannot be a field.
+func (c *compiler) blankField(n *blankNode, prefix string) (found, bool) {
+	line := lineOf(c.body, n.offset, c.frontLines)
+	if n.problem != "" {
+		c.report(line, "%s", n.problem)
+		return found{}, false
+	}
+	n.id = prefix + "." + n.name
+	slot := Slot{ID: n.id, Kind: Blank}
+	c.ranges = append(c.ranges, answerRange{start: n.offset, end: n.endOffset, slot: slot, blank: true, inTable: inTableCell(n)})
+	return found{slot, line}, true
+}
+
+// checkHeading reports an answer field or a picture in a section's heading.
+func (c *compiler) checkHeading(heading *ast.Heading) {
+	if heading == nil {
+		return
+	}
+	ast.Walk(heading, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if blank, ok := n.(*blankNode); ok && entering {
+			c.report(c.line(heading), "answer fields cannot be in headings; put {{%s}} in the text below", blank.name)
+		}
+		if _, ok := n.(*ast.Image); ok && entering && !c.skipImages {
+			c.report(c.line(heading), "images cannot be in headings: a title is plain text; put the image in the text below")
+		}
+		return ast.WalkContinue, nil
+	})
 }
 
 // answer reads an ```answer {#name lang=mips lines=12} block; what the block holds becomes the starter text.
 func (c *compiler) answer(block *ast.FencedCodeBlock, prefix string) (Slot, bool) {
 	line := c.line(block)
-	slot := Slot{Kind: Text}
-	name := "answer"
+	spec := answerSpec{slot: Slot{Kind: Text}, name: "answer"}
 	info := bytes.TrimSpace(block.Info.Segment.Value(c.body))
 	rest := bytes.TrimSpace(bytes.TrimPrefix(info, []byte("answer")))
-	ok := true
-	kind := ""
-	if len(rest) > 0 {
-		reader := text.NewReader(rest)
-		attributes, parsed := parser.ParseAttributes(reader)
-		reader.SkipSpaces()
-		if !parsed || reader.Peek() != text.EOF {
-			c.report(line, "the answer block options could not be read; write them like ```answer {#name lang=mips lines=12}")
-			ok = false
-		}
-		for _, attribute := range attributes {
-			switch key := string(attribute.Name); key {
-			case "id":
-				value, _ := attribute.Value.([]byte)
-				name = string(value)
-			case "kind":
-				value, _ := attribute.Value.([]byte)
-				kind = string(value)
-				if kind != Text && kind != Code {
-					c.report(line, "kind must be text or code")
-					ok = false
-				}
-			case "lang":
-				value, _ := attribute.Value.([]byte)
-				slot.Language = string(value)
-				if !languagePattern.MatchString(slot.Language) {
-					c.report(line, "lang must be a short lowercase language name, such as mips or c")
-					ok = false
-				}
-			case "lines":
-				value, isNumber := attribute.Value.(float64)
-				if !isNumber || value != math.Trunc(value) || value < 1 || value > maxLines {
-					c.report(line, "lines must be a whole number from 1 to %d", maxLines)
-					ok = false
-					continue
-				}
-				slot.Lines = int(value)
-			default:
-				c.report(line, "unknown answer option %q; use #name, kind, lang or lines", key)
-				ok = false
-			}
-		}
-	}
+	ok := c.answerOptions(line, rest, &spec)
+	slot := spec.slot
 	switch {
-	case kind != "":
-		slot.Kind = kind
+	case spec.kind != "":
+		slot.Kind = spec.kind
 	case slot.Language != "":
 		slot.Kind = Code
 	}
@@ -411,12 +428,74 @@ func (c *compiler) answer(block *ast.FencedCodeBlock, prefix string) (Slot, bool
 		starter.Write(segment.Value(c.body))
 	}
 	slot.Starter = starter.String()
-	if !namePattern.MatchString(name) {
-		c.report(line, "answer name %q may only use letters, digits, _ and -, at most 64 characters", name)
+	if !namePattern.MatchString(spec.name) {
+		c.report(line, "answer name %q may only use letters, digits, _ and -, at most 64 characters", spec.name)
 		ok = false
 	}
-	slot.ID = prefix + "." + name
+	slot.ID = prefix + "." + spec.name
 	return slot, ok
+}
+
+// answerSpec is what the options of an answer block set while they are read: the slot's language and lines, the field's name
+// and the kind asked for.
+type answerSpec struct {
+	slot       Slot
+	name, kind string
+}
+
+// answerOptions reads the {#name kind=text lang=mips lines=12} after ```answer into spec; false says a problem was reported.
+func (c *compiler) answerOptions(line int, rest []byte, spec *answerSpec) bool {
+	if len(rest) == 0 {
+		return true
+	}
+	ok := true
+	reader := text.NewReader(rest)
+	attributes, parsed := parser.ParseAttributes(reader)
+	reader.SkipSpaces()
+	if !parsed || reader.Peek() != text.EOF {
+		c.report(line, "the answer block options could not be read; write them like ```answer {#name lang=mips lines=12}")
+		ok = false
+	}
+	for _, attribute := range attributes {
+		if !c.answerOption(line, attribute, spec) {
+			ok = false
+		}
+	}
+	return ok
+}
+
+// answerOption reads one option of an answer block into spec; false says a problem was reported.
+func (c *compiler) answerOption(line int, attribute parser.Attribute, spec *answerSpec) bool {
+	switch key := string(attribute.Name); key {
+	case "id":
+		value, _ := attribute.Value.([]byte)
+		spec.name = string(value)
+	case "kind":
+		value, _ := attribute.Value.([]byte)
+		spec.kind = string(value)
+		if spec.kind != Text && spec.kind != Code {
+			c.report(line, "kind must be text or code")
+			return false
+		}
+	case "lang":
+		value, _ := attribute.Value.([]byte)
+		spec.slot.Language = string(value)
+		if !languagePattern.MatchString(spec.slot.Language) {
+			c.report(line, "lang must be a short lowercase language name, such as mips or c")
+			return false
+		}
+	case "lines":
+		value, isNumber := attribute.Value.(float64)
+		if !isNumber || value != math.Trunc(value) || value < 1 || value > maxLines {
+			c.report(line, "lines must be a whole number from 1 to %d", maxLines)
+			return false
+		}
+		spec.slot.Lines = int(value)
+	default:
+		c.report(line, "unknown answer option %q; use #name, kind, lang or lines", key)
+		return false
+	}
+	return true
 }
 
 // slots checks that every slot of a section has its own ID.

@@ -157,6 +157,8 @@ func TestProblemsNameTheirLines(t *testing.T) {
 		"answer kind":          {header + "## A\n```answer {kind=essay}\n```\n", "kind must be text or code"},
 		"lang on text":         {header + "## A\n```answer {kind=text lang=c}\n```\n", "lang only applies to code answers"},
 		"lines":                {header + "## A\n```answer {lines=1000}\n```\n", "lines must be a whole number"},
+		"answer lang":          {header + "## A\n```answer {lang=MIPS}\n```\n", "lang must be a short lowercase language name"},
+		"answer name":          {header + "## A\n```answer {#a.b}\n```\n", `answer name "a.b" may only use`},
 		"nested heading":       {header + "## A\n{{x}}\n> ### quoted\n", "headings must start at the beginning of a line"},
 		"not utf8":             {header + "## A\n\xff{{x}}\n", "not UTF-8"},
 	} {
