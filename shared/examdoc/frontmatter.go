@@ -121,16 +121,7 @@ func (s *settings) common(line int, key, value string, report func(int, string, 
 		}
 		s.exam.MinVolumePercent = &volume
 	case "opens_at", "closes_at":
-		at, err := time.Parse(time.RFC3339, value)
-		if err != nil {
-			report(line, "%s must be a date and time with its offset, such as 2026-10-20T08:00:00-06:00", key)
-			return true
-		}
-		if key == "opens_at" {
-			s.exam.OpensAt = &at
-		} else {
-			s.exam.ClosesAt = &at
-		}
+		s.window(line, key, value, report)
 	case "points":
 		points, err := strconv.ParseFloat(value, 64)
 		if err != nil || !(points > 0) || points > maxPoints {
@@ -141,17 +132,36 @@ func (s *settings) common(line int, key, value string, report func(int, string, 
 	case "pin":
 		report(line, "the PIN does not belong in the exam file; the proctor enters it when importing the exam")
 	case "calculator":
-		calculator, problems := parseCalculatorValue(value)
-		for _, problem := range problems {
-			report(line, "calculator: %s", problem)
-		}
-		if len(problems) == 0 {
-			s.exam.Tools = &calc.Tools{Version: 1, Calculator: calculator}
-		}
+		s.calculator(line, value, report)
 	default:
 		return false
 	}
 	return true
+}
+
+// window reads opens_at or closes_at: a date and time with its offset.
+func (s *settings) window(line int, key, value string, report func(int, string, ...any)) {
+	at, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		report(line, "%s must be a date and time with its offset, such as 2026-10-20T08:00:00-06:00", key)
+		return
+	}
+	if key == "opens_at" {
+		s.exam.OpensAt = &at
+	} else {
+		s.exam.ClosesAt = &at
+	}
+}
+
+// calculator reads the calculator key, and reports each problem of its value with the key's line.
+func (s *settings) calculator(line int, value string, report func(int, string, ...any)) {
+	calculator, problems := parseCalculatorValue(value)
+	for _, problem := range problems {
+		report(line, "calculator: %s", problem)
+	}
+	if len(problems) == 0 {
+		s.exam.Tools = &calc.Tools{Version: 1, Calculator: calculator}
+	}
 }
 
 // requireBasics reports a missing title or duration, which every kind of exam needs.
@@ -213,59 +223,83 @@ func parseCalculatorValue(value string) (*calc.Calculator, []string) {
 			continue
 		}
 		seen[setting] = true
-		switch setting {
-		case "mode":
-			before := len(problems)
-			names, ok := listValue(rest)
-			if !ok {
-				problems = append(problems, fmt.Sprintf("mode=%s is not a list such as mode=[scientific, neural] or a single mode", rest))
-				continue
-			}
-			if len(names) == 0 {
-				problems = append(problems, "the mode list is empty; use mode=[scientific] or leave mode out for scientific alone")
-				continue
-			}
-			for _, name := range names {
-				if !calc.ModeKnown(name) {
-					problems = append(problems, fmt.Sprintf("mode=[…] names no mode %q", name))
-				}
-			}
-			if len(problems) == before {
-				result.Modes = names
-			}
-		case "angle":
-			if !calc.AngleModeKnown(rest) {
-				problems = append(problems, fmt.Sprintf("angle must be deg, rad or user, not %q", rest))
-				continue
-			}
-			result.AngleMode = rest
-		case "disabled":
-			before := len(problems)
-			names, ok := listValue(rest)
-			if !ok {
-				problems = append(problems, fmt.Sprintf("disabled=%s is not a list such as disabled=[softmax] or a single name", rest))
-				continue
-			}
-			if len(names) == 0 {
-				problems = append(problems, "the disabled list is empty; leave disabled out when nothing is disabled")
-				continue
-			}
-			for _, name := range names {
-				if !calc.RegistryHas(name) {
-					problems = append(problems, fmt.Sprintf("disabled=[…] names nothing in the registry: %q", name))
-				}
-			}
-			if len(problems) == before {
-				result.DisabledFunctions = names
-			}
-		default:
-			problems = append(problems, fmt.Sprintf("unknown setting %q; the settings are mode, angle and disabled", setting))
-		}
+		problems = append(problems, applyCalculatorSetting(result, setting, rest)...)
 	}
 	if len(problems) > 0 {
 		return nil, problems
 	}
 	return result, nil
+}
+
+// applyCalculatorSetting applies one setting=value pair of the calculator key to result, or returns its problems.
+func applyCalculatorSetting(result *calc.Calculator, setting, rest string) []string {
+	switch setting {
+	case "mode":
+		names, problems := modeSetting.read(rest)
+		if len(problems) > 0 {
+			return problems
+		}
+		result.Modes = names
+	case "angle":
+		if !calc.AngleModeKnown(rest) {
+			return []string{fmt.Sprintf("angle must be deg, rad or user, not %q", rest)}
+		}
+		result.AngleMode = rest
+	case "disabled":
+		names, problems := disabledSetting.read(rest)
+		if len(problems) > 0 {
+			return problems
+		}
+		result.DisabledFunctions = names
+	default:
+		return []string{fmt.Sprintf("unknown setting %q; the settings are mode, angle and disabled", setting)}
+	}
+	return nil
+}
+
+// listSetting is a calculator setting whose value is a list of names, or a single name: which names it knows, and the words of
+// its problems.
+type listSetting struct {
+	known func(string) bool
+	// notList and unknown are formats, for the value that is not a list and for a name it does not know.
+	notList, empty, unknown string
+}
+
+var (
+	modeSetting = listSetting{
+		known:   calc.ModeKnown,
+		notList: "mode=%s is not a list such as mode=[scientific, neural] or a single mode",
+		empty:   "the mode list is empty; use mode=[scientific] or leave mode out for scientific alone",
+		unknown: "mode=[…] names no mode %q",
+	}
+	disabledSetting = listSetting{
+		known:   calc.RegistryHas,
+		notList: "disabled=%s is not a list such as disabled=[softmax] or a single name",
+		empty:   "the disabled list is empty; leave disabled out when nothing is disabled",
+		unknown: "disabled=[…] names nothing in the registry: %q",
+	}
+)
+
+// read returns the names of the setting's value, or its problems: one for a value that is not a list or is empty, and one for
+// each name the setting does not know.
+func (l listSetting) read(rest string) ([]string, []string) {
+	names, ok := listValue(rest)
+	if !ok {
+		return nil, []string{fmt.Sprintf(l.notList, rest)}
+	}
+	if len(names) == 0 {
+		return nil, []string{l.empty}
+	}
+	var problems []string
+	for _, name := range names {
+		if !l.known(name) {
+			problems = append(problems, fmt.Sprintf(l.unknown, name))
+		}
+	}
+	if len(problems) > 0 {
+		return nil, problems
+	}
+	return names, nil
 }
 
 // splitSettings splits a calculator value on the commas that separate its setting=value pairs, skipping the
