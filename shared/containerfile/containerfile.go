@@ -37,6 +37,9 @@ var flagged = map[string]bool{"FROM": true, "RUN": true, "COPY": true, "ADD": tr
 
 var heredoc = regexp.MustCompile(`<<(-?)(?:"([A-Za-z0-9_]+)"|'([A-Za-z0-9_]+)'|([A-Za-z_][A-Za-z0-9_]*))`)
 
+// escape is the character that ends a line that goes on: only the backslash is supported (# escape= cannot change it).
+const escape = "\\"
+
 // Parse reads the instructions of a Containerfile. It fails only on text that cannot be an instruction at all.
 func Parse(text string) ([]Instruction, error) {
 	if len(text) > MaxBytes {
@@ -47,85 +50,128 @@ func Parse(text string) ([]Instruction, error) {
 	}
 	text = strings.TrimPrefix(text, "\xef\xbb\xbf")
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-	var out []Instruction
-	escape := byte('\\')
-	// Parser directives are the comments at the top of the file (`# escape=`).
-	i := 0
-	for ; i < len(lines); i++ {
-		trimmed := strings.TrimSpace(lines[i])
-		if !strings.HasPrefix(trimmed, "#") {
-			break
-		}
-		name, value, ok := strings.Cut(strings.TrimSpace(strings.TrimPrefix(trimmed, "#")), "=")
-		if ok && strings.EqualFold(strings.TrimSpace(name), "escape") {
-			if v := strings.TrimSpace(value); v != "\\" {
-				return nil, fmt.Errorf("line %d: only the backslash can end a line that goes on (# escape=%s is not supported)", i+1, v)
-			}
-		}
+	if err := checkDirectives(lines); err != nil {
+		return nil, err
 	}
-	for i = 0; i < len(lines); i++ {
+	var out []Instruction
+	for i := 0; i < len(lines); i++ {
 		trimmed := strings.TrimSpace(lines[i])
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		start := i
-		joined := trimmed
-		// A line that ends with the escape character goes on in the next one; comments and empty lines between are skipped.
-		for strings.HasSuffix(joined, string(escape)) && i+1 < len(lines) {
-			joined = strings.TrimSpace(strings.TrimSuffix(joined, string(escape)))
-			for i+1 < len(lines) {
-				next := strings.TrimSpace(lines[i+1])
-				i++
-				if next == "" || strings.HasPrefix(next, "#") {
-					continue
-				}
-				joined += " " + next
-				break
-			}
+		in, last, err := readInstruction(lines, i)
+		if err != nil {
+			return nil, err
 		}
-		joined = strings.TrimSuffix(strings.TrimSpace(joined), string(escape))
-		name, rest, _ := strings.Cut(joined, " ")
-		if name = strings.ToUpper(strings.TrimSpace(name)); name == "" {
-			return nil, fmt.Errorf("line %d: not an instruction", start+1)
-		}
-		in := Instruction{Line: start + 1, EndLine: i + 1, Command: name}
-		rest = strings.TrimSpace(rest)
-		if flagged[name] {
-			for strings.HasPrefix(rest, "--") {
-				flag, tail, _ := strings.Cut(rest, " ")
-				in.Flags = append(in.Flags, flag)
-				rest = strings.TrimSpace(tail)
-			}
-		}
-		// A heredoc: the lines up to the word that ends it are the instruction's body.
-		if name == "RUN" || name == "COPY" || name == "ADD" {
-			for _, m := range heredoc.FindAllStringSubmatch(rest, -1) {
-				word := m[2] + m[3] + m[4]
-				body := []string{}
-				closed := false
-				for i+1 < len(lines) {
-					i++
-					line := lines[i]
-					if m[1] == "-" {
-						line = strings.TrimLeft(line, "\t")
-					}
-					if line == word {
-						closed = true
-						break
-					}
-					body = append(body, lines[i])
-				}
-				if !closed {
-					return nil, fmt.Errorf("line %d: the here-document %s is never closed", start+1, word)
-				}
-				rest += "\n" + strings.Join(body, "\n")
-				in.EndLine = i + 1
-			}
-		}
-		in.Args = rest
+		i = last
 		out = append(out, in)
 	}
 	return out, nil
+}
+
+// checkDirectives reads the parser directives, the comments at the top of the file (`# escape=`), and refuses an escape
+// character other than the backslash.
+func checkDirectives(lines []string) error {
+	for i := 0; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if !strings.HasPrefix(trimmed, "#") {
+			return nil
+		}
+		name, value, ok := strings.Cut(strings.TrimSpace(strings.TrimPrefix(trimmed, "#")), "=")
+		if ok && strings.EqualFold(strings.TrimSpace(name), "escape") {
+			if v := strings.TrimSpace(value); v != escape {
+				return fmt.Errorf("line %d: only the backslash can end a line that goes on (# escape=%s is not supported)", i+1, v)
+			}
+		}
+	}
+	return nil
+}
+
+// readInstruction reads the instruction that starts at lines[start]: its continuation lines, its flags and its here-documents.
+// It returns the instruction and the index of its last line.
+func readInstruction(lines []string, start int) (Instruction, int, error) {
+	joined, i := joinContinuations(lines, start)
+	name, rest, _ := strings.Cut(joined, " ")
+	if name = strings.ToUpper(strings.TrimSpace(name)); name == "" {
+		return Instruction{}, i, fmt.Errorf("line %d: not an instruction", start+1)
+	}
+	in := Instruction{Line: start + 1, Command: name}
+	rest = strings.TrimSpace(rest)
+	if flagged[name] {
+		in.Flags, rest = splitFlags(rest)
+	}
+	if name == "RUN" || name == "COPY" || name == "ADD" {
+		var err error
+		if rest, i, err = readHeredocs(lines, i, start, rest); err != nil {
+			return Instruction{}, i, err
+		}
+	}
+	in.EndLine = i + 1
+	in.Args = rest
+	return in, i, nil
+}
+
+// joinContinuations joins the line at lines[i] with the lines it goes on in. A line that ends with the escape character goes on
+// in the next one; comments and empty lines between are skipped. It returns the joined text and the index of the last line.
+func joinContinuations(lines []string, i int) (string, int) {
+	joined := strings.TrimSpace(lines[i])
+	for strings.HasSuffix(joined, escape) && i+1 < len(lines) {
+		joined = strings.TrimSpace(strings.TrimSuffix(joined, escape))
+		for i+1 < len(lines) {
+			next := strings.TrimSpace(lines[i+1])
+			i++
+			if next == "" || strings.HasPrefix(next, "#") {
+				continue
+			}
+			joined += " " + next
+			break
+		}
+	}
+	return strings.TrimSuffix(strings.TrimSpace(joined), escape), i
+}
+
+// splitFlags takes the leading --options off an instruction's arguments.
+func splitFlags(rest string) ([]string, string) {
+	var flags []string
+	for strings.HasPrefix(rest, "--") {
+		flag, tail, _ := strings.Cut(rest, " ")
+		flags = append(flags, flag)
+		rest = strings.TrimSpace(tail)
+	}
+	return flags, rest
+}
+
+// readHeredocs adds the body of each here-document the arguments open, the lines after lines[i] up to the word that ends it. It
+// returns the arguments with the bodies and the index of the last line read.
+func readHeredocs(lines []string, i, start int, rest string) (string, int, error) {
+	for _, m := range heredoc.FindAllStringSubmatch(rest, -1) {
+		word := m[2] + m[3] + m[4]
+		body, last, closed := heredocBody(lines, i, word, m[1] == "-")
+		i = last
+		if !closed {
+			return "", i, fmt.Errorf("line %d: the here-document %s is never closed", start+1, word)
+		}
+		rest += "\n" + strings.Join(body, "\n")
+	}
+	return rest, i, nil
+}
+
+// heredocBody returns the lines after lines[i] up to the one that is word (with its leading tabs taken off, for <<-), the index
+// of that line, and whether it was found.
+func heredocBody(lines []string, i int, word string, stripTabs bool) ([]string, int, bool) {
+	body := []string{}
+	for i+1 < len(lines) {
+		i++
+		line := lines[i]
+		if stripTabs {
+			line = strings.TrimLeft(line, "\t")
+		}
+		if line == word {
+			return body, i, true
+		}
+		body = append(body, lines[i])
+	}
+	return body, i, false
 }
 
 // Result is what Check found: Problems stop the package from being imported or built, Warnings are said and nothing more. Each begins
@@ -148,62 +194,87 @@ var (
 // is an exam with a base of its own (decision D-CB-1): every FROM may name any image, or an earlier stage, and the runner adds the agent
 // and the rest of the contract after the file's last stage (internal/runner/finalize.go).
 func Check(text, image string) Result {
-	var r Result
-	problem := func(line int, format string, args ...any) {
-		if len(r.Problems) < 50 {
-			r.Problems = append(r.Problems, fmt.Sprintf("line %d: ", line)+fmt.Sprintf(format, args...))
-		}
-	}
-	warn := func(line int, format string, args ...any) {
-		if len(r.Warnings) < 50 {
-			r.Warnings = append(r.Warnings, fmt.Sprintf("line %d: ", line)+fmt.Sprintf(format, args...))
-		}
-	}
 	instructions, err := Parse(text)
 	if err != nil {
-		r.Problems = []string{err.Error()}
-		return r
+		return Result{Problems: []string{err.Error()}}
 	}
-	snapshot := strings.Contains(text, "snapshot.ubuntu.com") || strings.Contains(text, "snapshot.debian.org")
-	stages := []string{}
-	seenDigest := map[string]bool{}
+	c := &checker{
+		image:      image,
+		snapshot:   strings.Contains(text, "snapshot.ubuntu.com") || strings.Contains(text, "snapshot.debian.org"),
+		stages:     []string{},
+		seenDigest: map[string]bool{},
+	}
 	for _, in := range instructions {
-		if !commands[in.Command] {
-			problem(in.Line, "%s is not a Containerfile instruction", truncate(in.Command, 30))
-			continue
-		}
-		if r.Stages == 0 && in.Command != "FROM" && in.Command != "ARG" {
-			problem(in.Line, "%s comes before the first FROM: a Containerfile starts with FROM %s", in.Command, baseName(image))
-			continue
-		}
-		switch in.Command {
-		case "FROM":
-			name := checkFrom(in, image, stages, problem, warn)
-			r.Stages++
-			stages = append(stages, name)
-			if digest := fromDigest(in, image); digest != "" {
-				seenDigest[digest] = true
-				if r.Digest == "" {
-					r.Digest = digest
-				}
-			}
-		case "VOLUME":
-			problem(in.Line, "VOLUME is not allowed: a volume would be writable in a container whose files are meant to be read-only; students write in /work")
-		case "ONBUILD":
-			problem(in.Line, "ONBUILD is not allowed")
-		case "RUN":
-			checkRun(in, stages, snapshot, problem, warn)
-		case "COPY", "ADD":
-			checkCopy(in, stages, problem, warn)
+		c.instruction(in)
+	}
+	if c.r.Stages == 0 && len(c.r.Problems) == 0 {
+		c.problem(1, "a Containerfile starts with FROM %s", baseName(image))
+	}
+	if len(c.seenDigest) > 1 {
+		c.problem(1, "the FROM lines write different digests of %s: they must all be the one the build pins", image)
+	}
+	return c.r
+}
+
+// checker is one Check: the result so far, the stages met, the digests the FROM lines write, and whether the file installs
+// from a dated snapshot of its distribution.
+type checker struct {
+	r          Result
+	image      string
+	snapshot   bool
+	stages     []string
+	seenDigest map[string]bool
+}
+
+// problem records a problem, up to 50.
+func (c *checker) problem(line int, format string, args ...any) {
+	if len(c.r.Problems) < 50 {
+		c.r.Problems = append(c.r.Problems, fmt.Sprintf("line %d: ", line)+fmt.Sprintf(format, args...))
+	}
+}
+
+// warn records a warning, up to 50.
+func (c *checker) warn(line int, format string, args ...any) {
+	if len(c.r.Warnings) < 50 {
+		c.r.Warnings = append(c.r.Warnings, fmt.Sprintf("line %d: ", line)+fmt.Sprintf(format, args...))
+	}
+}
+
+// instruction applies the rules to one instruction.
+func (c *checker) instruction(in Instruction) {
+	if !commands[in.Command] {
+		c.problem(in.Line, "%s is not a Containerfile instruction", truncate(in.Command, 30))
+		return
+	}
+	if c.r.Stages == 0 && in.Command != "FROM" && in.Command != "ARG" {
+		c.problem(in.Line, "%s comes before the first FROM: a Containerfile starts with FROM %s", in.Command, baseName(c.image))
+		return
+	}
+	switch in.Command {
+	case "FROM":
+		c.from(in)
+	case "VOLUME":
+		c.problem(in.Line, "VOLUME is not allowed: a volume would be writable in a container whose files are meant to be read-only; students write in /work")
+	case "ONBUILD":
+		c.problem(in.Line, "ONBUILD is not allowed")
+	case "RUN":
+		checkRun(in, c.stages, c.snapshot, c.problem, c.warn)
+	case "COPY", "ADD":
+		checkCopy(in, c.stages, c.problem, c.warn)
+	}
+}
+
+// from checks a FROM, counts its stage, and keeps the digest it writes after the course image.
+func (c *checker) from(in Instruction) {
+	name := checkFrom(in, c.image, c.stages, c.problem, c.warn)
+	c.r.Stages++
+	c.stages = append(c.stages, name)
+	if digest := fromDigest(in, c.image); digest != "" {
+		c.seenDigest[digest] = true
+		if c.r.Digest == "" {
+			c.r.Digest = digest
 		}
 	}
-	if r.Stages == 0 && len(r.Problems) == 0 {
-		problem(1, "a Containerfile starts with FROM %s", baseName(image))
-	}
-	if len(seenDigest) > 1 {
-		problem(1, "the FROM lines write different digests of %s: they must all be the one the build pins", image)
-	}
-	return r
 }
 
 // fromImage returns the image and the stage name of a FROM instruction.
