@@ -299,51 +299,79 @@ func (p *intParser) primary() (*intNode, *Error) {
 	case intNumber:
 		return &intNode{kind: nodeNumber, value: t.value, real: t.real}, nil
 	case intIdent:
-		if p.peek().kind == intOperator && p.peek().text == "(" {
-			p.next()
-			p.depth++
-			if p.depth > maxNesting {
-				return nil, &Error{Code: CodeTooDeep}
-			}
-			var argv []*intNode
-			if !(p.peek().kind == intOperator && p.peek().text == ")") {
-				for {
-					argument, err := p.bitor()
-					if err != nil {
-						return nil, err
-					}
-					argv = append(argv, argument)
-					if !(p.peek().kind == intOperator && p.peek().text == ",") {
-						break
-					}
-					p.next()
-				}
-			}
-			if closing := p.next(); !(closing.kind == intOperator && closing.text == ")") {
-				return nil, &Error{Code: CodeSyntax}
-			}
-			p.depth--
-			return &intNode{kind: nodeCall, text: t.text, argv: argv}, nil
+		if p.atOperator("(") {
+			return p.call(t.text)
 		}
 		return &intNode{kind: nodeIdent, text: t.text}, nil
 	case intOperator:
 		if t.text == "(" {
-			p.depth++
-			if p.depth > maxNesting {
-				return nil, &Error{Code: CodeTooDeep}
-			}
-			inner, err := p.bitor()
-			if err != nil {
-				return nil, err
-			}
-			if closing := p.next(); !(closing.kind == intOperator && closing.text == ")") {
-				return nil, &Error{Code: CodeSyntax}
-			}
-			p.depth--
-			return inner, nil
+			return p.group()
 		}
 	}
 	return nil, &Error{Code: CodeSyntax}
+}
+
+// call parses a call after its name: the '(', the arguments separated by commas, then ')'.
+func (p *intParser) call(name string) (*intNode, *Error) {
+	p.next() // the '(' after the name
+	if err := p.open(); err != nil {
+		return nil, err
+	}
+	var argv []*intNode
+	if !p.atOperator(")") {
+		for {
+			argument, err := p.bitor()
+			if err != nil {
+				return nil, err
+			}
+			argv = append(argv, argument)
+			if !p.atOperator(",") {
+				break
+			}
+			p.next()
+		}
+	}
+	if !p.closes() {
+		return nil, &Error{Code: CodeSyntax}
+	}
+	p.depth--
+	return &intNode{kind: nodeCall, text: name, argv: argv}, nil
+}
+
+// group parses a grouping after its '(': one expression, then ')'.
+func (p *intParser) group() (*intNode, *Error) {
+	if err := p.open(); err != nil {
+		return nil, err
+	}
+	inner, err := p.bitor()
+	if err != nil {
+		return nil, err
+	}
+	if !p.closes() {
+		return nil, &Error{Code: CodeSyntax}
+	}
+	p.depth--
+	return inner, nil
+}
+
+// open counts an opening parenthesis, whether a grouping's or a call's.
+func (p *intParser) open() *Error {
+	p.depth++
+	if p.depth > maxNesting {
+		return &Error{Code: CodeTooDeep}
+	}
+	return nil
+}
+
+// atOperator says whether the next token is the operator text, without taking it.
+func (p *intParser) atOperator(text string) bool {
+	return p.peek().kind == intOperator && p.peek().text == text
+}
+
+// closes takes the next token and says whether it is the ')' that ends a grouping or a call.
+func (p *intParser) closes() bool {
+	closing := p.next()
+	return closing.kind == intOperator && closing.text == ")"
 }
 
 // eval computes a node: the value plus the flags of the operation it applies, which only the root of the tree
@@ -547,65 +575,11 @@ func (e *intEval) shiftCount(value *big.Int) (*big.Int, *Error) {
 func (e *intEval) integer(operator string, a, b *big.Int) (*big.Int, bool, bool, *Error) {
 	switch operator {
 	case "+", "-", "*":
-		// CF is the carry out (unsigned result ≥ 2^N) or the borrow (unsigned a < b); OF is the signed
-		// computation — the operands read as two's complement — leaving the N-bit range. Both readings come from
-		// the same values; the toggle never changes either (D15).
-		unsigned := new(big.Int)
-		var carry bool
-		switch operator {
-		case "+":
-			unsigned.Add(a, b)
-			carry = unsigned.Cmp(new(big.Int).Lsh(big.NewInt(1), uint(e.word))) >= 0
-		case "-":
-			unsigned.Sub(a, b)
-			carry = a.Cmp(b) < 0
-		case "*":
-			unsigned.Mul(a, b)
-			carry = unsigned.Cmp(new(big.Int).Lsh(big.NewInt(1), uint(e.word))) >= 0
-		}
-		signedSum := new(big.Int)
-		switch operator {
-		case "+":
-			signedSum.Add(e.signed(a), e.signed(b))
-		case "-":
-			signedSum.Sub(e.signed(a), e.signed(b))
-		case "*":
-			signedSum.Mul(e.signed(a), e.signed(b))
-		}
-		return new(big.Int).And(unsigned, e.mask), carry, e.outsideSignedRange(signedSum), nil
-	case "/":
-		if b.Sign() == 0 {
-			return nil, false, false, &Error{Code: CodeDivisionByZero}
-		}
-		if e.opts.Signed {
-			return new(big.Int).And(new(big.Int).Quo(e.signed(a), e.signed(b)), e.mask), false, false, nil
-		}
-		return new(big.Int).And(new(big.Int).Div(a, b), e.mask), false, false, nil
-	case "%":
-		if b.Sign() == 0 {
-			return nil, false, false, &Error{Code: CodeDivisionByZero}
-		}
-		if e.opts.Signed {
-			// The remainder has the sign of the dividend, like the scientific mod (D14).
-			return new(big.Int).And(new(big.Int).Rem(e.signed(a), e.signed(b)), e.mask), false, false, nil
-		}
-		return new(big.Int).And(new(big.Int).Mod(a, b), e.mask), false, false, nil
+		return e.arithmetic(operator, a, b)
+	case "/", "%":
+		return e.divide(operator, a, b)
 	case "<<", ">>":
-		count, err := e.shiftCount(b)
-		if err != nil {
-			return nil, false, false, err
-		}
-		countU := uint(count.Int64())
-		shifted := new(big.Int)
-		if operator == "<<" {
-			shifted.Lsh(a, countU)
-		} else if e.opts.Signed {
-			// Arithmetic shift of the two's complement reading.
-			shifted.Rsh(e.signed(a), countU)
-		} else {
-			shifted.Rsh(a, countU)
-		}
-		return new(big.Int).And(shifted, e.mask), false, false, nil
+		return e.shifted(operator, a, b)
 	case "&":
 		return new(big.Int).And(a, b), false, false, nil
 	case "|":
@@ -614,6 +588,73 @@ func (e *intEval) integer(operator string, a, b *big.Int) (*big.Int, bool, bool,
 		return new(big.Int).Xor(a, b), false, false, nil
 	}
 	return nil, false, false, &Error{Code: CodeSyntax}
+}
+
+// arithmetic computes +, - or * with its flags. CF is the carry out (unsigned result ≥ 2^N) or the borrow (unsigned a < b); OF
+// is the signed computation — the operands read as two's complement — leaving the N-bit range. Both readings come from the same
+// values; the toggle never changes either (D15).
+func (e *intEval) arithmetic(operator string, a, b *big.Int) (*big.Int, bool, bool, *Error) {
+	unsigned := new(big.Int)
+	var carry bool
+	switch operator {
+	case "+":
+		unsigned.Add(a, b)
+		carry = unsigned.Cmp(new(big.Int).Lsh(big.NewInt(1), uint(e.word))) >= 0
+	case "-":
+		unsigned.Sub(a, b)
+		carry = a.Cmp(b) < 0
+	case "*":
+		unsigned.Mul(a, b)
+		carry = unsigned.Cmp(new(big.Int).Lsh(big.NewInt(1), uint(e.word))) >= 0
+	}
+	signedSum := new(big.Int)
+	switch operator {
+	case "+":
+		signedSum.Add(e.signed(a), e.signed(b))
+	case "-":
+		signedSum.Sub(e.signed(a), e.signed(b))
+	case "*":
+		signedSum.Mul(e.signed(a), e.signed(b))
+	}
+	return new(big.Int).And(unsigned, e.mask), carry, e.outsideSignedRange(signedSum), nil
+}
+
+// divide computes / or %. The toggle decides how the operands are read: signed, the quotient truncates and the remainder has the
+// sign of the dividend, like the scientific mod (D14); unsigned, both are those of the unsigned values.
+func (e *intEval) divide(operator string, a, b *big.Int) (*big.Int, bool, bool, *Error) {
+	if b.Sign() == 0 {
+		return nil, false, false, &Error{Code: CodeDivisionByZero}
+	}
+	result := new(big.Int)
+	switch {
+	case operator == "/" && e.opts.Signed:
+		result.Quo(e.signed(a), e.signed(b))
+	case operator == "/":
+		result.Div(a, b)
+	case e.opts.Signed:
+		result.Rem(e.signed(a), e.signed(b))
+	default:
+		result.Mod(a, b)
+	}
+	return new(big.Int).And(result, e.mask), false, false, nil
+}
+
+// shifted computes << or >>; a signed >> is the arithmetic shift of the two's complement reading.
+func (e *intEval) shifted(operator string, a, b *big.Int) (*big.Int, bool, bool, *Error) {
+	count, err := e.shiftCount(b)
+	if err != nil {
+		return nil, false, false, err
+	}
+	countU := uint(count.Int64())
+	shifted := new(big.Int)
+	if operator == "<<" {
+		shifted.Lsh(a, countU)
+	} else if e.opts.Signed {
+		shifted.Rsh(e.signed(a), countU)
+	} else {
+		shifted.Rsh(a, countU)
+	}
+	return new(big.Int).And(shifted, e.mask), false, false, nil
 }
 
 // signed reads a masked value as a two's complement integer.

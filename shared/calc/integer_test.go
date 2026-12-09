@@ -132,6 +132,10 @@ func TestIntegerRefusals(t *testing.T) {
 		"a real is no integer":        {"1.5", optsInt(8, true), CodeNotInteger},
 		"too long":                    {strings.Repeat("1+", 100) + "1", optsInt(8, true), CodeTooLong},
 		"too deep":                    {strings.Repeat("(", 51) + "1" + strings.Repeat(")", 51), optsInt(8, true), CodeTooDeep},
+		"a call too deep":             {strings.Repeat("(", 50) + "rol(1, 1)" + strings.Repeat(")", 50), optsInt(8, true), CodeTooDeep},
+		"a bad argument":              {"rol(1 +, 1)", optsInt(8, true), CodeSyntax},
+		"an unclosed call":            {"rol(1, 1", optsInt(8, true), CodeSyntax},
+		"an unclosed group":           {"(1 + 1", optsInt(8, true), CodeSyntax},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, code := evalInt(t, test.input, test.opts); code != test.code {

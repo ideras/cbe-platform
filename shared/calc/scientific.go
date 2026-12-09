@@ -246,10 +246,49 @@ func (ev *evaluator) call(n *node) (Quantity, *Error) {
 // domain failure of Appendix D but bce's comes from here.
 func (ev *evaluator) function(name string, x []float64) (float64, *Error) {
 	switch name {
+	case "log10", "ln", "log", "sqrt":
+		return logOrRoot(name, x)
+	case "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh":
+		return ev.trigonometric(name, x)
+	case "sigmoid", "dsigmoid", "dtanh", "relu", "drelu", "leaky_relu", "dleaky_relu":
+		return activation(name, x)
+	}
+	return elementary(name, x)
+}
+
+// elementary computes the constants and the functions that take any number: no domain failure but mod's division by zero.
+func elementary(name string, x []float64) (float64, *Error) {
+	switch name {
 	case "pi":
 		return math.Pi, nil
 	case "e":
 		return math.E, nil
+	case "cbrt":
+		return math.Cbrt(x[0]), nil
+	case "exp":
+		return math.Exp(x[0]), nil
+	case "abs":
+		return math.Abs(x[0]), nil
+	case "floor":
+		return math.Floor(x[0]), nil
+	case "ceil":
+		return math.Ceil(x[0]), nil
+	case "round":
+		// Halves away from zero (D14): round(2.5) is 3, round(-2.5) is -3.
+		return math.Round(x[0]), nil
+	case "mod":
+		// The sign of the dividend (D14), like Go's math.Mod and the programmer '%'.
+		if x[1] == 0 {
+			return 0, &Error{Code: CodeDivisionByZero}
+		}
+		return math.Mod(x[0], x[1]), nil
+	}
+	return 0, &Error{Code: CodeUnknownFunction}
+}
+
+// logOrRoot computes the logarithms and the square root, which refuse what is outside their domain.
+func logOrRoot(name string, x []float64) (float64, *Error) {
+	switch name {
 	case "log10":
 		if x[0] <= 0 {
 			return 0, &Error{Code: CodeDomain}
@@ -273,25 +312,13 @@ func (ev *evaluator) function(name string, x []float64) (float64, *Error) {
 			return 0, &Error{Code: CodeDomain}
 		}
 		return math.Sqrt(x[0]), nil
-	case "cbrt":
-		return math.Cbrt(x[0]), nil
-	case "exp":
-		return math.Exp(x[0]), nil
-	case "abs":
-		return math.Abs(x[0]), nil
-	case "floor":
-		return math.Floor(x[0]), nil
-	case "ceil":
-		return math.Ceil(x[0]), nil
-	case "round":
-		// Halves away from zero (D14): round(2.5) is 3, round(-2.5) is -3.
-		return math.Round(x[0]), nil
-	case "mod":
-		// The sign of the dividend (D14), like Go's math.Mod and the programmer '%'.
-		if x[1] == 0 {
-			return 0, &Error{Code: CodeDivisionByZero}
-		}
-		return math.Mod(x[0], x[1]), nil
+	}
+	return 0, &Error{Code: CodeUnknownFunction}
+}
+
+// trigonometric computes the trigonometric functions, in the angle mode, and the hyperbolic ones.
+func (ev *evaluator) trigonometric(name string, x []float64) (float64, *Error) {
+	switch name {
 	case "sin":
 		return ev.sin(x[0]), nil
 	case "cos":
@@ -318,6 +345,13 @@ func (ev *evaluator) function(name string, x []float64) (float64, *Error) {
 		return math.Cosh(x[0]), nil
 	case "tanh":
 		return math.Tanh(x[0]), nil
+	}
+	return 0, &Error{Code: CodeUnknownFunction}
+}
+
+// activation computes the neural activation functions on one number, and their derivatives.
+func activation(name string, x []float64) (float64, *Error) {
+	switch name {
 	case "sigmoid":
 		return sigmoid(x[0]), nil
 	case "dsigmoid":
