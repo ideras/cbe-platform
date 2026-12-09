@@ -125,93 +125,141 @@ func (c *converter) tag(raw string) {
 	case "em", "i":
 		c.write("*")
 	case "code":
-		if !c.pre {
-			c.write("`")
-		} else if !closing && strings.Contains(attributes, "language-") {
-			rest := attributes[strings.Index(attributes, "language-")+len("language-"):]
-			c.language = strings.Trim(strings.FieldsFunc(rest, func(r rune) bool { return r == '"' || r == '\'' || r == ' ' })[0], `"'`)
-		}
+		c.codeTag(closing, attributes)
 	case "pre":
-		if closing {
-			c.pre = false
-			code := strings.TrimRight(c.line.String(), "\n")
-			c.line.Reset()
-			prefix := strings.Repeat("> ", c.quote)
-			c.out.WriteString(prefix + "```" + c.language + "\n")
-			for _, line := range strings.Split(code, "\n") {
-				c.out.WriteString(prefix + line + "\n")
-			}
-			c.out.WriteString(prefix + "```\n\n")
-			c.language = ""
-		} else {
-			c.blank()
-			c.pre = true
-		}
+		c.preTag(closing)
 	case "ul", "ol":
-		if closing {
-			c.flushLine()
-			if len(c.lists) > 0 {
-				c.lists = c.lists[:len(c.lists)-1]
-			}
-			if len(c.lists) == 0 {
-				c.blank()
-			}
-		} else {
-			c.flushLine()
-			c.lists = append(c.lists, list{ordered: name == "ol"})
-		}
+		c.listTag(name == "ol", closing)
 	case "li":
-		c.flushLine()
-		if !closing && len(c.lists) > 0 {
-			top := &c.lists[len(c.lists)-1]
-			marker := "- "
-			if top.ordered {
-				top.number++
-				marker = strconv.Itoa(top.number) + ". "
-			}
-			c.line.WriteString(strings.Repeat("  ", len(c.lists)-1) + marker)
-		}
+		c.itemTag(closing)
 	case "h1", "h2", "h3", "h4", "h5", "h6":
-		c.blank()
-		if !closing {
-			c.line.WriteString(strings.Repeat("#", int(name[1]-'0')) + " ")
-		} else {
-			c.blank()
-		}
+		c.headingTag(int(name[1]-'0'), closing)
 	case "blockquote":
-		c.blank()
-		if closing && c.quote > 0 {
-			c.quote--
-		} else if !closing {
-			c.quote++
-		}
+		c.quoteTag(closing)
 	case "table":
-		if closing {
-			c.flushTable()
-		} else {
-			c.blank()
-			c.table = nil
-		}
+		c.tableTag(closing)
 	case "tr":
-		if closing {
-			c.table = append(c.table, c.row)
-		} else {
-			c.row = nil
-		}
+		c.rowTag(closing)
 	case "th", "td":
-		if closing {
-			c.row = append(c.row, strings.TrimSpace(strings.ReplaceAll(c.cell.String(), "|", `\|`)))
-			c.inCell = false
-		} else {
-			c.cell.Reset()
-			c.inCell = true
-			c.header = name == "th"
-		}
+		c.cellTag(name == "th", closing)
 	case "img":
-		if i := strings.Index(attributes, `alt="`); i >= 0 {
-			alt := attributes[i+5:]
-			c.write("[picture: " + html.UnescapeString(alt[:strings.IndexByte(alt, '"')]) + "]")
-		}
+		c.pictureTag(attributes)
+	}
+}
+
+// codeTag is a backtick of inline code, or, inside a code block, the language the block's class names.
+func (c *converter) codeTag(closing bool, attributes string) {
+	if !c.pre {
+		c.write("`")
+	} else if !closing && strings.Contains(attributes, "language-") {
+		rest := attributes[strings.Index(attributes, "language-")+len("language-"):]
+		c.language = strings.Trim(strings.FieldsFunc(rest, func(r rune) bool { return r == '"' || r == '\'' || r == ' ' })[0], `"'`)
+	}
+}
+
+// preTag starts a code block, or writes the block it ends as a fenced one, quoted as deep as it is.
+func (c *converter) preTag(closing bool) {
+	if !closing {
+		c.blank()
+		c.pre = true
+		return
+	}
+	c.pre = false
+	code := strings.TrimRight(c.line.String(), "\n")
+	c.line.Reset()
+	prefix := strings.Repeat("> ", c.quote)
+	c.out.WriteString(prefix + "```" + c.language + "\n")
+	for _, line := range strings.Split(code, "\n") {
+		c.out.WriteString(prefix + line + "\n")
+	}
+	c.out.WriteString(prefix + "```\n\n")
+	c.language = ""
+}
+
+// listTag starts a list inside the lists it is in, or ends one; a blank line follows the outermost.
+func (c *converter) listTag(ordered, closing bool) {
+	c.flushLine()
+	if !closing {
+		c.lists = append(c.lists, list{ordered: ordered})
+		return
+	}
+	if len(c.lists) > 0 {
+		c.lists = c.lists[:len(c.lists)-1]
+	}
+	if len(c.lists) == 0 {
+		c.blank()
+	}
+}
+
+// itemTag starts a list item with its marker, indented by how deep the list is.
+func (c *converter) itemTag(closing bool) {
+	c.flushLine()
+	if closing || len(c.lists) == 0 {
+		return
+	}
+	top := &c.lists[len(c.lists)-1]
+	marker := "- "
+	if top.ordered {
+		top.number++
+		marker = strconv.Itoa(top.number) + ". "
+	}
+	c.line.WriteString(strings.Repeat("  ", len(c.lists)-1) + marker)
+}
+
+// headingTag starts a heading of the level, or ends one.
+func (c *converter) headingTag(level int, closing bool) {
+	c.blank()
+	if !closing {
+		c.line.WriteString(strings.Repeat("#", level) + " ")
+	} else {
+		c.blank()
+	}
+}
+
+// quoteTag starts a quote, or ends one.
+func (c *converter) quoteTag(closing bool) {
+	c.blank()
+	if closing && c.quote > 0 {
+		c.quote--
+	} else if !closing {
+		c.quote++
+	}
+}
+
+func (c *converter) tableTag(closing bool) {
+	if closing {
+		c.flushTable()
+		return
+	}
+	c.blank()
+	c.table = nil
+}
+
+func (c *converter) rowTag(closing bool) {
+	if closing {
+		c.table = append(c.table, c.row)
+	} else {
+		c.row = nil
+	}
+}
+
+// cellTag starts a cell, or ends one and adds its text to the row, with its bars escaped.
+func (c *converter) cellTag(header, closing bool) {
+	if closing {
+		c.row = append(c.row, strings.TrimSpace(strings.ReplaceAll(c.cell.String(), "|", `\|`)))
+		c.inCell = false
+		return
+	}
+	c.cell.Reset()
+	c.inCell = true
+	c.header = header
+}
+
+// pictureTag writes a picture as its alternative text.
+func (c *converter) pictureTag(attributes string) {
+	if i := strings.Index(attributes, `alt="`); i >= 0 {
+		alt := attributes[i+5:]
+		c.write("[picture: " + html.UnescapeString(alt[:strings.IndexByte(alt, '"')]) + "]")
 	}
 }
 

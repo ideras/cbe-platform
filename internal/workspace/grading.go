@@ -223,66 +223,99 @@ func (g *Grader) queue(ctx context.Context, session string, submission int64) (i
 
 // runOne is one run, from its start to its record. It never returns an error: what went wrong is the run's failure.
 func (g *Grader) runOne(ctx context.Context, id int64) {
+	record, started := g.startRun(ctx, id)
+	if !started {
+		return
+	}
+	run, failure := g.runInputs(ctx, record)
+	if failure != "" {
+		g.recordFailure(record, FailRunner, failure, nil)
+		return
+	}
+	defer run.bundle.Close()
+	result, err := g.grade(ctx, record, run)
+	if err != nil {
+		if ctx.Err() != nil {
+			g.recordFailure(record, FailInterrupted, "the exam server stopped before this run ended; run it again", nil)
+			return
+		}
+		g.recordFailure(record, FailRunner, "the runner could not grade it: "+err.Error(), nil)
+		return
+	}
+	g.settle(record, run.exam, run.timeout, result, g.recordFailure)
+}
+
+// startRun marks the run of id as started, when it is still waiting. A run that is not, or that cannot be marked, is not run.
+func (g *Grader) startRun(ctx context.Context, id int64) (GradingRecord, bool) {
 	repo := g.m.opts.Repo
 	record, err := repo.Grading(ctx, id)
 	if err != nil || record.State != GradingQueued {
-		return
+		return GradingRecord{}, false
 	}
 	if err := repo.StartGrading(ctx, id, g.m.opts.Now().UTC()); err != nil {
 		g.log.Error("workspace: a grading run could not be started", "grading", id, "error", err)
-		return
+		return GradingRecord{}, false
 	}
-	// What is recorded is recorded even when the server is stopping: the run does not end in a state it never finished.
-	done := func(record GradingRecord, failure, text string, result *runner.GradeResult) {
-		bg, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		g.finishFailed(bg, record, failure, text, result)
-	}
-	info, err := repo.Session(ctx, record.SessionID)
+	return record, true
+}
+
+// recordFailure records the run as failed. What is recorded is recorded even when the server is stopping: the run does not end in
+// a state it never finished.
+func (g *Grader) recordFailure(record GradingRecord, failure, text string, result *runner.GradeResult) {
+	bg, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	g.finishFailed(bg, record, failure, text, result)
+}
+
+// gradeRun is what a run is graded with: the student's session, the exam, its grading bundle (open), the image built for it and
+// how long grade may take.
+type gradeRun struct {
+	info    SessionInfo
+	exam    ExamRecord
+	bundle  io.ReadCloser
+	build   string
+	timeout time.Duration
+}
+
+// runInputs reads what the run is graded with, or says in words what it could not find.
+func (g *Grader) runInputs(ctx context.Context, record GradingRecord) (gradeRun, string) {
+	info, err := g.m.opts.Repo.Session(ctx, record.SessionID)
 	if err != nil {
-		done(record, FailRunner, "the student's session could not be read", nil)
-		return
+		return gradeRun{}, "the student's session could not be read"
 	}
 	exam, err := g.gradable(ctx, info.ExamID)
 	if err != nil {
-		done(record, FailRunner, "the exam has no grading folder any more", nil)
-		return
+		return gradeRun{}, "the exam has no grading folder any more"
 	}
 	bundle, err := g.m.opts.Blobs.Open(exam.GradingHash)
 	if err != nil {
-		done(record, FailRunner, "the exam's grading bundle cannot be read", nil)
-		return
+		return gradeRun{}, "the exam's grading bundle cannot be read"
 	}
-	defer bundle.Close()
-	settings := exam.Document.Workspace
 	build, err := g.m.currentBuild(ctx, exam)
 	if err != nil {
-		done(record, FailRunner, "the exam's own image has not been built, so it cannot be graded", nil)
-		return
+		_ = bundle.Close()
+		return gradeRun{}, "the exam's own image has not been built, so it cannot be graded"
 	}
 	timeout := g.opts.DefaultTimeout
-	if settings.GradeTimeoutSeconds != nil {
-		timeout = time.Duration(*settings.GradeTimeoutSeconds) * time.Second
+	if seconds := exam.Document.Workspace.GradeTimeoutSeconds; seconds != nil {
+		timeout = time.Duration(*seconds) * time.Second
 	}
-	// The submission goes to the runner as it is read from the blob store: a tar of the files the exam submits.
+	return gradeRun{info: info, exam: exam, bundle: bundle, build: build, timeout: timeout}, ""
+}
+
+// grade asks the runner to grade the run's submission, which goes to it as it is read from the blob store: a tar of the files the
+// exam submits.
+func (g *Grader) grade(ctx context.Context, record GradingRecord, run gradeRun) (runner.GradeResult, error) {
+	settings := run.exam.Document.Workspace
 	pipeReader, pipeWriter := io.Pipe()
 	go func() { _ = pipeWriter.CloseWithError(g.m.SubmissionTar(ctx, record.SubmissionID, pipeWriter)) }()
 	// The runner enforces the timeout itself; this one is for a runner that does not answer (its set-up and clean-up included).
-	runCtx, cancel := context.WithTimeout(ctx, timeout+3*time.Minute)
+	runCtx, cancel := context.WithTimeout(ctx, run.timeout+3*time.Minute)
 	defer cancel()
-	result, err := g.m.opts.Runner.Grade(runCtx, runner.GradeRequest{Grading: strconv.FormatInt(id, 10), Exam: info.ExamID, Image: settings.Image, Build: build, TimeoutSeconds: int(timeout / time.Second),
-		Resources: runner.Resources{CPU: settings.Resources.CPU, MemoryMB: settings.Resources.MemoryMB, DiskMB: settings.Resources.DiskMB}}, pipeReader, bundle)
+	result, err := g.m.opts.Runner.Grade(runCtx, runner.GradeRequest{Grading: strconv.FormatInt(record.ID, 10), Exam: run.info.ExamID, Image: settings.Image, Build: run.build, TimeoutSeconds: int(run.timeout / time.Second),
+		Resources: runner.Resources{CPU: settings.Resources.CPU, MemoryMB: settings.Resources.MemoryMB, DiskMB: settings.Resources.DiskMB}}, pipeReader, run.bundle)
 	_ = pipeReader.Close()
-	if err != nil {
-		text := "the runner could not grade it: " + err.Error()
-		if ctx.Err() != nil {
-			done(record, FailInterrupted, "the exam server stopped before this run ended; run it again", nil)
-			return
-		}
-		done(record, FailRunner, text, nil)
-		return
-	}
-	g.settle(record, exam, timeout, result, done)
+	return result, err
 }
 
 // settle turns what the runner returned into the run's record.
@@ -349,17 +382,9 @@ func (g *Grader) finishFailed(ctx context.Context, record GradingRecord, failure
 // (Known false) and does not count; a TODO the output does not mention has no result. It returns the results, the points of the TODOs
 // graded, and the points the TODOs are worth together (nil when none has points).
 func ParseGrade(output string, todos []Todo) ([]GradingResult, float64, *float64, error) {
-	trimmed := strings.TrimSpace(output)
-	if trimmed == "" {
-		return nil, 0, nil, errors.New("grade printed nothing on standard output; it must print one JSON object")
-	}
-	decoder := json.NewDecoder(strings.NewReader(trimmed))
-	var raw map[string]json.RawMessage
-	if err := decoder.Decode(&raw); err != nil {
-		return nil, 0, nil, fmt.Errorf("what grade printed is not one JSON object: %v (anything else on standard output, such as the output of make, spoils it: print that to standard error)", err)
-	}
-	if decoder.More() {
-		return nil, 0, nil, errors.New("grade printed something after its JSON object; nothing else may be on standard output")
+	raw, err := decodeGrade(output)
+	if err != nil {
+		return nil, 0, nil, err
 	}
 	byID := map[string]Todo{}
 	var max float64
@@ -379,33 +404,11 @@ func ParseGrade(output string, todos []Todo) ([]GradingResult, float64, *float64
 	var results []GradingResult
 	var points float64
 	for _, id := range ids {
-		var item struct {
-			Passed *bool    `json:"passed"`
-			Points *float64 `json:"points"`
-			Log    *string  `json:"log"`
-		}
-		if err := json.Unmarshal(raw[id], &item); err != nil || item.Passed == nil {
-			return nil, 0, nil, fmt.Errorf("the result of %q is not {\"passed\": true or false, \"points\": a number, \"log\": text}", truncate(id, 40))
-		}
 		todo, known := byID[id]
-		result := GradingResult{TodoID: id, Known: known, Passed: *item.Passed}
-		switch {
-		case item.Points != nil:
-			if math.IsNaN(*item.Points) || math.IsInf(*item.Points, 0) || *item.Points < 0 {
-				return nil, 0, nil, fmt.Errorf("the points of %q are not a number that is zero or more", truncate(id, 40))
-			}
-			result.Points = *item.Points
-		case result.Passed && known && todo.Points != nil:
-			result.Points = *todo.Points
+		result, err := gradeResult(id, raw[id], todo, known)
+		if err != nil {
+			return nil, 0, nil, err
 		}
-		if item.Log != nil {
-			result.Log = *item.Log
-		}
-		if known && todo.Points != nil && result.Points > *todo.Points {
-			result.Log = strings.TrimRight(result.Log, "\n") + fmt.Sprintf("\n(the points were %g; this TODO is worth %g, so %g are counted)", result.Points, *todo.Points, *todo.Points)
-			result.Points = *todo.Points
-		}
-		result.Log = cutLog(result.Log)
 		if known {
 			points += result.Points
 		}
@@ -415,6 +418,55 @@ func ParseGrade(output string, todos []Todo) ([]GradingResult, float64, *float64
 		return results, points, nil, nil
 	}
 	return results, points, &max, nil
+}
+
+// decodeGrade reads what grade printed as one JSON object and nothing else, keyed by what it graded.
+func decodeGrade(output string) (map[string]json.RawMessage, error) {
+	trimmed := strings.TrimSpace(output)
+	if trimmed == "" {
+		return nil, errors.New("grade printed nothing on standard output; it must print one JSON object")
+	}
+	decoder := json.NewDecoder(strings.NewReader(trimmed))
+	var raw map[string]json.RawMessage
+	if err := decoder.Decode(&raw); err != nil {
+		return nil, fmt.Errorf("what grade printed is not one JSON object: %v (anything else on standard output, such as the output of make, spoils it: print that to standard error)", err)
+	}
+	if decoder.More() {
+		return nil, errors.New("grade printed something after its JSON object; nothing else may be on standard output")
+	}
+	return raw, nil
+}
+
+// gradeResult reads the result grade printed for id: todo is the exam's TODO item of that ID, when known says there is one.
+// A passed TODO with no points gets what it is worth, and points past that are cut to it, with a line in the log that says so.
+func gradeResult(id string, raw json.RawMessage, todo Todo, known bool) (GradingResult, error) {
+	var item struct {
+		Passed *bool    `json:"passed"`
+		Points *float64 `json:"points"`
+		Log    *string  `json:"log"`
+	}
+	if err := json.Unmarshal(raw, &item); err != nil || item.Passed == nil {
+		return GradingResult{}, fmt.Errorf("the result of %q is not {\"passed\": true or false, \"points\": a number, \"log\": text}", truncate(id, 40))
+	}
+	result := GradingResult{TodoID: id, Known: known, Passed: *item.Passed}
+	switch {
+	case item.Points != nil:
+		if math.IsNaN(*item.Points) || math.IsInf(*item.Points, 0) || *item.Points < 0 {
+			return GradingResult{}, fmt.Errorf("the points of %q are not a number that is zero or more", truncate(id, 40))
+		}
+		result.Points = *item.Points
+	case result.Passed && known && todo.Points != nil:
+		result.Points = *todo.Points
+	}
+	if item.Log != nil {
+		result.Log = *item.Log
+	}
+	if known && todo.Points != nil && result.Points > *todo.Points {
+		result.Log = strings.TrimRight(result.Log, "\n") + fmt.Sprintf("\n(the points were %g; this TODO is worth %g, so %g are counted)", result.Points, *todo.Points, *todo.Points)
+		result.Points = *todo.Points
+	}
+	result.Log = cutLog(result.Log)
+	return result, nil
 }
 
 // cutLog keeps the first maxResultLog bytes of a TODO's log, whole characters, and says it cut.

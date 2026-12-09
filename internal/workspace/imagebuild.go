@@ -142,17 +142,11 @@ func (b *ImageBuilder) runOne(ctx context.Context, id int64) {
 	if err != nil || record.State != BuildQueued {
 		return
 	}
-	// The live log exists from the moment the build is marked running, so a look at it never finds a running build with none.
-	lv := &liveLog{}
-	b.mu.Lock()
-	b.live[id] = lv
-	b.mu.Unlock()
+	lv := b.startLive(id)
 	stopPersisting := make(chan struct{})
 	defer func() {
 		close(stopPersisting)
-		b.mu.Lock()
-		delete(b.live, id)
-		b.mu.Unlock()
+		b.endLive(id)
 	}()
 	if err := repo.StartImageBuild(ctx, id, b.m.opts.Now().UTC()); err != nil {
 		b.log.Error("workspace: an image build could not be started", "build", id, "error", err)
@@ -165,30 +159,54 @@ func (b *ImageBuilder) runOne(ctx context.Context, id int64) {
 		defer cancel()
 		b.finish(bg, record, failure, text, result)
 	}
-	exam, err := repo.Exam(ctx, record.ExamID)
-	if err != nil {
-		done(BuildFailRunner, "the exam could not be read", nil)
+	result, failure, text := b.build(ctx, record, lv)
+	if failure != "" {
+		done(failure, text, nil)
 		return
+	}
+	b.settle(record, result, done)
+}
+
+// startLive makes the live log of build id. It exists from the moment the build is marked running, so a look at it never finds a
+// running build with none.
+func (b *ImageBuilder) startLive(id int64) *liveLog {
+	lv := &liveLog{}
+	b.mu.Lock()
+	b.live[id] = lv
+	b.mu.Unlock()
+	return lv
+}
+
+func (b *ImageBuilder) endLive(id int64) {
+	b.mu.Lock()
+	delete(b.live, id)
+	b.mu.Unlock()
+}
+
+// build asks the runner to build the image of the record's exam, with what it prints going to the live log. When the build fails
+// before the runner gives a result, it says why: the failure and the words.
+func (b *ImageBuilder) build(ctx context.Context, record ImageBuildRecord, lv *liveLog) (runner.BuildResult, string, string) {
+	exam, err := b.m.opts.Repo.Exam(ctx, record.ExamID)
+	if err != nil {
+		return runner.BuildResult{}, BuildFailRunner, "the exam could not be read"
 	}
 	bundle, err := b.m.opts.Blobs.Open(record.BundleHash)
 	if err != nil {
-		done(BuildFailRunner, "the exam's image bundle cannot be read", nil)
-		return
+		return runner.BuildResult{}, BuildFailRunner, "the exam's image bundle cannot be read"
 	}
 	defer bundle.Close()
 	runCtx, cancel := context.WithTimeout(ctx, buildWait)
 	defer cancel()
 	result, err := b.m.opts.Runner.BuildImage(runCtx, runner.BuildRequest{Exam: record.ExamID, Image: exam.Document.Workspace.Image, Rebuild: record.Rebuild, NoWarnings: !exam.Document.Workspace.WarnAboutImage()}, bundle,
 		func(text string) { lv.add(text, b.m.opts.Now().UTC()) })
-	if err != nil {
-		if ctx.Err() != nil {
-			done(BuildFailInterrupted, "the exam server stopped before this build ended; build the image again", nil)
-			return
-		}
-		done(BuildFailRunner, "the runner could not build it: "+err.Error(), nil)
-		return
+	switch {
+	case err == nil:
+		return result, "", ""
+	case ctx.Err() != nil:
+		return runner.BuildResult{}, BuildFailInterrupted, "the exam server stopped before this build ended; build the image again"
+	default:
+		return runner.BuildResult{}, BuildFailRunner, "the runner could not build it: " + err.Error()
 	}
-	b.settle(record, result, done)
 }
 
 // settle turns what the runner returned into the build's record.
