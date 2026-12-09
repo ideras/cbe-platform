@@ -218,7 +218,8 @@ func TestABundleIsExtractedAsItIs(t *testing.T) {
 	if content, err := os.ReadFile(filepath.Join(dir, "grade")); err != nil || string(content) != "grade" {
 		t.Errorf("grade = %q %v", content, err)
 	}
-	if link, err := os.Readlink(filepath.Join(dir, "links", "latest")); err != nil || link != "../tests/a.txt" {
+	// Windows stores a link's target with backslashes (os.Symlink rewrites the slashes); the runner itself runs on Linux.
+	if link, err := os.Readlink(filepath.Join(dir, "links", "latest")); err != nil || link != filepath.FromSlash("../tests/a.txt") {
 		t.Errorf("the link = %q %v", link, err)
 	}
 	if _, err := os.Lstat(filepath.Join(dir, "pipe")); !os.IsNotExist(err) {
