@@ -223,77 +223,101 @@ func neural(name string, args []Quantity) (Quantity, *Error) {
 	a := args[0]
 	switch name {
 	case "softmax":
-		if a.Shape != ShapeVector {
-			return Quantity{}, &Error{Code: CodeTypeMismatch}
-		}
-		// The maximum is subtracted first, so softmax([1000, 1000]) is [0.5, 0.5] rather than Inf/Inf.
-		top := maxOf(a.Data)
-		out := Quantity{Shape: ShapeVector, Data: make([]float64, len(a.Data))}
-		total := 0.0
-		for i, x := range a.Data {
-			out.Data[i] = math.Exp(x - top)
-			total += out.Data[i]
-		}
-		for i := range out.Data {
-			out.Data[i] /= total
-		}
-		return out, nil
+		return softmax(a)
 	case "sum", "mean", "max", "min":
-		if a.isNumber() {
-			return Quantity{}, &Error{Code: CodeTypeMismatch}
-		}
-		switch name {
-		case "sum":
-			return num(sumOf(a.Data)), nil
-		case "mean":
-			return num(sumOf(a.Data) / float64(len(a.Data))), nil
-		case "max":
-			return num(maxOf(a.Data)), nil
-		}
-		return num(minOf(a.Data)), nil
+		return aggregate(name, a)
 	case "argmax", "len", "norm":
-		if a.Shape != ShapeVector {
-			return Quantity{}, &Error{Code: CodeTypeMismatch}
-		}
-		switch name {
-		case "argmax":
-			best := 0 // the first of equal maxima
-			for i, x := range a.Data {
-				if x > a.Data[best] {
-					best = i
-				}
-			}
-			return num(float64(best)), nil
-		case "len":
-			return num(float64(len(a.Data))), nil
-		}
-		return num(norm(a.Data)), nil
+		return vectorMeasure(name, a)
 	case "transpose":
-		if a.Shape != ShapeMatrix {
-			return Quantity{}, &Error{Code: CodeTypeMismatch}
-		}
-		out := Quantity{Shape: ShapeMatrix, Rows: a.Cols, Cols: a.Rows, Data: make([]float64, len(a.Data))}
-		for i := 0; i < a.Rows; i++ {
-			for j := 0; j < a.Cols; j++ {
-				out.Data[j*a.Rows+i] = a.Data[i*a.Cols+j]
-			}
-		}
-		return out, nil
+		return transpose(a)
 	case "dot":
-		b := args[1]
-		if a.Shape != ShapeVector || b.Shape != ShapeVector {
-			return Quantity{}, &Error{Code: CodeTypeMismatch}
-		}
-		if len(a.Data) != len(b.Data) {
-			return Quantity{}, &Error{Code: CodeDimMismatch}
-		}
-		return num(dot(a.Data, b.Data)), nil
+		return dotProduct(a, args[1])
 	case "matmul":
 		return matmul(a, args[1])
 	case "mse", "bce":
 		return loss(name, a, args[1])
 	}
 	return Quantity{}, &Error{Code: CodeUnknownFunction}
+}
+
+// softmax turns a vector into probabilities. The maximum is subtracted first, so softmax([1000, 1000]) is [0.5, 0.5] rather
+// than Inf/Inf.
+func softmax(a Quantity) (Quantity, *Error) {
+	if a.Shape != ShapeVector {
+		return Quantity{}, &Error{Code: CodeTypeMismatch}
+	}
+	top := maxOf(a.Data)
+	out := Quantity{Shape: ShapeVector, Data: make([]float64, len(a.Data))}
+	total := 0.0
+	for i, x := range a.Data {
+		out.Data[i] = math.Exp(x - top)
+		total += out.Data[i]
+	}
+	for i := range out.Data {
+		out.Data[i] /= total
+	}
+	return out, nil
+}
+
+// aggregate computes sum, mean, max or min over the elements of a vector or a matrix.
+func aggregate(name string, a Quantity) (Quantity, *Error) {
+	if a.isNumber() {
+		return Quantity{}, &Error{Code: CodeTypeMismatch}
+	}
+	switch name {
+	case "sum":
+		return num(sumOf(a.Data)), nil
+	case "mean":
+		return num(sumOf(a.Data) / float64(len(a.Data))), nil
+	case "max":
+		return num(maxOf(a.Data)), nil
+	}
+	return num(minOf(a.Data)), nil
+}
+
+// vectorMeasure computes argmax, len or norm of a vector.
+func vectorMeasure(name string, a Quantity) (Quantity, *Error) {
+	if a.Shape != ShapeVector {
+		return Quantity{}, &Error{Code: CodeTypeMismatch}
+	}
+	switch name {
+	case "argmax":
+		best := 0 // the first of equal maxima
+		for i, x := range a.Data {
+			if x > a.Data[best] {
+				best = i
+			}
+		}
+		return num(float64(best)), nil
+	case "len":
+		return num(float64(len(a.Data))), nil
+	}
+	return num(norm(a.Data)), nil
+}
+
+// transpose swaps the rows and the columns of a matrix.
+func transpose(a Quantity) (Quantity, *Error) {
+	if a.Shape != ShapeMatrix {
+		return Quantity{}, &Error{Code: CodeTypeMismatch}
+	}
+	out := Quantity{Shape: ShapeMatrix, Rows: a.Cols, Cols: a.Rows, Data: make([]float64, len(a.Data))}
+	for i := 0; i < a.Rows; i++ {
+		for j := 0; j < a.Cols; j++ {
+			out.Data[j*a.Rows+i] = a.Data[i*a.Cols+j]
+		}
+	}
+	return out, nil
+}
+
+// dotProduct is the dot product of two vectors of the same length.
+func dotProduct(a, b Quantity) (Quantity, *Error) {
+	if a.Shape != ShapeVector || b.Shape != ShapeVector {
+		return Quantity{}, &Error{Code: CodeTypeMismatch}
+	}
+	if len(a.Data) != len(b.Data) {
+		return Quantity{}, &Error{Code: CodeDimMismatch}
+	}
+	return num(dot(a.Data, b.Data)), nil
 }
 
 // matmul is the matrix product: a matrix times a matrix is a matrix, and a matrix times a vector is a vector.

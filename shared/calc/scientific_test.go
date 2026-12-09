@@ -300,3 +300,12 @@ func TestEmptyAndGarbage(t *testing.T) {
 		}
 	}
 }
+
+// The constants can be called like functions, and the hyperbolic functions compute what math does.
+func TestConstantCallsAndHyperbolicFunctions(t *testing.T) {
+	for input, want := range map[string]float64{"pi()": math.Pi, "e()": math.E, "sinh(1)": math.Sinh(1), "cosh(1)": math.Cosh(1), "tanh(1)": math.Tanh(1)} {
+		if got, err := evalOK(t, input, "rad", 0).Value.number(); err != nil || got != want {
+			t.Errorf("%s = %v %v, want %v", input, got, err, want)
+		}
+	}
+}
