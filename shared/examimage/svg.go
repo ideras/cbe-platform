@@ -30,8 +30,7 @@ var cssURL = regexp.MustCompile(`(?i)url\(\s*["']?\s*([^)"']*)`)
 // Graphviz and Inkscape write: an XML declaration, comments, a plain DOCTYPE, and namespaces and attributes of other tools.
 func validateSVG(data []byte) error {
 	decoder := xml.NewDecoder(bytes.NewReader(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))))
-	var style strings.Builder
-	depth, roots, styles := 0, 0, 0
+	var check svgCheck
 	for {
 		token, err := decoder.Token()
 		if errors.Is(err, io.EOF) {
@@ -40,59 +39,86 @@ func validateSVG(data []byte) error {
 		if err != nil {
 			return fmt.Errorf("the SVG is not well-formed UTF-8 XML: %v", err)
 		}
-		switch token := token.(type) {
-		case xml.StartElement:
-			depth++
-			if depth == 1 {
-				if roots++; roots > 1 {
-					return errors.New("the SVG has more than one root element")
-				}
-				if token.Name.Local != "svg" || token.Name.Space != svgNamespace {
-					return fmt.Errorf("the root element must be <svg xmlns=%q>", svgNamespace)
-				}
-			}
-			if depth > maxSVGDepth {
-				return fmt.Errorf("the SVG nests elements more than %d levels deep", maxSVGDepth)
-			}
-			if forbiddenElements[strings.ToLower(token.Name.Local)] {
-				return fmt.Errorf("the SVG has a <%s> element, which is not allowed", token.Name.Local)
-			}
-			if strings.EqualFold(token.Name.Local, "style") {
-				styles++
-			}
-			for _, attribute := range token.Attr {
-				if err := checkAttribute(attribute); err != nil {
-					return err
-				}
-			}
-		case xml.EndElement:
-			depth--
-			if strings.EqualFold(token.Name.Local, "style") {
-				if styles--; styles == 0 {
-					if err := checkCSS(style.String(), "a <style> element"); err != nil {
-						return err
-					}
-					style.Reset()
-				}
-			}
-		case xml.CharData:
-			if styles > 0 {
-				style.Write(token)
-			} else if depth == 0 && len(bytes.TrimSpace(token)) > 0 {
-				return errors.New("the SVG has text outside its root element")
-			}
-		case xml.Directive:
-			if err := checkDirective(token); err != nil {
-				return err
-			}
-		case xml.ProcInst:
-			if strings.EqualFold(token.Target, "xml-stylesheet") {
-				return errors.New("the SVG links a style sheet, which is not allowed")
-			}
+		if err := check.token(token); err != nil {
+			return err
 		}
 	}
-	if roots == 0 {
+	if check.roots == 0 {
 		return errors.New("the SVG has no <svg> root element")
+	}
+	return nil
+}
+
+// svgCheck is what validateSVG knows while it reads an SVG: how deep the reading is, how many root elements it has met, how many
+// <style> elements are open, and the text of the outermost one so far.
+type svgCheck struct {
+	style                strings.Builder
+	depth, roots, styles int
+}
+
+// token checks one token of the SVG.
+func (c *svgCheck) token(token xml.Token) error {
+	switch token := token.(type) {
+	case xml.StartElement:
+		return c.start(token)
+	case xml.EndElement:
+		return c.end(token)
+	case xml.CharData:
+		if c.styles > 0 {
+			c.style.Write(token)
+		} else if c.depth == 0 && len(bytes.TrimSpace(token)) > 0 {
+			return errors.New("the SVG has text outside its root element")
+		}
+	case xml.Directive:
+		return checkDirective(token)
+	case xml.ProcInst:
+		if strings.EqualFold(token.Target, "xml-stylesheet") {
+			return errors.New("the SVG links a style sheet, which is not allowed")
+		}
+	}
+	return nil
+}
+
+// start checks an element as it opens: the root must be the one <svg>, the nesting stays shallow, and neither the element nor
+// its attributes may run or load anything.
+func (c *svgCheck) start(token xml.StartElement) error {
+	c.depth++
+	if c.depth == 1 {
+		if c.roots++; c.roots > 1 {
+			return errors.New("the SVG has more than one root element")
+		}
+		if token.Name.Local != "svg" || token.Name.Space != svgNamespace {
+			return fmt.Errorf("the root element must be <svg xmlns=%q>", svgNamespace)
+		}
+	}
+	if c.depth > maxSVGDepth {
+		return fmt.Errorf("the SVG nests elements more than %d levels deep", maxSVGDepth)
+	}
+	if forbiddenElements[strings.ToLower(token.Name.Local)] {
+		return fmt.Errorf("the SVG has a <%s> element, which is not allowed", token.Name.Local)
+	}
+	if strings.EqualFold(token.Name.Local, "style") {
+		c.styles++
+	}
+	for _, attribute := range token.Attr {
+		if err := checkAttribute(attribute); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// end closes an element; the end of the outermost <style> checks the CSS it held.
+func (c *svgCheck) end(token xml.EndElement) error {
+	c.depth--
+	if !strings.EqualFold(token.Name.Local, "style") {
+		return nil
+	}
+	if c.styles--; c.styles == 0 {
+		if err := checkCSS(c.style.String(), "a <style> element"); err != nil {
+			return err
+		}
+		c.style.Reset()
 	}
 	return nil
 }

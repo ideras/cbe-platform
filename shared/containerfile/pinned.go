@@ -10,55 +10,65 @@ import (
 func unpinned(script string, snapshot bool) []string {
 	var found []string
 	for _, command := range splitCommands(script) {
-		words := strings.Fields(command)
-		for len(words) > 0 && (words[0] == "sudo" || words[0] == "env" || strings.Contains(words[0], "=") && !strings.HasPrefix(words[0], "-")) {
-			words = words[1:]
-		}
+		words := commandWords(command)
 		if len(words) < 2 {
 			continue
 		}
-		tool, rest := words[0], words[1:]
-		var names []string
-		var how string
-		switch {
-		case tool == "apt-get" || tool == "apt" || tool == "aptitude":
-			if snapshot {
-				continue
-			}
-			names, how = packages(rest, "install", map[string]bool{"-o": true, "-t": true, "-c": true, "--target-release": true},
-				func(p string) bool { return strings.Contains(p, "=") }), "name=version"
-		case tool == "apk":
-			names, how = packages(rest, "add", map[string]bool{"-t": true, "--virtual": true, "-X": true, "--repository": true},
-				func(p string) bool { return strings.Contains(p, "=") }), "name=version"
-		case tool == "pip" || tool == "pip3" || strings.HasPrefix(tool, "python") && len(rest) >= 3 && rest[0] == "-m" && rest[1] == "pip":
-			if strings.HasPrefix(tool, "python") {
-				rest = rest[2:]
-			}
-			names, how = packages(rest, "install", map[string]bool{"-r": true, "-c": true, "-e": true, "-i": true, "-f": true, "-t": true, "--index-url": true,
-				"--extra-index-url": true, "--find-links": true, "--target": true, "--constraint": true, "--requirement": true, "--editable": true},
-				func(p string) bool {
-					return strings.Contains(p, "==") || strings.Contains(p, "@") || strings.Contains(p, "://") || strings.HasPrefix(p, ".") || strings.HasPrefix(p, "/")
-				}), "name==version"
-		case tool == "npm" || tool == "yarn" || tool == "pnpm":
-			verb := "install"
-			if len(rest) > 0 && (rest[0] == "i" || rest[0] == "add") {
-				verb = rest[0]
-			}
-			names, how = packages(rest, verb, map[string]bool{"--prefix": true, "--registry": true},
-				func(p string) bool {
-					return strings.LastIndex(p, "@") > 0 || strings.Contains(p, "://") || strings.HasPrefix(p, ".") || strings.HasPrefix(p, "/")
-				}), "name@version"
-		case tool == "gem":
-			if len(rest) > 0 && rest[0] == "install" && !hasFlag(rest, "-v", "--version") {
-				names, how = packages(rest, "install", map[string]bool{"-i": true, "--install-dir": true, "-s": true, "--source": true},
-					func(p string) bool { return strings.Contains(p, ":") }), "-v version"
-			}
-		}
-		if len(names) > 0 {
+		tool := words[0]
+		if names, how := unpinnedPackages(tool, words[1:], snapshot); len(names) > 0 {
 			found = append(found, fmt.Sprintf("%s installs %s without a version (write %s): a rebuild may not give the same image", tool, strings.Join(limit(names, 6), ", "), how))
 		}
 	}
 	return found
+}
+
+// commandWords returns the words of a command, without the sudo, env and VAR=value before the program.
+func commandWords(command string) []string {
+	words := strings.Fields(command)
+	for len(words) > 0 && (words[0] == "sudo" || words[0] == "env" || strings.Contains(words[0], "=") && !strings.HasPrefix(words[0], "-")) {
+		words = words[1:]
+	}
+	return words
+}
+
+// unpinnedPackages returns the packages a command of an installer it knows names without a version, and how that installer
+// writes a version. apt from a dated snapshot of the distribution needs none.
+func unpinnedPackages(tool string, rest []string, snapshot bool) ([]string, string) {
+	switch {
+	case tool == "apt-get" || tool == "apt" || tool == "aptitude":
+		if snapshot {
+			return nil, ""
+		}
+		return packages(rest, "install", map[string]bool{"-o": true, "-t": true, "-c": true, "--target-release": true},
+			func(p string) bool { return strings.Contains(p, "=") }), "name=version"
+	case tool == "apk":
+		return packages(rest, "add", map[string]bool{"-t": true, "--virtual": true, "-X": true, "--repository": true},
+			func(p string) bool { return strings.Contains(p, "=") }), "name=version"
+	case tool == "pip" || tool == "pip3" || strings.HasPrefix(tool, "python") && len(rest) >= 3 && rest[0] == "-m" && rest[1] == "pip":
+		if strings.HasPrefix(tool, "python") {
+			rest = rest[2:]
+		}
+		return packages(rest, "install", map[string]bool{"-r": true, "-c": true, "-e": true, "-i": true, "-f": true, "-t": true, "--index-url": true,
+			"--extra-index-url": true, "--find-links": true, "--target": true, "--constraint": true, "--requirement": true, "--editable": true},
+			func(p string) bool {
+				return strings.Contains(p, "==") || strings.Contains(p, "@") || strings.Contains(p, "://") || strings.HasPrefix(p, ".") || strings.HasPrefix(p, "/")
+			}), "name==version"
+	case tool == "npm" || tool == "yarn" || tool == "pnpm":
+		verb := "install"
+		if len(rest) > 0 && (rest[0] == "i" || rest[0] == "add") {
+			verb = rest[0]
+		}
+		return packages(rest, verb, map[string]bool{"--prefix": true, "--registry": true},
+			func(p string) bool {
+				return strings.LastIndex(p, "@") > 0 || strings.Contains(p, "://") || strings.HasPrefix(p, ".") || strings.HasPrefix(p, "/")
+			}), "name@version"
+	case tool == "gem":
+		if len(rest) > 0 && rest[0] == "install" && !hasFlag(rest, "-v", "--version") {
+			return packages(rest, "install", map[string]bool{"-i": true, "--install-dir": true, "-s": true, "--source": true},
+				func(p string) bool { return strings.Contains(p, ":") }), "-v version"
+		}
+	}
+	return nil, ""
 }
 
 func limit(names []string, n int) []string {
