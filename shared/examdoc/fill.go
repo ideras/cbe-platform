@@ -43,55 +43,15 @@ func fill(source []byte, answers map[string]string, expected []string, header st
 	if err != nil {
 		return nil, err
 	}
-	compiled := map[string]bool{}
-	for _, id := range result.exam.Content.SlotIDs() {
-		compiled[id] = true
-	}
 	if expected != nil {
-		wanted := map[string]bool{}
-		for _, id := range expected {
-			wanted[id] = true
-			if !compiled[id] {
-				return nil, fmt.Errorf("the exam's Markdown no longer has answer field %q", id)
-			}
-		}
-		for id := range compiled {
-			if !wanted[id] {
-				return nil, fmt.Errorf("the exam's Markdown has answer field %q, which the stored exam does not", id)
-			}
+		if err := sameSlots(result.exam.Content.SlotIDs(), expected); err != nil {
+			return nil, err
 		}
 	}
 	// An answer whose slot is not in the exam is ignored: the stored content (FillChecked) is what decides which slots exist.
-	body := append([]byte(nil), result.body...)
-	ranges := append([]answerRange(nil), result.ranges...)
-	// Replace from the end so the offsets of the ranges still to come stay valid.
-	sort.Slice(ranges, func(i, j int) bool { return ranges[i].start > ranges[j].start })
-	previous := len(body) + 1
-	for _, span := range ranges {
-		if span.start < 0 || span.end < span.start || span.end > len(body) || span.end > previous {
-			return nil, errors.New("the answer fields of the exam overlap; nothing was filled in")
-		}
-		previous = span.start
-		answer := answers[span.slot.ID]
-		var replacement string
-		if span.blank {
-			replacement = fillBlank(answer, span.inTable)
-			// A backtick right next to the span would join its fence into one longer run and break both code spans, as with
-			// two blanks written back to back. A space keeps them apart.
-			if span.start > 0 && body[span.start-1] == '`' {
-				replacement = " " + replacement
-			}
-			if span.end < len(body) && body[span.end] == '`' {
-				replacement += " "
-			}
-		} else {
-			replacement = fillAnswerBlock(span.slot, answer, indentAt(body, span.start))
-		}
-		filled := make([]byte, 0, len(body)-(span.end-span.start)+len(replacement))
-		filled = append(filled, body[:span.start]...)
-		filled = append(filled, replacement...)
-		filled = append(filled, body[span.end:]...)
-		body = filled
+	body, err := fillFields(result.body, result.ranges, answers)
+	if err != nil {
+		return nil, err
 	}
 	var out bytes.Buffer
 	if strings.TrimSpace(header) != "" {
@@ -100,6 +60,66 @@ func fill(source []byte, answers map[string]string, expected []string, header st
 	}
 	out.Write(body)
 	return out.Bytes(), nil
+}
+
+// sameSlots refuses a compiled exam whose slot IDs differ from the stored exam's, in either direction.
+func sameSlots(slotIDs, expected []string) error {
+	compiled := map[string]bool{}
+	for _, id := range slotIDs {
+		compiled[id] = true
+	}
+	wanted := map[string]bool{}
+	for _, id := range expected {
+		wanted[id] = true
+		if !compiled[id] {
+			return fmt.Errorf("the exam's Markdown no longer has answer field %q", id)
+		}
+	}
+	for id := range compiled {
+		if !wanted[id] {
+			return fmt.Errorf("the exam's Markdown has answer field %q, which the stored exam does not", id)
+		}
+	}
+	return nil
+}
+
+// fillFields returns a copy of body with every answer field replaced by its answer; a slot without an answer counts as empty.
+func fillFields(source []byte, fields []answerRange, answers map[string]string) ([]byte, error) {
+	body := append([]byte(nil), source...)
+	ranges := append([]answerRange(nil), fields...)
+	// Replace from the end so the offsets of the ranges still to come stay valid.
+	sort.Slice(ranges, func(i, j int) bool { return ranges[i].start > ranges[j].start })
+	previous := len(body) + 1
+	for _, span := range ranges {
+		if span.start < 0 || span.end < span.start || span.end > len(body) || span.end > previous {
+			return nil, errors.New("the answer fields of the exam overlap; nothing was filled in")
+		}
+		previous = span.start
+		replacement := fieldText(body, span, answers[span.slot.ID])
+		filled := make([]byte, 0, len(body)-(span.end-span.start)+len(replacement))
+		filled = append(filled, body[:span.start]...)
+		filled = append(filled, replacement...)
+		filled = append(filled, body[span.end:]...)
+		body = filled
+	}
+	return body, nil
+}
+
+// fieldText is what replaces one answer field of body: a blank's answer as a code span, or an answer block.
+func fieldText(body []byte, span answerRange, answer string) string {
+	if !span.blank {
+		return fillAnswerBlock(span.slot, answer, indentAt(body, span.start))
+	}
+	replacement := fillBlank(answer, span.inTable)
+	// A backtick right next to the span would join its fence into one longer run and break both code spans, as with
+	// two blanks written back to back. A space keeps them apart.
+	if span.start > 0 && body[span.start-1] == '`' {
+		replacement = " " + replacement
+	}
+	if span.end < len(body) && body[span.end] == '`' {
+		replacement += " "
+	}
+	return replacement
 }
 
 // fillBlank renders a {{name}} answer as an inline code span, so nothing the student typed is read as Markdown or HTML.

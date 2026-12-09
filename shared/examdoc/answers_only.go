@@ -78,35 +78,52 @@ func ClassifyAnswer(slot Slot, answers map[string]string) string {
 // A saved key that matches no slot is written after the fields, in a section of its own, and reported as a warning together
 // with every slot the snapshot has no key for. The content must have unique, usable slot IDs; otherwise nothing is rendered.
 func AnswersOnly(content Content, answers map[string]string, header, title string) ([]byte, []AnswersOnlyWarning, error) {
-	known := map[string]bool{}
-	for _, exercise := range content.Exercises {
-		for _, slot := range exercise.Slots {
-			if err := checkExportSlot(slot, known); err != nil {
-				return nil, nil, err
-			}
-		}
-		for _, item := range exercise.Items {
-			for _, slot := range item.Slots {
-				if err := checkExportSlot(slot, known); err != nil {
-					return nil, nil, err
-				}
-			}
-		}
+	known, err := exportSlots(content)
+	if err != nil {
+		return nil, nil, err
 	}
 	var out strings.Builder
-	var warnings []AnswersOnlyWarning
 	if strings.TrimSpace(header) != "" {
 		out.WriteString(strings.TrimRight(header, "\r\n"))
 		out.WriteString("\n\n")
 	}
 	out.WriteString("# " + markdownText(title) + "\n\n")
 	out.WriteString("Saved responses only. Consult the original exam for the questions.\n")
+	warnings := writeAnswersOnlyFields(&out, content, answers)
+	warnings = append(warnings, writeUnmapped(&out, answers, known)...)
+	return []byte(out.String()), warnings, nil
+}
+
+// exportSlots checks every slot of the exam with checkExportSlot and returns their IDs.
+func exportSlots(content Content) (map[string]bool, error) {
+	known := map[string]bool{}
+	for _, exercise := range content.Exercises {
+		for _, slot := range exercise.Slots {
+			if err := checkExportSlot(slot, known); err != nil {
+				return nil, err
+			}
+		}
+		for _, item := range exercise.Items {
+			for _, slot := range item.Slots {
+				if err := checkExportSlot(slot, known); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	return known, nil
+}
+
+// writeAnswersOnlyFields writes the exam's fields in reading order under their exercise and item headings, and warns about
+// every field the snapshot has no key for.
+func writeAnswersOnlyFields(out *strings.Builder, content Content, answers map[string]string) []AnswersOnlyWarning {
+	var warnings []AnswersOnlyWarning
 	field := func(slot Slot) {
 		state := ClassifyAnswer(slot, answers)
 		if state == StateMissing {
 			warnings = append(warnings, AnswersOnlyWarning{Kind: WarnMissing, Field: slot.ID})
 		}
-		writeAnswersOnlyField(&out, slot, state, answers[slot.ID])
+		writeAnswersOnlyField(out, slot, state, answers[slot.ID])
 	}
 	for _, exercise := range content.Exercises {
 		out.WriteString("\n## " + exportLabel(exercise.ID, exercise.Title) + "\n")
@@ -120,6 +137,11 @@ func AnswersOnly(content Content, answers map[string]string, header, title strin
 			}
 		}
 	}
+	return warnings
+}
+
+// writeUnmapped writes the saved keys that match no slot, in key order, in a section of their own, and warns about each.
+func writeUnmapped(out *strings.Builder, answers map[string]string, known map[string]bool) []AnswersOnlyWarning {
 	unmapped := make([]string, 0)
 	for key := range answers {
 		if !known[key] {
@@ -127,17 +149,19 @@ func AnswersOnly(content Content, answers map[string]string, header, title strin
 		}
 	}
 	sort.Strings(unmapped)
-	if len(unmapped) > 0 {
-		out.WriteString("\n## Unmapped saved answers\n\n")
-		out.WriteString("These saved values belong to no answer field of the exam. They are kept as saved, with no question, language or grade guessed for them.\n")
-		for i, key := range unmapped {
-			warnings = append(warnings, AnswersOnlyWarning{Kind: WarnUnmapped, Field: key})
-			out.WriteString("\n**Saved key:** " + codeSpan(strconv.Quote(key)) + "  \n")
-			out.WriteString("**Answer state:** `" + StateUnmapped + "`\n\n")
-			out.WriteString(fencedBlock(`title="unmapped:`+strconv.Itoa(i+1)+`"`, "text", answers[key]))
-		}
+	if len(unmapped) == 0 {
+		return nil
 	}
-	return []byte(out.String()), warnings, nil
+	var warnings []AnswersOnlyWarning
+	out.WriteString("\n## Unmapped saved answers\n\n")
+	out.WriteString("These saved values belong to no answer field of the exam. They are kept as saved, with no question, language or grade guessed for them.\n")
+	for i, key := range unmapped {
+		warnings = append(warnings, AnswersOnlyWarning{Kind: WarnUnmapped, Field: key})
+		out.WriteString("\n**Saved key:** " + codeSpan(strconv.Quote(key)) + "  \n")
+		out.WriteString("**Answer state:** `" + StateUnmapped + "`\n\n")
+		out.WriteString(fencedBlock(`title="unmapped:`+strconv.Itoa(i+1)+`"`, "text", answers[key]))
+	}
+	return warnings
 }
 
 // checkExportSlot refuses a slot the export cannot place without confusing one answer with another.

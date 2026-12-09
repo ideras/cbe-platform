@@ -98,6 +98,21 @@ func TestFillKeepsBlanksWrittenBackToBackAsSeparateCodeSpans(t *testing.T) {
 	}
 }
 
+// A backtick written right before a blank would join the answer's fence; a space keeps it apart.
+func TestFillKeepsABacktickBeforeABlankApart(t *testing.T) {
+	got := fillExam(t, "## Exercise {points=10}\n\nx`{{a}}\n", map[string]string{"1.a": "A"})
+	if !strings.Contains(got, "x` `A`") {
+		t.Fatalf("the backtick was not kept apart:\n%s", got)
+	}
+}
+
+// A source that no longer compiles fills nothing.
+func TestFillRefusesASourceThatNoLongerCompiles(t *testing.T) {
+	if filled, err := Fill([]byte(fillHeader+"\nNo exercises.\n"), nil, "---\ntitle: F\n---"); err == nil {
+		t.Fatalf("a source without exercises was filled:\n%s", filled)
+	}
+}
+
 func TestFillAnswerBlocks(t *testing.T) {
 	body := strings.Join([]string{
 		"## Exercise {points=10}",
