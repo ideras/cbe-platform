@@ -168,10 +168,7 @@ func (w *Watcher) event(wd int32, mask, cookie uint32, name string) {
 	dir, known := w.dirs[wd]
 	if mask&unix.IN_IGNORED != 0 {
 		if known {
-			delete(w.dirs, wd)
-			if w.wds[dir] == wd {
-				delete(w.wds, dir)
-			}
+			w.forget(wd, dir)
 		}
 		return
 	}
@@ -183,38 +180,60 @@ func (w *Watcher) event(wd int32, mask, cookie uint32, name string) {
 	reserved := strings.HasPrefix(name, agentproto.ReservedPrefix)
 	switch {
 	case mask&unix.IN_MOVED_FROM != 0:
-		w.moves[cookie] = move{path: full, isDir: isDir, at: time.Now()}
-		if reserved {
-			w.moves[cookie] = move{path: "", isDir: isDir, at: time.Now()}
-		}
+		w.movedFrom(cookie, full, isDir, reserved)
 	case mask&unix.IN_MOVED_TO != 0:
-		from, paired := w.moves[cookie]
-		delete(w.moves, cookie)
-		switch {
-		case paired && from.path == "":
-			// The agent's own temporary file was renamed over a file: the file was written.
-			w.queueModify(full)
-		case paired:
-			w.queue(agentproto.Message{Type: agentproto.TypeFSEvent, Kind: "rename", Path: full, From: from.path, IsDir: isDir})
-			if isDir {
-				w.renameDirs(from.path, full)
-			}
-		case !reserved:
-			w.queue(agentproto.Message{Type: agentproto.TypeFSEvent, Kind: "create", Path: full, IsDir: isDir})
-			if isDir {
-				w.addTree(full, true)
-			}
-		}
+		w.movedTo(cookie, full, isDir, reserved)
 	case reserved:
 	case mask&unix.IN_CREATE != 0:
-		w.queue(agentproto.Message{Type: agentproto.TypeFSEvent, Kind: "create", Path: full, IsDir: isDir})
-		if isDir {
-			w.addTree(full, true)
-		}
+		w.created(full, isDir)
 	case mask&unix.IN_DELETE != 0:
 		w.queue(agentproto.Message{Type: agentproto.TypeFSEvent, Kind: "delete", Path: full, IsDir: isDir})
 	case mask&(unix.IN_MODIFY|unix.IN_CLOSE_WRITE) != 0 && !isDir:
 		w.queueModify(full)
+	}
+}
+
+// forget drops the watch of a folder the kernel no longer watches (it was removed, or moved out of /work).
+func (w *Watcher) forget(wd int32, dir string) {
+	delete(w.dirs, wd)
+	if w.wds[dir] == wd {
+		delete(w.wds, dir)
+	}
+}
+
+// movedFrom keeps the first half of a move until its moved-to comes. The agent's own temporary file is kept without its path.
+func (w *Watcher) movedFrom(cookie uint32, full string, isDir, reserved bool) {
+	from := full
+	if reserved {
+		from = ""
+	}
+	w.moves[cookie] = move{path: from, isDir: isDir, at: time.Now()}
+}
+
+// movedTo is the second half of a move: a rename within /work, a write of the agent's (its temporary file renamed over a file), or,
+// with no first half, something moved in from outside /work.
+func (w *Watcher) movedTo(cookie uint32, full string, isDir, reserved bool) {
+	from, paired := w.moves[cookie]
+	delete(w.moves, cookie)
+	switch {
+	case paired && from.path == "":
+		// The agent's own temporary file was renamed over a file: the file was written.
+		w.queueModify(full)
+	case paired:
+		w.queue(agentproto.Message{Type: agentproto.TypeFSEvent, Kind: "rename", Path: full, From: from.path, IsDir: isDir})
+		if isDir {
+			w.renameDirs(from.path, full)
+		}
+	case !reserved:
+		w.created(full, isDir)
+	}
+}
+
+// created queues the creation of a file or a folder; a folder is watched, and what it already holds is announced.
+func (w *Watcher) created(full string, isDir bool) {
+	w.queue(agentproto.Message{Type: agentproto.TypeFSEvent, Kind: "create", Path: full, IsDir: isDir})
+	if isDir {
+		w.addTree(full, true)
 	}
 }
 
