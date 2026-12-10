@@ -102,12 +102,10 @@ const DefaultEpoch = 946684800
 
 // Check does it. An error is something that stopped the check (no Podman, no agent, no folder); an image that is not accepted is a Result with a Problem.
 func Check(ctx context.Context, o Options) (Result, error) {
-	out := o.Out
-	if out == nil {
-		out = io.Discard
+	k := &checker{ctx: ctx, o: o, out: o.Out}
+	if k.out == nil {
+		k.out = io.Discard
 	}
-	say := func(format string, args ...any) { fmt.Fprintf(out, format+"\n", args...) }
-
 	folder, file, err := Locate(o.Dir)
 	if err != nil {
 		return Result{}, err
@@ -116,66 +114,20 @@ func Check(ctx context.Context, o Options) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	say("Checking %s", file)
+	k.text = string(text)
+	k.say("Checking %s", file)
 
 	// 1. The Containerfile's rules, which need no runtime.
-	var result Result
-	rules := containerfile.Check(string(text), "")
-	result.Warnings = rules.Warnings
-	for _, warning := range rules.Warnings {
-		say("  warning: Containerfile %s", warning)
+	if problem := k.rules(); problem != "" {
+		return fail(k.result, problem), nil
 	}
-	if problems := append(rules.Problems, copiesTheAgent(string(text))...); len(problems) > 0 {
-		for _, problem := range problems {
-			say("  Containerfile %s", problem)
-		}
-		return fail(result, "the Containerfile is not accepted: "+strings.Join(problems, "; ")), nil
-	}
-	say("  rules       ok")
-
 	// 2. The administrator's decisions, when this computer knows them.
-	if o.Config != nil {
-		if !o.Config.CustomBase {
-			return fail(result, "this server does not build images on a base of the exam's own (custom_base is off in its runner settings): the exam must name one of the approved course images"), nil
-		}
-		for _, ref := range containerfile.References(string(text)) {
-			if !o.Config.AllowsRegistry(ref.Registry) {
-				return fail(result, fmt.Sprintf("FROM %s (line %d): this server does not take images from %s; it allows %s", ref.Text, ref.Line, ref.Registry, strings.Join(o.Config.BaseRegistries, ", "))), nil
-			}
-		}
-		say("  server      ok (custom_base on, registries: %s)", registriesText(o.Config))
+	if problem := k.decisions(); problem != "" {
+		return fail(k.result, problem), nil
 	}
-
 	// 3. The agent, which goes in the image last: looked at before anything is built.
-	agent, err := ReadAgent(ctx, o.Agent, runtime.GOARCH)
-	if err != nil {
-		return Result{}, fmt.Errorf("the agent to put in the image: %w", err)
-	}
-	warn := func(format string, args ...any) {
-		text := fmt.Sprintf(format, args...)
-		result.Warnings = append(result.Warnings, text)
-		say("  warning: %s", text)
-	}
-	agentVersion, from := agent.Version, ""
-	if agentVersion == "" {
-		agentVersion = "version not known"
-	}
-	if o.AgentFrom != "" {
-		from = " (" + o.AgentFrom + ")"
-	}
-	say("  agent       ok: %s%s, %s, linux/%s, static, sha256 %s", o.Agent, from, agentVersion, agent.Arch, agent.Sum[:12])
-	if agent.VersionProblem != "" {
-		warn("the agent's version could not be asked (%s): the image is not labelled with it", agent.VersionProblem)
-	}
-	if agent.Version != "" && o.Release != "" && o.Release != "dev" && agent.Version != o.Release {
-		warn("the agent is %s and %s is %s: a runner talks to the agents of its own release", agent.Version, o.ReleaseOf, o.Release)
-	}
-	if o.Podman == nil {
-		o.Podman = Command("podman")
-	}
-	var version bytes.Buffer
-	if err := o.Podman(ctx, []string{"version", "--format", "{{.Client.Version}}"}, &version, &version); err != nil {
-		return Result{}, fmt.Errorf("the container runtime does not answer (is podman installed, and does `podman info` work for this user?): %v %s", err, strings.TrimSpace(version.String()))
+	if err := k.readAgent(); err != nil {
+		return Result{}, err
 	}
 
 	// 4. The author's build and the runner's, in a folder of their own.
@@ -184,70 +136,188 @@ func Check(ctx context.Context, o Options) (Result, error) {
 		return Result{}, err
 	}
 	defer os.RemoveAll(work)
-	if o.Readable {
+	if err := k.nameImages(work); err != nil {
+		return Result{}, err
+	}
+	defer k.cleanUp()
+	if err := k.contexts(work, folder); err != nil {
+		return Result{}, err
+	}
+	k.buildArgs()
+	if problem := k.buildBoth(o.Rebuild || o.Reproducible, o.Reproducible); problem != "" {
+		return fail(k.result, problem), nil
+	}
+	if o.Keep {
+		k.result.Image = k.finished
+	}
+	return k.checkBuilt()
+}
+
+// checker is one Check: what it is asked, what it has learnt, and what it has found so far.
+type checker struct {
+	ctx    context.Context
+	o      Options
+	out    io.Writer
+	text   string // the Containerfile
+	agent  Agent
+	result Result
+	// authors and finished are the names of the check's two images, and kept the name the finished one is kept under (Options.Name).
+	authors, finished, kept string
+	// context1 and context2 are the folders of the author's build and of the runner's, and authorBuild and finishing their arguments.
+	context1, context2     string
+	authorBuild, finishing []string
+}
+
+func (k *checker) say(format string, args ...any) { fmt.Fprintf(k.out, format+"\n", args...) }
+
+func (k *checker) warn(format string, args ...any) {
+	text := fmt.Sprintf(format, args...)
+	k.result.Warnings = append(k.result.Warnings, text)
+	k.say("  warning: %s", text)
+}
+
+// rules are the Containerfile's rules (step 1); a problem is why the Containerfile is not accepted.
+func (k *checker) rules() string {
+	rules := containerfile.Check(k.text, "")
+	k.result.Warnings = rules.Warnings
+	for _, warning := range rules.Warnings {
+		k.say("  warning: Containerfile %s", warning)
+	}
+	if problems := append(rules.Problems, copiesTheAgent(k.text)...); len(problems) > 0 {
+		for _, problem := range problems {
+			k.say("  Containerfile %s", problem)
+		}
+		return "the Containerfile is not accepted: " + strings.Join(problems, "; ")
+	}
+	k.say("  rules       ok")
+	return ""
+}
+
+// decisions are the administrator's (step 2): whether a base of the exam's own may be built, and from which registries.
+func (k *checker) decisions() string {
+	config := k.o.Config
+	if config == nil {
+		return ""
+	}
+	if !config.CustomBase {
+		return "this server does not build images on a base of the exam's own (custom_base is off in its runner settings): the exam must name one of the approved course images"
+	}
+	for _, ref := range containerfile.References(k.text) {
+		if !config.AllowsRegistry(ref.Registry) {
+			return fmt.Sprintf("FROM %s (line %d): this server does not take images from %s; it allows %s", ref.Text, ref.Line, ref.Registry, strings.Join(config.BaseRegistries, ", "))
+		}
+	}
+	k.say("  server      ok (custom_base on, registries: %s)", registriesText(config))
+	return ""
+}
+
+// readAgent reads the agent (step 3), and asks the container runtime whether it answers.
+func (k *checker) readAgent() error {
+	agent, err := ReadAgent(k.ctx, k.o.Agent, runtime.GOARCH)
+	if err != nil {
+		return fmt.Errorf("the agent to put in the image: %w", err)
+	}
+	k.agent = agent
+	agentVersion, from := agent.Version, ""
+	if agentVersion == "" {
+		agentVersion = "version not known"
+	}
+	if k.o.AgentFrom != "" {
+		from = " (" + k.o.AgentFrom + ")"
+	}
+	k.say("  agent       ok: %s%s, %s, linux/%s, static, sha256 %s", k.o.Agent, from, agentVersion, agent.Arch, agent.Sum[:12])
+	if agent.VersionProblem != "" {
+		k.warn("the agent's version could not be asked (%s): the image is not labelled with it", agent.VersionProblem)
+	}
+	if agent.Version != "" && k.o.Release != "" && k.o.Release != "dev" && agent.Version != k.o.Release {
+		k.warn("the agent is %s and %s is %s: a runner talks to the agents of its own release", agent.Version, k.o.ReleaseOf, k.o.Release)
+	}
+	if k.o.Podman == nil {
+		k.o.Podman = Command("podman")
+	}
+	var version bytes.Buffer
+	if err := k.o.Podman(k.ctx, []string{"version", "--format", "{{.Client.Version}}"}, &version, &version); err != nil {
+		return fmt.Errorf("the container runtime does not answer (is podman installed, and does `podman info` work for this user?): %v %s", err, strings.TrimSpace(version.String()))
+	}
+	return nil
+}
+
+// nameImages names the check's two images, and makes the folder of the builds readable when it must be.
+func (k *checker) nameImages(work string) error {
+	if k.o.Readable {
 		if err := os.Chmod(work, 0o755); err != nil {
-			return Result{}, err
+			return err
 		}
 	}
 	id := make([]byte, 5)
 	if _, err := rand.Read(id); err != nil {
-		return Result{}, err
+		return err
 	}
-	authors := "localhost/cbe-check/" + hex.EncodeToString(id) + ":author"
-	finished := "localhost/cbe-check/" + hex.EncodeToString(id) + ":finished"
-	kept := ""
-	defer func() {
-		if o.Keep {
-			return
-		}
-		var ignored bytes.Buffer
-		if kept != "" {
-			// The image has its names now: only the check's are taken off. (rmi --force would take with it the images that are made on the author's image: this one.)
-			_ = o.Podman(context.Background(), []string{"untag", kept, finished}, &ignored, &ignored)
-			_ = o.Podman(context.Background(), []string{"untag", authors, authors}, &ignored, &ignored)
-			return
-		}
-		_ = o.Podman(context.Background(), []string{"rmi", "--force", finished, authors}, &ignored, &ignored)
-	}()
+	k.authors = "localhost/cbe-check/" + hex.EncodeToString(id) + ":author"
+	k.finished = "localhost/cbe-check/" + hex.EncodeToString(id) + ":finished"
+	return nil
+}
 
-	context1 := filepath.Join(work, "author")
-	if err := copyTree(folder, context1, o.Readable); err != nil {
-		return Result{}, err
+// cleanUp takes the check's images away, unless they are to be kept.
+func (k *checker) cleanUp() {
+	if k.o.Keep {
+		return
 	}
-	if o.CABundle != "" {
-		if ca, err := os.ReadFile(o.CABundle); err == nil && len(ca) > 0 {
-			if err := os.WriteFile(filepath.Join(context1, "ca.crt"), ca, 0o644); err != nil {
-				return Result{}, err
+	var ignored bytes.Buffer
+	if k.kept != "" {
+		// The image has its names now: only the check's are taken off. (rmi --force would take with it the images that are made on the author's image: this one.)
+		_ = k.o.Podman(context.Background(), []string{"untag", k.kept, k.finished}, &ignored, &ignored)
+		_ = k.o.Podman(context.Background(), []string{"untag", k.authors, k.authors}, &ignored, &ignored)
+		return
+	}
+	_ = k.o.Podman(context.Background(), []string{"rmi", "--force", k.finished, k.authors}, &ignored, &ignored)
+}
+
+// contexts make the folders of the two builds: the author's (the image folder, and the certificates lent to it) and the runner's, which
+// finishes the image.
+func (k *checker) contexts(work, folder string) error {
+	k.context1 = filepath.Join(work, "author")
+	if err := copyTree(folder, k.context1, k.o.Readable); err != nil {
+		return err
+	}
+	if k.o.CABundle != "" {
+		if ca, err := os.ReadFile(k.o.CABundle); err == nil && len(ca) > 0 {
+			if err := os.WriteFile(filepath.Join(k.context1, "ca.crt"), ca, 0o644); err != nil {
+				return err
 			}
 		}
 	}
-	context2 := filepath.Join(work, "finish")
-	if err := os.MkdirAll(context2, 0o755); err != nil {
-		return Result{}, err
+	k.context2 = filepath.Join(work, "finish")
+	if err := os.MkdirAll(k.context2, 0o755); err != nil {
+		return err
 	}
-	for _, f := range runner.FinalizeFiles(authors, agent.Data) {
-		if err := os.WriteFile(filepath.Join(context2, f.Name), f.Data, fs.FileMode(f.Mode)); err != nil {
-			return Result{}, err
+	for _, f := range runner.FinalizeFiles(k.authors, k.agent.Data) {
+		if err := os.WriteFile(filepath.Join(k.context2, f.Name), f.Data, fs.FileMode(f.Mode)); err != nil {
+			return err
 		}
-		_ = os.Chmod(filepath.Join(context2, f.Name), fs.FileMode(f.Mode))
+		_ = os.Chmod(filepath.Join(k.context2, f.Name), fs.FileMode(f.Mode))
 	}
+	return nil
+}
 
-	// Every file of both builds, and the images themselves, have the same date, so that the same files give the same image.
-	epoch := o.Epoch
+// buildArgs are the arguments of the two builds. Every file of both builds, and the images themselves, have the same date, so that the same
+// files give the same image.
+func (k *checker) buildArgs() {
+	epoch := k.o.Epoch
 	if epoch == 0 {
 		epoch = DefaultEpoch
 	}
 	stamp := strconv.FormatInt(epoch, 10)
-	authorBuild := []string{"build", "--format", "docker", "--timestamp", stamp}
-	if declares(string(text), "SOURCE_DATE_EPOCH") {
-		authorBuild = append(authorBuild, "--build-arg", "SOURCE_DATE_EPOCH="+stamp)
+	k.authorBuild = []string{"build", "--format", "docker", "--timestamp", stamp}
+	if declares(k.text, "SOURCE_DATE_EPOCH") {
+		k.authorBuild = append(k.authorBuild, "--build-arg", "SOURCE_DATE_EPOCH="+stamp)
 	}
-	finishing := []string{"build", "--format", "docker", "--timestamp", stamp}
+	k.finishing = []string{"build", "--format", "docker", "--timestamp", stamp}
 	labels := map[string]string{}
-	if agent.Version != "" {
-		labels[LabelAgentVersion] = agent.Version
+	if k.agent.Version != "" {
+		labels[LabelAgentVersion] = k.agent.Version
 	}
-	for key, value := range o.Labels {
+	for key, value := range k.o.Labels {
 		labels[key] = value
 	}
 	keys := make([]string, 0, len(labels))
@@ -256,119 +326,144 @@ func Check(ctx context.Context, o Options) (Result, error) {
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		finishing = append(finishing, "--label", key+"="+labels[key])
+		k.finishing = append(k.finishing, "--label", key+"="+labels[key])
 	}
-	// buildBoth makes the author's image and finishes it, and says what failed. fromNothing builds the author's image without the cache (--rebuild),
-	// and both builds when the finishing layer must be made again too (--reproducible).
-	buildBoth := func(fromNothing, finishFromNothing bool) string {
-		say("\nBuilding the Containerfile (the base is pulled the first time: this can take minutes)\n")
-		build := append(append([]string{}, authorBuild...), "--tag", authors)
-		if fromNothing {
-			build = append(build, "--no-cache")
-		}
-		if err := o.Podman(ctx, append(build, context1), out, out); err != nil {
-			return "the build of the Containerfile failed: " + err.Error() + " (the output above says which step)"
-		}
-		say("\nFinishing the image: the student account, no way up, the agent\n")
-		finish := append(append([]string{}, finishing...), "--tag", finished)
-		if finishFromNothing {
-			finish = append(finish, "--no-cache")
-		}
-		if err := o.Podman(ctx, append(finish, context2), out, out); err != nil {
-			return "the runner could not finish the image (the base has to be a Linux image with /bin/sh): " + err.Error()
-		}
-		return ""
-	}
-	if problem := buildBoth(o.Rebuild || o.Reproducible, o.Reproducible); problem != "" {
-		return fail(result, problem), nil
-	}
-	if o.Keep {
-		result.Image = finished
-	}
+}
 
-	// 5. What the finished image is.
-	var inspected bytes.Buffer
-	if err := o.Podman(ctx, []string{"image", "inspect", finished}, &inspected, io.Discard); err != nil {
-		return Result{}, fmt.Errorf("the image that was built cannot be read: %w", err)
+// buildBoth makes the author's image and finishes it, and says what failed. fromNothing builds the author's image without the cache (--rebuild),
+// and both builds when the finishing layer must be made again too (--reproducible).
+func (k *checker) buildBoth(fromNothing, finishFromNothing bool) string {
+	k.say("\nBuilding the Containerfile (the base is pulled the first time: this can take minutes)\n")
+	build := append(append([]string{}, k.authorBuild...), "--tag", k.authors)
+	if fromNothing {
+		build = append(build, "--no-cache")
 	}
-	info, err := imageInfo(inspected.Bytes())
+	if err := k.o.Podman(k.ctx, append(build, k.context1), k.out, k.out); err != nil {
+		return "the build of the Containerfile failed: " + err.Error() + " (the output above says which step)"
+	}
+	k.say("\nFinishing the image: the student account, no way up, the agent\n")
+	finish := append(append([]string{}, k.finishing...), "--tag", k.finished)
+	if finishFromNothing {
+		finish = append(finish, "--no-cache")
+	}
+	if err := k.o.Podman(k.ctx, append(finish, k.context2), k.out, k.out); err != nil {
+		return "the runner could not finish the image (the base has to be a Linux image with /bin/sh): " + err.Error()
+	}
+	return ""
+}
+
+// checkBuilt checks the finished image (steps 5 to 7), and names it when it is to be kept.
+func (k *checker) checkBuilt() (Result, error) {
+	// 5. What the finished image is.
+	inspected, info, err := k.inspect("was built")
 	if err != nil {
 		return Result{}, err
 	}
-	if problem := runner.ImageConfigProblem(info, agent.Sum); problem != "" {
-		return fail(result, problem), nil
+	if problem := runner.ImageConfigProblem(info, k.agent.Sum); problem != "" {
+		return fail(k.result, problem), nil
 	}
-	say("  image       ok (user 1000:1000, the agent, no volume)")
+	k.say("  image       ok (user 1000:1000, the agent, no volume)")
 
 	// 6. The agent's self test, in a container made as a student's is (internal/runner/policy.go, hardened).
+	if problem := k.selfTest(); problem != "" {
+		return fail(k.result, problem), nil
+	}
+	k.result.OK = true
+
+	// 7. The same files, built again from nothing, must give the same image.
+	if k.o.Reproducible {
+		second, problem, err := k.reproduce(inspected, info)
+		if err != nil {
+			return Result{}, err
+		}
+		if problem != "" {
+			return fail(k.result, problem), nil
+		}
+		info = second
+	}
+
+	if k.o.Name != "" {
+		names := []string{k.o.Name + ":" + shortID(info.ID), k.o.Name + ":latest"}
+		if err := k.o.Podman(k.ctx, append([]string{"tag", k.finished}, names...), k.out, k.out); err != nil {
+			return Result{}, fmt.Errorf("naming the image: %w", err)
+		}
+		k.kept = names[0]
+		k.result.Image, k.result.ImageID, k.result.Tags = names[1], info.ID, names
+		k.say("  named       %s", strings.Join(names, ", "))
+	}
+	return k.result, nil
+}
+
+// inspect reads what the finished image is: what the runtime says of it, and what that means. what says which build made it, for the error.
+func (k *checker) inspect(what string) ([]byte, runner.ImageInfo, error) {
+	var inspected bytes.Buffer
+	if err := k.o.Podman(k.ctx, []string{"image", "inspect", k.finished}, &inspected, io.Discard); err != nil {
+		return nil, runner.ImageInfo{}, fmt.Errorf("the image that %s cannot be read: %w", what, err)
+	}
+	info, err := imageInfo(inspected.Bytes())
+	if err != nil {
+		return nil, runner.ImageInfo{}, err
+	}
+	return inspected.Bytes(), info, nil
+}
+
+// selfTest runs the agent's self test in a container made as a student's is, and says what it found; a problem is why the image does not
+// keep the contract.
+func (k *checker) selfTest() string {
 	var report, stderr bytes.Buffer
 	run := []string{"run", "--rm", "--user", "1000:1000", "--network", "none", "--read-only", "--cap-drop", "all", "--security-opt", "no-new-privileges",
 		"--pids-limit", "256", "--memory", "256m", "--memory-swap", "256m", "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777",
-		"--workdir", runner.WorkPath, "--entrypoint", runner.AgentPath, finished, "-selftest"}
-	runErr := o.Podman(ctx, run, &report, &stderr)
+		"--workdir", runner.WorkPath, "--entrypoint", runner.AgentPath, k.finished, "-selftest"}
+	runErr := k.o.Podman(k.ctx, run, &report, &stderr)
 	var self runner.SelfTestReport
 	if jsonErr := json.Unmarshal(report.Bytes(), &self); jsonErr != nil {
 		detail := strings.TrimSpace(stderr.String() + report.String())
 		if runErr != nil {
 			detail = strings.TrimSpace(runErr.Error() + " " + detail)
 		}
-		return fail(result, "the agent in the image did not run: "+detail+". The image must be a Linux image the agent, a static program, can run in: it needs /proc"), nil
+		return "the agent in the image did not run: " + detail + ". The image must be a Linux image the agent, a static program, can run in: it needs /proc"
 	}
-	say("")
+	k.say("")
 	for _, c := range self.Checks {
 		mark := "ok  "
 		if !c.OK {
 			mark = "FAIL"
 		}
-		result.Checks = append(result.Checks, SelfCheck{Name: c.Name, OK: c.OK, Detail: c.Detail})
+		k.result.Checks = append(k.result.Checks, SelfCheck{Name: c.Name, OK: c.OK, Detail: c.Detail})
 		line := fmt.Sprintf("  self test   %s  %s", mark, c.Name)
 		if !c.OK {
 			line += ": " + c.Detail
 		}
-		say("%s", line)
+		k.say("%s", line)
 	}
 	if !self.OK {
-		return fail(result, "the image does not keep the contract of a workspace image: "+self.Failed()), nil
+		return "the image does not keep the contract of a workspace image: " + self.Failed()
 	}
-	result.OK = true
+	return ""
+}
 
-	// 7. The same files, built again from nothing, must give the same image.
-	if o.Reproducible {
-		first := append([]byte{}, inspected.Bytes()...)
-		say("\nBuilding everything again from nothing, to compare the two images\n")
-		var ignored bytes.Buffer
-		_ = o.Podman(ctx, []string{"rmi", "--force", finished, authors}, &ignored, &ignored)
-		if problem := buildBoth(true, true); problem != "" {
-			return fail(result, "the second build from nothing: "+problem), nil
-		}
-		var again bytes.Buffer
-		if err := o.Podman(ctx, []string{"image", "inspect", finished}, &again, io.Discard); err != nil {
-			return Result{}, fmt.Errorf("the image that was built again cannot be read: %w", err)
-		}
-		second, err := imageInfo(again.Bytes())
-		if err != nil {
-			return Result{}, err
-		}
-		say("")
-		if second.ID == info.ID {
-			say("  reproduced  ok: two builds from nothing gave the same image (%s)", shortID(info.ID))
-		} else {
-			result.Irreproducible = differences(first, again.Bytes())
-			say("  reproduced  NO: %s", result.Irreproducible)
-		}
-		info = second
+// reproduce builds everything again from nothing and compares the image with the first one (inspected, info): what differs is in
+// Result.Irreproducible. It says what the second image is; a problem is a second build that failed.
+func (k *checker) reproduce(inspected []byte, info runner.ImageInfo) (runner.ImageInfo, string, error) {
+	first := append([]byte{}, inspected...)
+	k.say("\nBuilding everything again from nothing, to compare the two images\n")
+	var ignored bytes.Buffer
+	_ = k.o.Podman(k.ctx, []string{"rmi", "--force", k.finished, k.authors}, &ignored, &ignored)
+	if problem := k.buildBoth(true, true); problem != "" {
+		return info, "the second build from nothing: " + problem, nil
 	}
-
-	if o.Name != "" {
-		names := []string{o.Name + ":" + shortID(info.ID), o.Name + ":latest"}
-		if err := o.Podman(ctx, append([]string{"tag", finished}, names...), out, out); err != nil {
-			return Result{}, fmt.Errorf("naming the image: %w", err)
-		}
-		kept = names[0]
-		result.Image, result.ImageID, result.Tags = names[1], info.ID, names
-		say("  named       %s", strings.Join(names, ", "))
+	again, second, err := k.inspect("was built again")
+	if err != nil {
+		return info, "", err
 	}
-	return result, nil
+	k.say("")
+	if second.ID == info.ID {
+		k.say("  reproduced  ok: two builds from nothing gave the same image (%s)", shortID(info.ID))
+	} else {
+		k.result.Irreproducible = differences(first, again)
+		k.say("  reproduced  NO: %s", k.result.Irreproducible)
+	}
+	return second, "", nil
 }
 
 func fail(r Result, problem string) Result {
