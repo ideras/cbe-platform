@@ -308,74 +308,22 @@ func normalize(spec Spec, value string) (string, error) {
 	}
 	switch spec.Kind {
 	case Path:
-		if len(value) > 200 || !safePath.MatchString(value) {
-			return "", fmt.Errorf("%q is not an absolute path of letters, digits and . _ / @ + - only", clip(value))
-		}
-		for _, part := range strings.Split(value, "/") {
-			if part == ".." {
-				return "", fmt.Errorf("%q has a .. in it", clip(value))
-			}
-		}
-		clean := path.Clean(value)
-		if clean == "/" {
-			return "", fmt.Errorf("it cannot be the root folder")
-		}
-		return clean, nil
+		return normalPath(value)
 	case Bool:
-		switch strings.ToLower(value) {
-		case "yes", "true", "1", "on":
-			return "yes", nil
-		case "no", "false", "0", "off":
-			return "no", nil
-		}
-		return "", fmt.Errorf("%q is not yes or no", clip(value))
+		return normalBool(value)
 	case Int:
-		n, err := strconv.ParseInt(value, 10, 64)
-		if err != nil {
-			return "", fmt.Errorf("%q is not a whole number", clip(value))
-		}
-		if n < spec.Min || (spec.Max != 0 && n > spec.Max) {
-			return "", fmt.Errorf("%d is out of range (%d to %d)", n, spec.Min, spec.Max)
-		}
-		return strconv.FormatInt(n, 10), nil
+		return normalInt(spec, value)
 	case Size:
-		n, err := parseSize(value)
-		if err != nil {
-			return "", err
-		}
-		if n < spec.Min {
-			return "", fmt.Errorf("%s is too small (the least is %s)", value, formatSize(spec.Min))
-		}
-		return strings.ToUpper(value), nil
+		return normalSize(spec, value)
 	case Name:
 		if !nameForm.MatchString(value) {
 			return "", fmt.Errorf("%q is not the name of an account (lower case letters, digits, _ and -)", clip(value))
 		}
 		return value, nil
 	case Address:
-		host, port, err := net.SplitHostPort(value)
-		if err != nil {
-			return "", fmt.Errorf("%q is not host:port", clip(value))
-		}
-		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
-			return "", fmt.Errorf("the port %q is not 1 to 65535", clip(port))
-		}
-		if !hostForm.MatchString(host) && net.ParseIP(host) == nil {
-			return "", fmt.Errorf("the host %q is not an address or a name", clip(host))
-		}
-		return value, nil
+		return normalAddress(value)
 	case Registries:
-		var registries []string
-		for _, item := range strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
-			if !registryForm.MatchString(item) {
-				return "", fmt.Errorf("%q is not a registry (lower case, such as docker.io, ghcr.io or localhost:5000)", clip(item))
-			}
-			registries = append(registries, item)
-		}
-		if len(registries) == 0 && !spec.Optional {
-			return "", fmt.Errorf("it needs a value")
-		}
-		return strings.Join(registries, ","), nil
+		return normalRegistries(spec, value)
 	case Text:
 		if len(value) > 400 || !textForm.MatchString(value) {
 			return "", fmt.Errorf("it holds a character that is not allowed (letters, digits, spaces and _ . / : = @ , + - only)")
@@ -383,6 +331,82 @@ func normalize(spec Spec, value string) (string, error) {
 		return strings.Join(strings.Fields(value), " "), nil
 	}
 	return value, nil
+}
+
+func normalPath(value string) (string, error) {
+	if len(value) > 200 || !safePath.MatchString(value) {
+		return "", fmt.Errorf("%q is not an absolute path of letters, digits and . _ / @ + - only", clip(value))
+	}
+	for _, part := range strings.Split(value, "/") {
+		if part == ".." {
+			return "", fmt.Errorf("%q has a .. in it", clip(value))
+		}
+	}
+	clean := path.Clean(value)
+	if clean == "/" {
+		return "", fmt.Errorf("it cannot be the root folder")
+	}
+	return clean, nil
+}
+
+func normalBool(value string) (string, error) {
+	switch strings.ToLower(value) {
+	case "yes", "true", "1", "on":
+		return "yes", nil
+	case "no", "false", "0", "off":
+		return "no", nil
+	}
+	return "", fmt.Errorf("%q is not yes or no", clip(value))
+}
+
+func normalInt(spec Spec, value string) (string, error) {
+	n, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return "", fmt.Errorf("%q is not a whole number", clip(value))
+	}
+	if n < spec.Min || (spec.Max != 0 && n > spec.Max) {
+		return "", fmt.Errorf("%d is out of range (%d to %d)", n, spec.Min, spec.Max)
+	}
+	return strconv.FormatInt(n, 10), nil
+}
+
+func normalSize(spec Spec, value string) (string, error) {
+	n, err := parseSize(value)
+	if err != nil {
+		return "", err
+	}
+	if n < spec.Min {
+		return "", fmt.Errorf("%s is too small (the least is %s)", value, formatSize(spec.Min))
+	}
+	return strings.ToUpper(value), nil
+}
+
+func normalAddress(value string) (string, error) {
+	host, port, err := net.SplitHostPort(value)
+	if err != nil {
+		return "", fmt.Errorf("%q is not host:port", clip(value))
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return "", fmt.Errorf("the port %q is not 1 to 65535", clip(port))
+	}
+	if !hostForm.MatchString(host) && net.ParseIP(host) == nil {
+		return "", fmt.Errorf("the host %q is not an address or a name", clip(host))
+	}
+	return value, nil
+}
+
+func normalRegistries(spec Spec, value string) (string, error) {
+	var registries []string
+	for _, item := range strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
+		if !registryForm.MatchString(item) {
+			return "", fmt.Errorf("%q is not a registry (lower case, such as docker.io, ghcr.io or localhost:5000)", clip(item))
+		}
+		registries = append(registries, item)
+	}
+	if len(registries) == 0 && !spec.Optional {
+		return "", fmt.Errorf("it needs a value")
+	}
+	return strings.Join(registries, ","), nil
 }
 
 func parseSize(value string) (int64, error) {
@@ -420,6 +444,27 @@ func (p Problems) OK() bool { return len(p.Errors) == 0 }
 // machine (doctor).
 func (v *Values) Validate() Problems {
 	var p Problems
+	v.checkKeys(&p)
+	if !p.OK() {
+		return p
+	}
+	v.checkHomes(&p)
+	// The server writes its database next to the file (the journal), so the folder must be its own; DATA_DIR holds the runner's folders.
+	reserved := v.runnerFolders()
+	v.checkServerFiles(&p, reserved)
+	v.checkServerFolders(&p, reserved)
+	if v.Bool("WORKSPACE_ENABLED") {
+		v.checkVolume(&p)
+	}
+	if v.Get("RUNNER_USER") == v.Get("SERVER_USER") && v.Bool("WORKSPACE_ENABLED") {
+		p.Errors = append(p.Errors, "RUNNER_USER and SERVER_USER must be two accounts: the exam server must never hold the container runtime")
+	}
+	return p
+}
+
+// checkKeys checks each key against what it takes. The workspace keys of a server with no workspaces are not checked: one that is set
+// is ignored, and that is said.
+func (v *Values) checkKeys(p *Problems) {
 	for _, spec := range Specs {
 		if spec.Workspace && !v.Bool("WORKSPACE_ENABLED") {
 			if v.IsSet(spec.Name) {
@@ -431,9 +476,10 @@ func (v *Values) Validate() Problems {
 			p.Errors = append(p.Errors, fmt.Sprintf("%s: %v", spec.Name, err))
 		}
 	}
-	if !p.OK() {
-		return p
-	}
+}
+
+// checkHomes keeps the data and the program out of the homes, and apart from each other.
+func (v *Values) checkHomes(p *Problems) {
 	data := v.Get("DATA_DIR")
 	install := v.Get("INSTALL_DIR")
 	// The units run with ProtectHome: a folder under /home is not there for them.
@@ -447,25 +493,35 @@ func (v *Values) Validate() Problems {
 	if inside(data, install) || inside(install, data) {
 		p.Errors = append(p.Errors, "DATA_DIR and INSTALL_DIR cannot be inside each other: what the program is replaced with must never hold the exams")
 	}
-	// The server writes its database next to the file (the journal), so the folder must be its own; DATA_DIR holds the runner's folders.
-	reserved := []string{v.Get("DATA_DIR")}
-	if v.Bool("WORKSPACE_ENABLED") {
-		for _, name := range []string{"ipc", "run", "runner", "grading"} {
-			reserved = append(reserved, path.Join(data, name))
-		}
-		reserved = append(reserved, v.Get("WORK_DIR"))
+}
+
+// runnerFolders are the folders under DATA_DIR that are the runner's, when the server has workspaces.
+func (v *Values) runnerFolders() []string {
+	if !v.Bool("WORKSPACE_ENABLED") {
+		return nil
 	}
+	var folders []string
+	for _, name := range []string{"ipc", "run", "runner", "grading"} {
+		folders = append(folders, path.Join(v.Get("DATA_DIR"), name))
+	}
+	return append(folders, v.Get("WORK_DIR"))
+}
+
+// checkServerFiles keeps the database and the token each in a folder of the server's own under DATA_DIR.
+func (v *Values) checkServerFiles(p *Problems, reserved []string) {
+	data := v.Get("DATA_DIR")
 	for _, key := range []string{"DATABASE_FILEPATH", "ADMIN_TOKEN_FILE"} {
 		dir := path.Dir(v.Get(key))
 		if !inside(dir, data) || dir == data {
 			p.Errors = append(p.Errors, fmt.Sprintf("%s must be inside a folder of its own under DATA_DIR, for example %s/server/%s: the server account writes next to it, and DATA_DIR holds the runner's folders (%s)", key, data, path.Base(v.Get(key)), v.Get(key)))
 		}
-		for _, folder := range reserved[1:] {
-			if inside(dir, folder) {
-				p.Errors = append(p.Errors, fmt.Sprintf("%s is inside %s, which is not the server's", key, folder))
-			}
-		}
+		checkNotReserved(p, key, dir, reserved)
 	}
+}
+
+// checkServerFolders keeps the server's folders under DATA_DIR.
+func (v *Values) checkServerFolders(p *Problems, reserved []string) {
+	data := v.Get("DATA_DIR")
 	for _, key := range []string{"SCREENSHOTS_DIR", "WORKSPACE_DIR"} {
 		if key == "WORKSPACE_DIR" && !v.Bool("WORKSPACE_ENABLED") {
 			continue
@@ -474,44 +530,48 @@ func (v *Values) Validate() Problems {
 		if !inside(dir, data) || dir == data {
 			p.Errors = append(p.Errors, fmt.Sprintf("%s must be a folder under DATA_DIR (%s)", key, dir))
 		}
-		for _, folder := range reserved[1:] {
-			if inside(dir, folder) {
-				p.Errors = append(p.Errors, fmt.Sprintf("%s is inside %s, which is not the server's", key, folder))
-			}
+		checkNotReserved(p, key, dir, reserved)
+	}
+}
+
+// checkNotReserved keeps what the server writes in, dir (the folder of key), out of the runner's folders.
+func checkNotReserved(p *Problems, key, dir string, reserved []string) {
+	for _, folder := range reserved {
+		if inside(dir, folder) {
+			p.Errors = append(p.Errors, fmt.Sprintf("%s is inside %s, which is not the server's", key, folder))
 		}
 	}
-	if v.Bool("WORKSPACE_ENABLED") {
-		work := v.Get("WORK_DIR")
-		if work == data {
-			p.Errors = append(p.Errors, "WORK_DIR cannot be DATA_DIR itself: the volume is mounted over it")
+}
+
+// checkVolume checks WORK_DIR and the volume that is made to be mounted on it. Nothing is formatted without being asked.
+func (v *Values) checkVolume(p *Problems) {
+	data := v.Get("DATA_DIR")
+	work := v.Get("WORK_DIR")
+	if work == data {
+		p.Errors = append(p.Errors, "WORK_DIR cannot be DATA_DIR itself: the volume is mounted over it")
+	}
+	device := v.Get("XFS_DEVICE")
+	create := v.Bool("CREATE_XFS_VOLUME")
+	switch {
+	case device != "" && !create:
+		p.Errors = append(p.Errors, "XFS_DEVICE is set, and CREATE_XFS_VOLUME is no: say yes to format it, or take it out")
+	case device != "" && !v.Bool("XFS_DEVICE_ERASE"):
+		p.Errors = append(p.Errors, fmt.Sprintf("XFS_DEVICE=%s would be erased: add XFS_DEVICE_ERASE=yes if that is meant", device))
+	case device != "" && !strings.HasPrefix(device, "/dev/"):
+		p.Errors = append(p.Errors, "XFS_DEVICE must be a device under /dev")
+	}
+	if create && device == "" {
+		file := v.Get("XFS_VOLUME_FILE")
+		if inside(file, work) {
+			p.Errors = append(p.Errors, fmt.Sprintf("XFS_VOLUME_FILE (%s) is inside WORK_DIR, which it is mounted on: the file would be hidden by its own volume", file))
 		}
-		device := v.Get("XFS_DEVICE")
-		create := v.Bool("CREATE_XFS_VOLUME")
-		switch {
-		case device != "" && !create:
-			p.Errors = append(p.Errors, "XFS_DEVICE is set, and CREATE_XFS_VOLUME is no: say yes to format it, or take it out")
-		case device != "" && !v.Bool("XFS_DEVICE_ERASE"):
-			p.Errors = append(p.Errors, fmt.Sprintf("XFS_DEVICE=%s would be erased: add XFS_DEVICE_ERASE=yes if that is meant", device))
-		case device != "" && !strings.HasPrefix(device, "/dev/"):
-			p.Errors = append(p.Errors, "XFS_DEVICE must be a device under /dev")
-		}
-		if create && device == "" {
-			file := v.Get("XFS_VOLUME_FILE")
-			if inside(file, work) {
-				p.Errors = append(p.Errors, fmt.Sprintf("XFS_VOLUME_FILE (%s) is inside WORK_DIR, which it is mounted on: the file would be hidden by its own volume", file))
-			}
-			if !inside(file, data) {
-				p.Warnings = append(p.Warnings, fmt.Sprintf("XFS_VOLUME_FILE (%s) is not under DATA_DIR: it is kept apart from the rest of the data", file))
-			}
-		}
-		if !create && v.IsSet("XFS_VOLUME_FILE") {
-			p.Warnings = append(p.Warnings, "XFS_VOLUME_FILE is set, and ignored: CREATE_XFS_VOLUME is no (WORK_DIR must already be an XFS mount)")
+		if !inside(file, data) {
+			p.Warnings = append(p.Warnings, fmt.Sprintf("XFS_VOLUME_FILE (%s) is not under DATA_DIR: it is kept apart from the rest of the data", file))
 		}
 	}
-	if v.Get("RUNNER_USER") == v.Get("SERVER_USER") && v.Bool("WORKSPACE_ENABLED") {
-		p.Errors = append(p.Errors, "RUNNER_USER and SERVER_USER must be two accounts: the exam server must never hold the container runtime")
+	if !create && v.IsSet("XFS_VOLUME_FILE") {
+		p.Warnings = append(p.Warnings, "XFS_VOLUME_FILE is set, and ignored: CREATE_XFS_VOLUME is no (WORK_DIR must already be an XFS mount)")
 	}
-	return p
 }
 
 func (v *Values) rawOrDefault(spec Spec) string {
