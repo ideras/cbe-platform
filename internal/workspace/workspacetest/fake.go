@@ -297,29 +297,24 @@ func (r *Runner) Start(_ context.Context, id string) (runner.Status, error) {
 }
 
 func (r *Runner) Pause(_ context.Context, id string) (runner.Status, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.note("pause", id)
-	s, err := r.get(id)
-	if err != nil {
-		return runner.Status{}, err
-	}
-	if s.state == runner.StateRunning {
-		s.state = runner.StatePaused
-	}
-	return r.status(id, s), nil
+	return r.move("pause", id, runner.StateRunning, runner.StatePaused)
 }
 
 func (r *Runner) Unpause(_ context.Context, id string) (runner.Status, error) {
+	return r.move("unpause", id, runner.StatePaused, runner.StateRunning)
+}
+
+// move notes the operation and moves a container from one state to another, when it is in the first one.
+func (r *Runner) move(op, id string, from, to string) (runner.Status, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.note("unpause", id)
+	r.note(op, id)
 	s, err := r.get(id)
 	if err != nil {
 		return runner.Status{}, err
 	}
-	if s.state == runner.StatePaused {
-		s.state = runner.StateRunning
+	if s.state == from {
+		s.state = to
 	}
 	return r.status(id, s), nil
 }
@@ -528,23 +523,36 @@ func (r *Runner) BuildImage(ctx context.Context, req runner.BuildRequest, buildC
 		return runner.BuildResult{}, fmt.Errorf("%w: the build context is not a tar archive: %v", runner.ErrBadRequest, err)
 	}
 	call := BuildCall{Request: req, Files: files, Log: onLog}
-	r.mu.Lock()
-	r.Builds = append(r.Builds, call)
-	hook := r.BuildHook
-	if r.buildNow++; r.buildNow > r.BuildPeak {
-		r.BuildPeak = r.buildNow
-	}
-	r.mu.Unlock()
-	defer func() {
-		r.mu.Lock()
-		r.buildNow--
-		r.mu.Unlock()
-	}()
+	hook := r.startBuild(call)
+	defer r.endBuild()
 	if hook != nil {
 		result, err := hook(ctx, call)
 		result.Exam = req.Exam
 		return result, err
 	}
+	return r.build(req, files, raw, onLog)
+}
+
+// startBuild notes a build and counts it among those that go, and returns the BuildHook.
+func (r *Runner) startBuild(call BuildCall) func(ctx context.Context, call BuildCall) (runner.BuildResult, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.Builds = append(r.Builds, call)
+	if r.buildNow++; r.buildNow > r.BuildPeak {
+		r.BuildPeak = r.buildNow
+	}
+	return r.BuildHook
+}
+
+func (r *Runner) endBuild() {
+	r.mu.Lock()
+	r.buildNow--
+	r.mu.Unlock()
+}
+
+// build is the default build: the real checker of the Containerfile and, when it passes, the image, named by the exam and a hash of the
+// context, with a cached answer for a context that was built already (unless the request is a rebuild).
+func (r *Runner) build(req runner.BuildRequest, files map[string]string, raw []byte, onLog func(text string)) (runner.BuildResult, error) {
 	if req.Image != "" && !r.Images[req.Image] {
 		return runner.BuildResult{}, fmt.Errorf("%w: %q", runner.ErrNotApproved, req.Image)
 	}
@@ -574,6 +582,12 @@ func (r *Runner) BuildImage(ctx context.Context, req runner.BuildRequest, buildC
 		say(result.Message + "\n")
 		return result, nil
 	}
+	r.made(&result, req, raw, say)
+	return result, nil
+}
+
+// made gives a build that passed its image, or the one the runner has made of the same context already.
+func (r *Runner) made(result *runner.BuildResult, req runner.BuildRequest, raw []byte, say func(text string)) {
 	sum := sha256.Sum256(append([]byte(BaseDigest), raw...))
 	result.Hash = hex.EncodeToString(sum[:8])
 	result.Tag = runner.BuiltReference(req.Exam, result.Hash)
@@ -590,7 +604,6 @@ func (r *Runner) BuildImage(ctx context.Context, req runner.BuildRequest, buildC
 	}
 	r.Built[name] = req.Exam
 	result.OK = true
-	return result, nil
 }
 
 // readFiles reads a tar archive into name -> content.

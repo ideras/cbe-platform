@@ -295,123 +295,166 @@ func (f *Fake) run(account string, env []string, name string, args []string) (st
 	if f.Missing[name] {
 		return "", fmt.Errorf("%s: not found", name)
 	}
-	switch name {
-	case "useradd":
-		return "", f.useradd(args)
-	case "groupadd":
-		return "", f.groupadd(args)
-	case "usermod":
-		return "", f.usermod(args)
-	case "loginctl":
-		return f.loginctl(args)
-	case "systemctl":
-		return f.systemctl(account, args)
-	case "mkfs.xfs":
-		target := args[len(args)-1]
-		if n, ok := f.nodes[target]; !ok || n.dir {
-			return "", fmt.Errorf("mkfs.xfs: cannot open %s", target)
-		}
-		f.formatted[target] = "xfs"
-		return "", nil
-	case "blkid":
-		target := args[len(args)-1]
-		wanted := args[len(args)-2]
-		if wanted == "UUID" {
-			return "uuid-of-" + path.Base(target) + "\n", nil
-		}
-		if t := f.formatted[target]; t != "" {
-			return t + "\n", nil
-		}
-		return "", errors.New("blkid: no signature")
-	case "truncate":
-		size, err := strconv.ParseInt(strings.TrimRight(args[1], "MGT"), 10, 64)
-		if err != nil {
-			return "", err
-		}
-		unit := map[byte]int64{'M': 1 << 20, 'G': 1 << 30, 'T': 1 << 40}[args[1][len(args[1])-1]]
-		if n, ok := f.nodes[args[2]]; ok {
-			n.size = size * unit
-			return "", nil
-		}
-		return "", fmt.Errorf("truncate: %s: no such file", args[2])
-	case "touch":
-		f.ensureDirs(path.Dir(args[0]))
-		if _, ok := f.nodes[args[0]]; !ok {
-			f.nodes[args[0]] = &node{mode: 0o644}
-		}
-		return "", nil
-	case "chattr":
-		return "", nil
-	case "stat":
-		return f.fsType(args[len(args)-1]) + "\n", nil
-	case "mount":
-		return "", f.mount(args)
-	case "umount":
-		for i, m := range f.mounts {
-			if m.target == args[len(args)-1] {
-				f.mounts = append(f.mounts[:i], f.mounts[i+1:]...)
-				return "", nil
-			}
-		}
-		return "", errors.New("umount: not mounted")
-	case "pkill":
-		for name := range f.busy {
-			if len(args) == 3 && args[2] == name {
-				delete(f.busy, name)
-				return "", nil
-			}
-		}
-		return "", errors.New("pkill: exit status 1")
-	case "userdel":
-		name := args[len(args)-1]
-		u, ok := f.users[name]
-		if !ok {
-			return "", fmt.Errorf("userdel: user '%s' does not exist", name)
-		}
-		if f.busy[name] {
-			return "", fmt.Errorf("userdel: user %s is currently used by process 2708: exit status 8", name)
-		}
-		delete(f.users, name)
-		delete(f.groups, name)
-		for _, members := range f.members {
-			delete(members, name)
-		}
-		if len(args) > 1 && args[0] == "--remove" {
-			f.RemoveAll(u.Home)
-		}
-		return "", nil
-	case "groupdel":
-		if _, ok := f.groups[args[0]]; !ok {
-			return "", fmt.Errorf("groupdel: group '%s' does not exist", args[0])
-		}
-		delete(f.groups, args[0])
-		delete(f.members, args[0])
-		return "", nil
-	case "podman":
-		if len(args) > 0 && (args[0] == "ps") {
-			return f.Containers, nil
-		}
-		if len(args) > 0 && args[0] == "rm" {
-			f.Containers = ""
-			return "", nil
-		}
-		return "podman version 4.9.3\n", nil
-	case "id":
-		if len(args) == 2 && args[0] == "-nG" {
-			if _, ok := f.users[args[1]]; !ok {
-				return "", fmt.Errorf("id: '%s': no such user", args[1])
-			}
-			names := []string{args[1]}
-			for group, members := range f.members {
-				if members[args[1]] {
-					names = append(names, group)
-				}
-			}
-			sort.Strings(names[1:])
-			return strings.Join(names, " ") + "\n", nil
+	program, simulated := programs[name]
+	if !simulated {
+		return "", fmt.Errorf("fake: %s is not simulated", name)
+	}
+	return program(f, account, args)
+}
+
+// programs are the programs the fake simulates, by name: each is given the account it is run as ("" for root) and its arguments.
+var programs = map[string]func(f *Fake, account string, args []string) (string, error){
+	"useradd":   func(f *Fake, _ string, args []string) (string, error) { return "", f.useradd(args) },
+	"groupadd":  func(f *Fake, _ string, args []string) (string, error) { return "", f.groupadd(args) },
+	"usermod":   func(f *Fake, _ string, args []string) (string, error) { return "", f.usermod(args) },
+	"loginctl":  func(f *Fake, _ string, args []string) (string, error) { return f.loginctl(args) },
+	"systemctl": (*Fake).systemctl,
+	"mkfs.xfs":  func(f *Fake, _ string, args []string) (string, error) { return "", f.mkfs(args) },
+	"blkid":     func(f *Fake, _ string, args []string) (string, error) { return f.blkid(args) },
+	"truncate":  func(f *Fake, _ string, args []string) (string, error) { return "", f.truncate(args) },
+	"touch":     func(f *Fake, _ string, args []string) (string, error) { f.touch(args); return "", nil },
+	"chattr":    func(*Fake, string, []string) (string, error) { return "", nil },
+	"stat":      func(f *Fake, _ string, args []string) (string, error) { return f.fsType(args[len(args)-1]) + "\n", nil },
+	"mount":     func(f *Fake, _ string, args []string) (string, error) { return "", f.mount(args) },
+	"umount":    func(f *Fake, _ string, args []string) (string, error) { return "", f.umount(args) },
+	"pkill":     func(f *Fake, _ string, args []string) (string, error) { return "", f.pkill(args) },
+	"userdel":   func(f *Fake, _ string, args []string) (string, error) { return "", f.userdel(args) },
+	"groupdel":  func(f *Fake, _ string, args []string) (string, error) { return "", f.groupdel(args) },
+	"podman":    func(f *Fake, _ string, args []string) (string, error) { return f.podman(args), nil },
+	"id":        func(f *Fake, _ string, args []string) (string, error) { return f.id(args) },
+}
+
+// id simulates only id -nG ACCOUNT: the account's groups.
+func (f *Fake) id(args []string) (string, error) {
+	if len(args) == 2 && args[0] == "-nG" {
+		return f.groupsOf(args[1])
+	}
+	return "", errors.New("fake: id is not simulated")
+}
+
+// mkfs makes the file the last argument names an XFS filesystem.
+func (f *Fake) mkfs(args []string) error {
+	target := args[len(args)-1]
+	if n, ok := f.nodes[target]; !ok || n.dir {
+		return fmt.Errorf("mkfs.xfs: cannot open %s", target)
+	}
+	f.formatted[target] = "xfs"
+	return nil
+}
+
+// blkid says a file's UUID, or the type of filesystem it was made.
+func (f *Fake) blkid(args []string) (string, error) {
+	target := args[len(args)-1]
+	wanted := args[len(args)-2]
+	if wanted == "UUID" {
+		return "uuid-of-" + path.Base(target) + "\n", nil
+	}
+	if t := f.formatted[target]; t != "" {
+		return t + "\n", nil
+	}
+	return "", errors.New("blkid: no signature")
+}
+
+// truncate gives a file its size: truncate -s SIZE FILE, the size in M, G or T.
+func (f *Fake) truncate(args []string) error {
+	size, err := strconv.ParseInt(strings.TrimRight(args[1], "MGT"), 10, 64)
+	if err != nil {
+		return err
+	}
+	unit := map[byte]int64{'M': 1 << 20, 'G': 1 << 30, 'T': 1 << 40}[args[1][len(args[1])-1]]
+	if n, ok := f.nodes[args[2]]; ok {
+		n.size = size * unit
+		return nil
+	}
+	return fmt.Errorf("truncate: %s: no such file", args[2])
+}
+
+// touch makes an empty file, with its folders, when there is none.
+func (f *Fake) touch(args []string) {
+	f.ensureDirs(path.Dir(args[0]))
+	if _, ok := f.nodes[args[0]]; !ok {
+		f.nodes[args[0]] = &node{mode: 0o644}
+	}
+}
+
+// umount takes away what is mounted on the folder the last argument names.
+func (f *Fake) umount(args []string) error {
+	for i, m := range f.mounts {
+		if m.target == args[len(args)-1] {
+			f.mounts = append(f.mounts[:i], f.mounts[i+1:]...)
+			return nil
 		}
 	}
-	return "", fmt.Errorf("fake: %s is not simulated", name)
+	return errors.New("umount: not mounted")
+}
+
+// pkill ends the processes of an account: pkill -U ACCOUNT ... with the account last.
+func (f *Fake) pkill(args []string) error {
+	for name := range f.busy {
+		if len(args) == 3 && args[2] == name {
+			delete(f.busy, name)
+			return nil
+		}
+	}
+	return errors.New("pkill: exit status 1")
+}
+
+// userdel deletes an account, from its groups too, and with --remove its home folder.
+func (f *Fake) userdel(args []string) error {
+	name := args[len(args)-1]
+	u, ok := f.users[name]
+	if !ok {
+		return fmt.Errorf("userdel: user '%s' does not exist", name)
+	}
+	if f.busy[name] {
+		return fmt.Errorf("userdel: user %s is currently used by process 2708: exit status 8", name)
+	}
+	delete(f.users, name)
+	delete(f.groups, name)
+	for _, members := range f.members {
+		delete(members, name)
+	}
+	if len(args) > 1 && args[0] == "--remove" {
+		f.RemoveAll(u.Home)
+	}
+	return nil
+}
+
+// groupdel deletes a group.
+func (f *Fake) groupdel(args []string) error {
+	if _, ok := f.groups[args[0]]; !ok {
+		return fmt.Errorf("groupdel: group '%s' does not exist", args[0])
+	}
+	delete(f.groups, args[0])
+	delete(f.members, args[0])
+	return nil
+}
+
+// podman lists the containers that run (ps), removes them (rm), or says its version.
+func (f *Fake) podman(args []string) string {
+	if len(args) > 0 && (args[0] == "ps") {
+		return f.Containers
+	}
+	if len(args) > 0 && args[0] == "rm" {
+		f.Containers = ""
+		return ""
+	}
+	return "podman version 4.9.3\n"
+}
+
+// groupsOf is what id -nG says of an account: its own group, then the groups it is in.
+func (f *Fake) groupsOf(account string) (string, error) {
+	if _, ok := f.users[account]; !ok {
+		return "", fmt.Errorf("id: '%s': no such user", account)
+	}
+	names := []string{account}
+	for group, members := range f.members {
+		if members[account] {
+			names = append(names, group)
+		}
+	}
+	sort.Strings(names[1:])
+	return strings.Join(names, " ") + "\n", nil
 }
 
 func (f *Fake) useradd(args []string) error {
@@ -524,63 +567,84 @@ func (f *Fake) systemctl(account string, args []string) (string, error) {
 	case "daemon-reload", "restart-nothing":
 		return "", nil
 	case "link":
-		target := args[1]
-		dir := "/etc/systemd/system"
-		if scope != "" {
-			dir = f.users[account].Home + "/.config/systemd/user"
-			f.ensureDirs(dir)
-		}
-		link := dir + "/" + path.Base(target)
-		if _, ok := f.nodes[link]; ok {
-			return "", nil
-		}
-		f.nodes[link] = &node{link: target, mode: 0o777}
+		f.linkUnit(account, scope, args[1])
 		return "", nil
 	case "enable":
-		f.enabled[scope+unit] = true
-		for _, arg := range args[1 : len(args)-1] {
-			if arg == "--now" {
-				f.active[scope+unit] = true
-				if unit == "podman.socket" && scope != "" {
-					u := f.users[account]
-					f.Install(fmt.Sprintf("/run/user/%d/podman/podman.sock", u.UID), "", 0o660)
-				}
-			}
-		}
+		f.enable(account, scope, unit, args[1:len(args)-1])
 		return "", nil
 	case "disable":
 		delete(f.enabled, scope+unit)
 		return "", nil
 	case "start", "restart":
-		f.active[scope+unit] = true
-		if strings.HasPrefix(unit, "user@") {
-			uid, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(unit, "user@"), ".service"))
-			f.controllers(uid)
-		}
+		f.start(scope, unit)
 		return "", nil
 	case "stop":
-		delete(f.active, scope+unit)
-		if strings.HasPrefix(unit, "user@") {
-			uid, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(unit, "user@"), ".service"))
-			for name, u := range f.users {
-				if u.UID == uid {
-					delete(f.busy, name)
-				}
-			}
-		}
+		f.stop(scope, unit)
 		return "", nil
 	case "is-active":
-		if f.active[scope+unit] {
-			return "active\n", nil
-		}
-		return "inactive\n", errors.New("inactive")
+		return answer(f.active[scope+unit], "active", "inactive")
 	case "is-enabled":
-		if f.enabled[scope+unit] {
-			return "enabled\n", nil
-		}
-		return "disabled\n", errors.New("disabled")
+		return answer(f.enabled[scope+unit], "enabled", "disabled")
 	}
 	return "", fmt.Errorf("fake: systemctl %v is not simulated", args)
+}
+
+// linkUnit links a unit's file into the folder of the system's units, or of the account's (a user unit), unless it is linked there already.
+func (f *Fake) linkUnit(account, scope, target string) {
+	dir := "/etc/systemd/system"
+	if scope != "" {
+		dir = f.users[account].Home + "/.config/systemd/user"
+		f.ensureDirs(dir)
+	}
+	link := dir + "/" + path.Base(target)
+	if _, ok := f.nodes[link]; ok {
+		return
+	}
+	f.nodes[link] = &node{link: target, mode: 0o777}
+}
+
+// enable enables a unit and, with --now, starts it: a user's podman.socket makes the account's socket.
+func (f *Fake) enable(account, scope, unit string, options []string) {
+	f.enabled[scope+unit] = true
+	for _, option := range options {
+		if option == "--now" {
+			f.active[scope+unit] = true
+			if unit == "podman.socket" && scope != "" {
+				u := f.users[account]
+				f.Install(fmt.Sprintf("/run/user/%d/podman/podman.sock", u.UID), "", 0o660)
+			}
+		}
+	}
+}
+
+// start starts a unit: a user manager (user@UID.service) gets its control groups.
+func (f *Fake) start(scope, unit string) {
+	f.active[scope+unit] = true
+	if strings.HasPrefix(unit, "user@") {
+		uid, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(unit, "user@"), ".service"))
+		f.controllers(uid)
+	}
+}
+
+// stop stops a unit: a user manager's account then has no process running.
+func (f *Fake) stop(scope, unit string) {
+	delete(f.active, scope+unit)
+	if strings.HasPrefix(unit, "user@") {
+		uid, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(unit, "user@"), ".service"))
+		for name, u := range f.users {
+			if u.UID == uid {
+				delete(f.busy, name)
+			}
+		}
+	}
+}
+
+// answer is what systemctl is-active and is-enabled say: the state, and an error when it is not the first one.
+func answer(yes bool, on, off string) (string, error) {
+	if yes {
+		return on + "\n", nil
+	}
+	return off + "\n", errors.New(off)
 }
 
 func (f *Fake) mount(args []string) error {
