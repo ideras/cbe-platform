@@ -84,64 +84,15 @@ func imageInstall(args []string, env Env) int {
 		fmt.Fprintf(env.Stderr, "error: %q is not the name of a course image: lower case words joined by / . _ or - (cbe/cpp20, nn-2026), with no tag\n", name)
 		return 2
 	}
-	c, err := serverForImages(env)
+	in, err := newCourseInstall(env, name, *replace, *test, *restart)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "error: %v\n", err)
 		return 1
 	}
-	l := c.L
-	settings, cfg, err := readRunnerSettings(env, l)
+	options, checks, err := in.options(dir, *agent, *test)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "error: %v\n", err)
 		return 1
-	}
-	images, _ := settings["images"].(map[string]any)
-	if images == nil {
-		images = map[string]any{}
-	}
-	reference := courseRepository + name + ":latest"
-	previous, installed := images[name].(string)
-	if installed && !*replace {
-		fmt.Fprintf(env.Stderr, "error: %s is approved already (%s): --replace builds it again, and the workspaces created from then on use the new image\n", name, previous)
-		return 1
-	}
-	changed := !installed || previous != reference
-	if *test && changed && !*restart {
-		fmt.Fprintf(env.Stderr, "error: --test tries %s in a workspace, and the runner makes workspaces only of the names it approved when it started: add --restart, which makes it read the new name\n", name)
-		return 1
-	}
-	podman, err := runnerPodman(env, l)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "error: %v\n", err)
-		return 1
-	}
-	// Building an image for a class is the administrator's own act: custom_base is about what an exam brings, so it does not apply; base_registries does.
-	cfg.CustomBase = true
-	folder, _, err := imagecheck.Locate(dir)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "error: %v\n", err)
-		return 1
-	}
-	// The course's own checks are read now: a mistake in them is said before a build of many minutes, not after.
-	var checks []imagetest.Check
-	if *test {
-		if checks, _, err = imagetest.ReadChecks(folder); err != nil {
-			fmt.Fprintf(env.Stderr, "error: %v\n", err)
-			return 1
-		}
-	}
-	file, from, err := agentFor(env, *agent, cfg.AgentBinary, l.RunnerConfig())
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "error: %v\n", err)
-		return 1
-	}
-	options := imagecheck.Options{
-		Dir: dir, Agent: file, AgentFrom: from, Config: &cfg, Podman: podman, Out: env.Stdout, Readable: true, Epoch: epochFromEnvironment(),
-		Name: courseRepository + name, Labels: map[string]string{courseLabel: name},
-	}
-	options.Release, options.ReleaseOf = releaseHere(env, l.Install)
-	if _, err := os.Stat(runner.HostCABundle()); err == nil {
-		options.CABundle = runner.HostCABundle()
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -154,43 +105,135 @@ func imageInstall(args []string, env Env) int {
 		fmt.Fprintf(env.Stdout, "\nNOT INSTALLED: %s\n", result.Problem)
 		return 1
 	}
-
-	if changed {
-		images[name] = reference
-		settings["images"] = images
-		out, err := json.MarshalIndent(settings, "", "  ")
-		if err != nil {
-			fmt.Fprintf(env.Stderr, "error: %v\n", err)
-			return 1
-		}
-		if err := env.Sys.WriteFile(l.RunnerConfig(), append(out, '\n'), 0o644); err != nil {
-			fmt.Fprintf(env.Stderr, "error: the image is built (%s), and the runner's settings could not be written: %v\n", reference, err)
-			return 1
-		}
+	if err := in.approve(); err != nil {
+		fmt.Fprintf(env.Stderr, "error: %v\n", err)
+		return 1
 	}
-	fmt.Fprintf(env.Stdout, "\nInstalled %s: %s (image %s).\n", name, reference, result.ImageID)
-	if installed && previous != reference {
-		fmt.Fprintf(env.Stdout, "It was %s before.\n", previous)
-	}
-	switch {
-	case !changed:
-		fmt.Fprintf(env.Stdout, "The runner uses the new image for the workspaces created from now on; no restart is needed. Students already working keep the container they have.\n")
-	case !*restart:
-		// --test was refused before the build: the runner could not make a workspace of the new name.
-		fmt.Fprintf(env.Stdout, "The runner reads its settings when it starts: run `cbe-portalctl restart` when no class is working (or say --restart next time), and exams can say `image: %s`.\n", name)
-		return 0
-	default:
-		if err := Restart(c, false); err != nil {
-			fmt.Fprintf(env.Stderr, "error: the image is installed, and the runner was not restarted: %v\n(run `cbe-portalctl restart` when it can be)\n", err)
-			return 1
-		}
-		fmt.Fprintf(env.Stdout, "The runner was restarted: exams can say `image: %s`.\n", name)
+	if code, done := in.announce(result.ImageID, *restart); done {
+		return code
 	}
 	if !*test {
 		return 0
 	}
 	fmt.Fprintln(env.Stdout)
-	return testImage(ctx, env, cfg, name, checks)
+	return testImage(ctx, env, in.cfg, name, checks)
+}
+
+// courseInstall is one image install: the image's name, and the runner's settings it is to be approved in.
+type courseInstall struct {
+	env       Env
+	c         *Ctx
+	name      string
+	settings  map[string]any
+	cfg       runner.Config
+	images    map[string]any
+	reference string
+	// previous is what the name was approved as, when it was (installed); changed says the settings are to name another image.
+	previous           string
+	installed, changed bool
+}
+
+// newCourseInstall reads the runner's settings, and says whether the name can be installed as it was asked.
+func newCourseInstall(env Env, name string, replace, test, restart bool) (*courseInstall, error) {
+	c, err := serverForImages(env)
+	if err != nil {
+		return nil, err
+	}
+	settings, cfg, err := readRunnerSettings(env, c.L)
+	if err != nil {
+		return nil, err
+	}
+	in := &courseInstall{env: env, c: c, name: name, settings: settings, cfg: cfg, reference: courseRepository + name + ":latest"}
+	in.images, _ = settings["images"].(map[string]any)
+	if in.images == nil {
+		in.images = map[string]any{}
+	}
+	in.previous, in.installed = in.images[name].(string)
+	if in.installed && !replace {
+		return nil, fmt.Errorf("%s is approved already (%s): --replace builds it again, and the workspaces created from then on use the new image", name, in.previous)
+	}
+	in.changed = !in.installed || in.previous != in.reference
+	if test && in.changed && !restart {
+		return nil, fmt.Errorf("--test tries %s in a workspace, and the runner makes workspaces only of the names it approved when it started: add --restart, which makes it read the new name", name)
+	}
+	return in, nil
+}
+
+// options are how the image is built and checked; checks are the course's own, read now when the image is to be tested: a mistake in them
+// is said before a build of many minutes, not after.
+func (in *courseInstall) options(dir, agent string, test bool) (imagecheck.Options, []imagetest.Check, error) {
+	l := in.c.L
+	podman, err := runnerPodman(in.env, l)
+	if err != nil {
+		return imagecheck.Options{}, nil, err
+	}
+	// Building an image for a class is the administrator's own act: custom_base is about what an exam brings, so it does not apply; base_registries does.
+	in.cfg.CustomBase = true
+	folder, _, err := imagecheck.Locate(dir)
+	if err != nil {
+		return imagecheck.Options{}, nil, err
+	}
+	var checks []imagetest.Check
+	if test {
+		if checks, _, err = imagetest.ReadChecks(folder); err != nil {
+			return imagecheck.Options{}, nil, err
+		}
+	}
+	file, from, err := agentFor(in.env, agent, in.cfg.AgentBinary, l.RunnerConfig())
+	if err != nil {
+		return imagecheck.Options{}, nil, err
+	}
+	options := imagecheck.Options{
+		Dir: dir, Agent: file, AgentFrom: from, Config: &in.cfg, Podman: podman, Out: in.env.Stdout, Readable: true, Epoch: epochFromEnvironment(),
+		Name: courseRepository + in.name, Labels: map[string]string{courseLabel: in.name},
+	}
+	options.Release, options.ReleaseOf = releaseHere(in.env, l.Install)
+	if _, err := os.Stat(runner.HostCABundle()); err == nil {
+		options.CABundle = runner.HostCABundle()
+	}
+	return options, checks, nil
+}
+
+// approve writes the name into the runner's settings, when they are to name another image.
+func (in *courseInstall) approve() error {
+	if !in.changed {
+		return nil
+	}
+	in.images[in.name] = in.reference
+	in.settings["images"] = in.images
+	out, err := json.MarshalIndent(in.settings, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := in.env.Sys.WriteFile(in.c.L.RunnerConfig(), append(out, '\n'), 0o644); err != nil {
+		return fmt.Errorf("the image is built (%s), and the runner's settings could not be written: %v", in.reference, err)
+	}
+	return nil
+}
+
+// announce says what was installed and, when the runner must read the new name, restarts it if it was asked to. done says the command ends
+// here, with code.
+func (in *courseInstall) announce(imageID string, restart bool) (code int, done bool) {
+	env := in.env
+	fmt.Fprintf(env.Stdout, "\nInstalled %s: %s (image %s).\n", in.name, in.reference, imageID)
+	if in.installed && in.previous != in.reference {
+		fmt.Fprintf(env.Stdout, "It was %s before.\n", in.previous)
+	}
+	switch {
+	case !in.changed:
+		fmt.Fprintf(env.Stdout, "The runner uses the new image for the workspaces created from now on; no restart is needed. Students already working keep the container they have.\n")
+	case !restart:
+		// --test was refused before the build: the runner could not make a workspace of the new name.
+		fmt.Fprintf(env.Stdout, "The runner reads its settings when it starts: run `cbe-portalctl restart` when no class is working (or say --restart next time), and exams can say `image: %s`.\n", in.name)
+		return 0, true
+	default:
+		if err := Restart(in.c, false); err != nil {
+			fmt.Fprintf(env.Stderr, "error: the image is installed, and the runner was not restarted: %v\n(run `cbe-portalctl restart` when it can be)\n", err)
+			return 1, true
+		}
+		fmt.Fprintf(env.Stdout, "The runner was restarted: exams can say `image: %s`.\n", in.name)
+	}
+	return 0, false
 }
 
 func imageList(args []string, env Env) int {
@@ -228,17 +271,9 @@ func imageList(args []string, env Env) int {
 	missing := 0
 	for _, name := range names {
 		reference := cfg.Images[name]
-		var out bytes.Buffer
-		state := "present"
-		err := podman(context.Background(), []string{"image", "inspect", "--format", `{{.Id}} {{index .Labels "` + courseLabel + `"}}`, reference}, &out, &bytes.Buffer{})
-		fields := strings.Fields(out.String())
-		switch {
-		case err != nil || len(fields) == 0:
-			state, missing = "MISSING: the container runtime does not have it", missing+1
-		case len(fields) > 1 && fields[1] == name:
-			state = "present, installed by image install (" + shortID(fields[0]) + ")"
-		default:
-			state = "present (" + shortID(fields[0]) + ")"
+		state, present := imageState(podman, name, reference)
+		if !present {
+			missing++
 		}
 		fmt.Fprintf(env.Stdout, "%-*s  %s  %s\n", width, name, reference, state)
 	}
@@ -246,6 +281,21 @@ func imageList(args []string, env Env) int {
 		return 1
 	}
 	return 0
+}
+
+// imageState is what the runner's runtime has of an approved name's image, and whether it has it.
+func imageState(podman imagecheck.Podman, name, reference string) (string, bool) {
+	var out bytes.Buffer
+	err := podman(context.Background(), []string{"image", "inspect", "--format", `{{.Id}} {{index .Labels "` + courseLabel + `"}}`, reference}, &out, &bytes.Buffer{})
+	fields := strings.Fields(out.String())
+	switch {
+	case err != nil || len(fields) == 0:
+		return "MISSING: the container runtime does not have it", false
+	case len(fields) > 1 && fields[1] == name:
+		return "present, installed by image install (" + shortID(fields[0]) + ")", true
+	default:
+		return "present (" + shortID(fields[0]) + ")", true
+	}
 }
 
 func shortID(id string) string {

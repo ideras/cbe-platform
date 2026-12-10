@@ -68,26 +68,12 @@ func imageCheck(args []string, env Env) int {
 	}
 	// A server is installed here when its runner's settings are: they decide, unless others are named, and its agent is the one images get.
 	saved := filepath.Join(install, "etc", "runner.json")
-	configPath := *runnerConfig
-	if configPath == "" && fileExists(saved) {
-		configPath = saved
+	cfg, serverAgent, err := settingsHere(saved, *runnerConfig)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "error: %v\n", err)
+		return 1
 	}
-	if configPath != "" {
-		cfg, err := runner.LoadConfig(configPath)
-		if err != nil {
-			fmt.Fprintf(env.Stderr, "error: the runner's settings %s: %v\n", configPath, err)
-			return 1
-		}
-		options.Config = &cfg
-	}
-	serverAgent := ""
-	if configPath == saved && options.Config != nil {
-		serverAgent = options.Config.AgentBinary
-	} else if fileExists(saved) {
-		if cfg, err := runner.LoadConfig(saved); err == nil {
-			serverAgent = cfg.AgentBinary
-		}
-	}
+	options.Config = cfg
 	file, from, err := agentFor(env, *agent, serverAgent, saved)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "error: %v\n", err)
@@ -103,6 +89,37 @@ func imageCheck(args []string, env Env) int {
 		fmt.Fprintf(env.Stderr, "error: %v\n", err)
 		return 1
 	}
+	return sayChecked(env, result, *reproducible)
+}
+
+// settingsHere are the runner's settings the check applies (those named, else the server's when one is installed here, else none), and
+// the agent of the server installed here.
+func settingsHere(saved, named string) (*runner.Config, string, error) {
+	var settings *runner.Config
+	configPath := named
+	if configPath == "" && fileExists(saved) {
+		configPath = saved
+	}
+	if configPath != "" {
+		cfg, err := runner.LoadConfig(configPath)
+		if err != nil {
+			return nil, "", fmt.Errorf("the runner's settings %s: %v", configPath, err)
+		}
+		settings = &cfg
+	}
+	serverAgent := ""
+	if configPath == saved && settings != nil {
+		serverAgent = settings.AgentBinary
+	} else if fileExists(saved) {
+		if cfg, err := runner.LoadConfig(saved); err == nil {
+			serverAgent = cfg.AgentBinary
+		}
+	}
+	return settings, serverAgent, nil
+}
+
+// sayChecked says what the check found: whether the image is accepted, and whether it is reproducible when that was asked.
+func sayChecked(env Env, result imagecheck.Result, reproducible bool) int {
 	if !result.OK {
 		fmt.Fprintf(env.Stdout, "\nNOT ACCEPTED: %s\n", result.Problem)
 		return 1
@@ -112,7 +129,7 @@ func imageCheck(args []string, env Env) int {
 		return 1
 	}
 	fmt.Fprintf(env.Stdout, "\nOK: the image keeps the contract of a workspace image, and the server will accept it.\n")
-	if *reproducible {
+	if reproducible {
 		fmt.Fprintf(env.Stdout, "It is reproducible: the same files built again from nothing give the same image.\n")
 	}
 	if result.Image != "" {
