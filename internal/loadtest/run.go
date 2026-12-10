@@ -91,206 +91,290 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	if len(cfg.Accounts) == 0 {
 		return nil, fmt.Errorf("no students")
 	}
-	rec := NewRecorder()
-	result := &Result{Students: len(cfg.Accounts), Started: time.Now()}
-	start := make(chan struct{})
-	storms := make([]chan struct{}, len(cfg.Storms))
-	for i := range storms {
-		storms[i] = make(chan struct{})
-	}
-	var ready, done sync.WaitGroup
-	var readyCount int
-	var countMu sync.Mutex
-	stop, endWork := context.WithCancel(ctx)
+	r := newClassRun(&cfg)
+	working, endWork := context.WithCancel(ctx)
 	defer endWork()
-	finish, endFinish := context.WithCancel(ctx)
+	finishing, endFinish := context.WithCancel(ctx)
 	defer endFinish()
-
-	// The machine, from the first login on (the times are made relative to the steady state's start at the end).
-	type reading struct {
-		at     time.Time
-		values map[string]float64
+	r.working, r.finishing = working, finishing
+	go r.sample()
+	for i, account := range cfg.Accounts {
+		r.ready.Add(1)
+		r.done.Add(1)
+		s := newStudent(&cfg, r.rec, account, cfg.Seed+int64(i)*7919)
+		login := time.Duration(float64(cfg.Ramp) * float64(i) / float64(len(cfg.Accounts)))
+		go r.take(ctx, s, login)
 	}
-	var readings []reading
-	var seriesMu sync.Mutex
-	samplerDone := make(chan struct{})
-	samplerStop := make(chan struct{})
-	go func() {
-		defer close(samplerDone)
-		if cfg.Sample == nil {
+	r.waitReady(ctx)
+	steady := r.steadyState(ctx)
+	endWork()
+	r.finish(endFinish)
+	return r.results(steady), nil
+}
+
+// classRun is a load test as it goes: the class, the moments the students wait for, and the machine's readings.
+type classRun struct {
+	cfg    *Config
+	rec    *Recorder
+	result *Result
+	start  chan struct{}   // closed when the steady state starts
+	storms []chan struct{} // each closed at its moment
+
+	ready, done sync.WaitGroup
+	countMu     sync.Mutex
+	readyCount  int
+	// working ends with the steady state; finishing, when the students who have not submitted are given up on.
+	working, finishing context.Context
+
+	seriesMu                 sync.Mutex
+	readings                 []reading
+	samplerStop, samplerDone chan struct{}
+}
+
+// reading is one reading of the machine, at the time it was taken.
+type reading struct {
+	at     time.Time
+	values map[string]float64
+}
+
+func newClassRun(cfg *Config) *classRun {
+	r := &classRun{cfg: cfg, rec: NewRecorder(), result: &Result{Students: len(cfg.Accounts), Started: time.Now()}, start: make(chan struct{}),
+		storms: make([]chan struct{}, len(cfg.Storms)), samplerStop: make(chan struct{}), samplerDone: make(chan struct{})}
+	for i := range r.storms {
+		r.storms[i] = make(chan struct{})
+	}
+	return r
+}
+
+// sample reads the machine from the first login on, until the students are done (the times are made relative to the steady state's start
+// at the end).
+func (r *classRun) sample() {
+	defer close(r.samplerDone)
+	if r.cfg.Sample == nil {
+		return
+	}
+	ticker := time.NewTicker(r.cfg.SampleEvery)
+	defer ticker.Stop()
+	for {
+		values := r.cfg.Sample()
+		r.seriesMu.Lock()
+		r.readings = append(r.readings, reading{at: time.Now(), values: values})
+		r.seriesMu.Unlock()
+		select {
+		case <-ticker.C:
+		case <-r.samplerStop:
 			return
 		}
-		ticker := time.NewTicker(cfg.SampleEvery)
-		defer ticker.Stop()
-		for {
-			values := cfg.Sample()
-			seriesMu.Lock()
-			readings = append(readings, reading{at: time.Now(), values: values})
-			seriesMu.Unlock()
-			select {
-			case <-ticker.C:
-			case <-samplerStop:
-				return
-			}
-		}
-	}()
-
-	for i, account := range cfg.Accounts {
-		ready.Add(1)
-		done.Add(1)
-		s := newStudent(&cfg, rec, account, cfg.Seed+int64(i)*7919)
-		login := time.Duration(float64(cfg.Ramp) * float64(i) / float64(len(cfg.Accounts)))
-		go func() {
-			defer done.Done()
-			counted := false
-			markReady := func(ok bool) {
-				if counted {
-					return
-				}
-				counted = true
-				if ok {
-					countMu.Lock()
-					readyCount++
-					countMu.Unlock()
-				}
-				ready.Done()
-			}
-			defer markReady(false)
-			if !s.sleep(ctx, login) {
-				return
-			}
-			if err := s.login(ctx); err != nil {
-				cfg.Logf("%s: %v", s.account, err)
-				return
-			}
-			heartbeats, endHeartbeats := context.WithCancel(ctx)
-			defer endHeartbeats()
-			go s.heartbeats(heartbeats)
-			if err := s.dial(ctx); err != nil {
-				rec.Add("connect", 0, failure(err))
-				cfg.Logf("%s: %v", s.account, err)
-				return
-			}
-			defer s.close()
-			if err := s.ready(ctx, cfg.ReadyWait); err != nil {
-				cfg.Logf("%s: %v", s.account, err)
-				return
-			}
-			if err := s.discover(ctx); err != nil {
-				cfg.Logf("%s: %v", s.account, err)
-				return
-			}
-			markReady(true)
-			select {
-			case <-start:
-			case <-ctx.Done():
-				return
-			}
-			go s.typist(stop, s.rnd.Int63())
-			next := 0
-			for stop.Err() == nil {
-				if _, closed := s.connection(); closed != nil {
-					select {
-					case <-closed:
-						if !s.reconnect(stop) {
-							rec.Event("student lost for good")
-							return
-						}
-					default:
-					}
-				}
-				// A storm everyone answers at once, otherwise a stretch of work.
-				if next < len(storms) {
-					select {
-					case <-storms[next]:
-						next++
-						if err := s.touchEverything(stop); err == nil {
-							_ = s.make(stop, OpStorm, "make")
-						}
-						continue
-					default:
-					}
-				}
-				if err := s.cycle(stop); err != nil && stop.Err() == nil {
-					rec.Event("a stretch of work failed: " + failure(err))
-				}
-				wait := time.NewTimer(s.between(cfg.ThinkMin, cfg.ThinkMax))
-				if next < len(storms) {
-					select {
-					case <-wait.C:
-					case <-storms[next]:
-						wait.Stop()
-					case <-stop.Done():
-					}
-				} else {
-					select {
-					case <-wait.C:
-					case <-stop.Done():
-					}
-				}
-			}
-			// The end of the exam: everyone submits, which takes a snapshot of /work for each of them.
-			if _, err := s.timed(finish, OpSubmit, "submit", nil); err != nil {
-				cfg.Logf("%s: submit: %v", s.account, err)
-			}
-		}()
 	}
+}
 
-	cfg.Logf("%d students are logging in over %v", len(cfg.Accounts), cfg.Ramp)
+// take is one student's exam: logging in after a while, getting the workspace up, working until the steady state ends, and submitting.
+func (r *classRun) take(ctx context.Context, s *student, login time.Duration) {
+	defer r.done.Done()
+	counted := false
+	defer r.markReady(&counted, false)
+	if !s.sleep(ctx, login) {
+		return
+	}
+	if err := s.login(ctx); err != nil {
+		r.cfg.Logf("%s: %v", s.account, err)
+		return
+	}
+	heartbeats, endHeartbeats := context.WithCancel(ctx)
+	defer endHeartbeats()
+	go s.heartbeats(heartbeats)
+	if err := s.dial(ctx); err != nil {
+		r.rec.Add("connect", 0, failure(err))
+		r.cfg.Logf("%s: %v", s.account, err)
+		return
+	}
+	defer s.close()
+	if !r.prepared(ctx, s) {
+		return
+	}
+	r.markReady(&counted, true)
+	select {
+	case <-r.start:
+	case <-ctx.Done():
+		return
+	}
+	if !r.work(s) {
+		return
+	}
+	// The end of the exam: everyone submits, which takes a snapshot of /work for each of them.
+	if _, err := s.timed(r.finishing, OpSubmit, "submit", nil); err != nil {
+		r.cfg.Logf("%s: submit: %v", s.account, err)
+	}
+}
+
+// markReady counts a student as ready (ok) or as one who will not be, once: the first call for a student is the one that counts.
+func (r *classRun) markReady(counted *bool, ok bool) {
+	if *counted {
+		return
+	}
+	*counted = true
+	if ok {
+		r.countMu.Lock()
+		r.readyCount++
+		r.countMu.Unlock()
+	}
+	r.ready.Done()
+}
+
+// prepared waits for a student's workspace to be up and finds what is in it. It says whether the student is ready to work.
+func (r *classRun) prepared(ctx context.Context, s *student) bool {
+	if err := s.ready(ctx, r.cfg.ReadyWait); err != nil {
+		r.cfg.Logf("%s: %v", s.account, err)
+		return false
+	}
+	if err := s.discover(ctx); err != nil {
+		r.cfg.Logf("%s: %v", s.account, err)
+		return false
+	}
+	return true
+}
+
+// work is a student's steady state: stretches of work with pauses between them, and each storm as it comes. It says whether the student
+// is still there at the end (not when the connection ended and could not be made again).
+func (r *classRun) work(s *student) bool {
+	go s.typist(r.working, s.rnd.Int63())
+	next := 0
+	for r.working.Err() == nil {
+		if !r.connected(s) {
+			r.rec.Event("student lost for good")
+			return false
+		}
+		// A storm everyone answers at once, otherwise a stretch of work.
+		if r.storm(s, &next) {
+			continue
+		}
+		if err := s.cycle(r.working); err != nil && r.working.Err() == nil {
+			r.rec.Event("a stretch of work failed: " + failure(err))
+		}
+		r.pause(s, next)
+	}
+	return true
+}
+
+// connected makes a student's connection again when it has ended. It says whether the student has one.
+func (r *classRun) connected(s *student) bool {
+	_, closed := s.connection()
+	if closed == nil {
+		return true
+	}
+	select {
+	case <-closed:
+		return s.reconnect(r.working)
+	default:
+		return true
+	}
+}
+
+// storm has a student build the whole project when the next storm has come. It says whether it had.
+func (r *classRun) storm(s *student, next *int) bool {
+	if *next >= len(r.storms) {
+		return false
+	}
+	select {
+	case <-r.storms[*next]:
+		*next++
+		if err := s.touchEverything(r.working); err == nil {
+			_ = s.make(r.working, OpStorm, "make")
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+// pause is a student's pause between two stretches of work, which the next storm or the end of the steady state cuts short.
+func (r *classRun) pause(s *student, next int) {
+	wait := time.NewTimer(s.between(r.cfg.ThinkMin, r.cfg.ThinkMax))
+	if next < len(r.storms) {
+		select {
+		case <-wait.C:
+		case <-r.storms[next]:
+			wait.Stop()
+		case <-r.working.Done():
+		}
+	} else {
+		select {
+		case <-wait.C:
+		case <-r.working.Done():
+		}
+	}
+}
+
+// waitReady waits for every student to be ready to work, or for as long as that may take, and counts those who are.
+func (r *classRun) waitReady(ctx context.Context) {
+	r.cfg.Logf("%d students are logging in over %v", len(r.cfg.Accounts), r.cfg.Ramp)
 	readyDone := make(chan struct{})
-	go func() { ready.Wait(); close(readyDone) }()
+	go func() { r.ready.Wait(); close(readyDone) }()
 	select {
 	case <-readyDone:
-	case <-time.After(cfg.Ramp + cfg.ReadyWait + time.Minute):
-		cfg.Logf("not every student is ready: going on with those who are")
+	case <-time.After(r.cfg.Ramp + r.cfg.ReadyWait + time.Minute):
+		r.cfg.Logf("not every student is ready: going on with those who are")
 	case <-ctx.Done():
 	}
-	countMu.Lock()
-	result.Ready = readyCount
-	countMu.Unlock()
-	cfg.Logf("%d of %d students are working; the steady state starts", result.Ready, result.Students)
-	rec.Reset()
+	r.countMu.Lock()
+	r.result.Ready = r.readyCount
+	r.countMu.Unlock()
+	r.cfg.Logf("%d of %d students are working; the steady state starts", r.result.Ready, r.result.Students)
+}
+
+// steadyState lets the students work for the test's duration, with the proctor's polls and the storms at their moments. It returns when
+// the steady state started.
+func (r *classRun) steadyState(ctx context.Context) time.Time {
+	r.rec.Reset()
 	steady := time.Now()
-	close(start)
-	for _, poll := range cfg.Poll {
-		go poller(stop, rec, cfg.HTTP, cfg.Server, poll)
+	close(r.start)
+	for _, poll := range r.cfg.Poll {
+		go poller(r.working, r.rec, r.cfg.HTTP, r.cfg.Server, poll)
 	}
 	timers := []*time.Timer{}
-	for i, at := range cfg.Storms {
+	for i, at := range r.cfg.Storms {
 		i := i
 		timers = append(timers, time.AfterFunc(at, func() {
-			cfg.Logf("storm %d: every student builds the whole project now", i+1)
-			close(storms[i])
+			r.cfg.Logf("storm %d: every student builds the whole project now", i+1)
+			close(r.storms[i])
 		}))
 	}
 	select {
-	case <-time.After(cfg.Duration):
+	case <-time.After(r.cfg.Duration):
 	case <-ctx.Done():
 	}
 	for _, timer := range timers {
 		timer.Stop()
 	}
-	result.Steady = time.Since(steady)
-	cfg.Logf("the steady state is over after %v: the students submit", result.Steady.Round(time.Second))
-	endWork()
+	r.result.Steady = time.Since(steady)
+	r.cfg.Logf("the steady state is over after %v: the students submit", r.result.Steady.Round(time.Second))
+	return steady
+}
+
+// finish waits for the students to submit and leave, for 5 minutes at most (then it gives up on them), and stops reading the machine.
+func (r *classRun) finish(giveUp context.CancelFunc) {
 	finished := make(chan struct{})
-	go func() { done.Wait(); close(finished) }()
+	go func() { r.done.Wait(); close(finished) }()
 	select {
 	case <-finished:
 	case <-time.After(5 * time.Minute):
-		cfg.Logf("some students did not finish in 5 minutes")
-		endFinish()
+		r.cfg.Logf("some students did not finish in 5 minutes")
+		giveUp()
 	}
-	close(samplerStop)
-	<-samplerDone
-	result.Summary = rec.Summary()
-	seriesMu.Lock()
-	for _, r := range readings {
-		result.Series = append(result.Series, Point{At: r.at.Sub(steady), Values: r.values})
+	close(r.samplerStop)
+	<-r.samplerDone
+}
+
+// results are what the test measured, the machine's readings in time order from the steady state's start.
+func (r *classRun) results(steady time.Time) *Result {
+	r.result.Summary = r.rec.Summary()
+	r.seriesMu.Lock()
+	for _, reading := range r.readings {
+		r.result.Series = append(r.result.Series, Point{At: reading.at.Sub(steady), Values: reading.values})
 	}
-	seriesMu.Unlock()
-	sort.Slice(result.Series, func(i, j int) bool { return result.Series[i].At < result.Series[j].At })
-	return result, nil
+	r.seriesMu.Unlock()
+	sort.Slice(r.result.Series, func(i, j int) bool { return r.result.Series[i].At < r.result.Series[j].At })
+	return r.result
 }
 
 // WriteSeries writes the machine's readings as CSV: one line for each, with a column for each thing read.

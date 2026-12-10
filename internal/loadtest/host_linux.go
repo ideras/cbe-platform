@@ -112,6 +112,20 @@ func (h *Host) Sample() map[string]float64 {
 	if h.lastProc == nil {
 		h.lastProc, h.lastGroup = map[string]uint64{}, map[string]uint64{}
 	}
+	h.machine(values, first)
+	h.processes(values, first, elapsed)
+	h.groups(values, first, elapsed)
+	if h.Extra != nil {
+		for name, value := range h.Extra() {
+			values[name] = value
+		}
+	}
+	h.lastAt = now
+	return values
+}
+
+// machine reads the whole machine: its load, how busy its processors are, how much they are waited for, and the memory there is.
+func (h *Host) machine(values map[string]float64, first bool) {
 	if fields := strings.Fields(readFile("/proc/loadavg")); len(fields) >= 3 {
 		values["load1"], _ = strconv.ParseFloat(fields[0], 64)
 	}
@@ -136,6 +150,10 @@ func (h *Host) Sample() map[string]float64 {
 			values["mem_available_mb"] = kb / 1024
 		}
 	}
+}
+
+// processes reads the memory and the processor time of the processes followed, by pid and by name.
+func (h *Host) processes(values map[string]float64, first bool, elapsed float64) {
 	pids := map[string]int{}
 	for label, pid := range h.Pids {
 		pids[label] = pid
@@ -154,6 +172,10 @@ func (h *Host) Sample() map[string]float64 {
 		}
 		h.lastProc[label] = ticks
 	}
+}
+
+// groups reads the processor time, the memory and the number of processes of the control groups followed.
+func (h *Host) groups(values map[string]float64, first bool, elapsed float64) {
 	for label, dir := range h.Groups {
 		usage, ok := groupUsage(dir)
 		if !ok {
@@ -166,11 +188,4 @@ func (h *Host) Sample() map[string]float64 {
 		values[label+"_mem_mb"] = number(filepath.Join(dir, "memory.current")) / (1 << 20)
 		values[label+"_pids"] = number(filepath.Join(dir, "pids.current"))
 	}
-	if h.Extra != nil {
-		for name, value := range h.Extra() {
-			values[name] = value
-		}
-	}
-	h.lastAt = now
-	return values
 }

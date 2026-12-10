@@ -24,77 +24,103 @@ import (
 )
 
 func main() {
-	var (
-		server     = flag.String("server", "", "the exam server's address, http://host:port (required)")
-		pin        = flag.String("pin", "", "the exam's PIN (with -admin-token-file and -package, the one the exam is made with; default: a random one)")
-		students   = flag.Int("students", 40, "how many students")
-		prefix     = flag.String("accounts-prefix", "LT", "the account numbers are this and 001, 002, ...")
-		duration   = flag.Duration("duration", 30*time.Minute, "how long the students work once every workspace is up")
-		ramp       = flag.Duration("ramp", 30*time.Second, "how long the logins are spread over")
-		storms     = flag.String("storms", "", "moments (from the start of the work, 10m,20m) at which every student builds the whole project at once; default: the middle")
-		out        = flag.String("out", "load-test-results", "the folder for the results")
-		tokenFile  = flag.String("admin-token-file", "", "the admin token's file: with it the class and the exam are made and published first")
-		packageDir = flag.String("package", "", "the folder examc compiled the load test's package into (document.json, starter.tar)")
-		seed       = flag.Int64("seed", time.Now().UnixNano(), "the seed of the students' choices")
-	)
-	flag.Parse()
-	if *server == "" {
-		fmt.Fprintln(os.Stderr, "cbe-loadtest: -server is required")
-		os.Exit(2)
+	o := parseOptions()
+	if o.server == "" {
+		fail(2, "-server is required")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	accounts := loadtest.Accounts(*prefix, *students)
-	if *tokenFile != "" {
-		token, err := os.ReadFile(*tokenFile)
-		if err != nil || *packageDir == "" {
-			fmt.Fprintln(os.Stderr, "cbe-loadtest: -admin-token-file needs a readable file and -package")
-			os.Exit(2)
-		}
-		if *pin == "" {
-			*pin = fmt.Sprintf("load-%d", time.Now().Unix())
-		}
-		examID, err := loadtest.Setup(ctx, *server, strings.TrimSpace(string(token)), *packageDir, fmt.Sprintf("Load test %s", time.Now().Format("2006-01-02 15:04")), *pin, accounts, *duration+30*time.Minute)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "cbe-loadtest:", err)
-			os.Exit(1)
-		}
-		fmt.Printf("the class and the exam %s are made; the PIN is %s\n", examID, *pin)
+	accounts := loadtest.Accounts(o.prefix, o.students)
+	if o.tokenFile != "" {
+		makeExam(ctx, &o, accounts)
 	}
-	if *pin == "" {
-		fmt.Fprintln(os.Stderr, "cbe-loadtest: -pin is required for an exam that is already there")
-		os.Exit(2)
+	if o.pin == "" {
+		fail(2, "-pin is required for an exam that is already there")
 	}
-	cfg := loadtest.Config{Server: strings.TrimRight(*server, "/"), PIN: *pin, Accounts: accounts, Duration: *duration, Ramp: *ramp, Seed: *seed,
+	result, err := loadtest.Run(ctx, config(o, accounts))
+	if err != nil {
+		fail(1, err)
+	}
+	if err := writeResults(o.out, result); err != nil {
+		fail(1, err)
+	}
+	report(result, o.out)
+}
+
+// options are what the command line says.
+type options struct {
+	server, pin, prefix, storms, out, tokenFile, packageDir string
+	students                                                int
+	duration, ramp                                          time.Duration
+	seed                                                    int64
+}
+
+func parseOptions() options {
+	var o options
+	flag.StringVar(&o.server, "server", "", "the exam server's address, http://host:port (required)")
+	flag.StringVar(&o.pin, "pin", "", "the exam's PIN (with -admin-token-file and -package, the one the exam is made with; default: a random one)")
+	flag.IntVar(&o.students, "students", 40, "how many students")
+	flag.StringVar(&o.prefix, "accounts-prefix", "LT", "the account numbers are this and 001, 002, ...")
+	flag.DurationVar(&o.duration, "duration", 30*time.Minute, "how long the students work once every workspace is up")
+	flag.DurationVar(&o.ramp, "ramp", 30*time.Second, "how long the logins are spread over")
+	flag.StringVar(&o.storms, "storms", "", "moments (from the start of the work, 10m,20m) at which every student builds the whole project at once; default: the middle")
+	flag.StringVar(&o.out, "out", "load-test-results", "the folder for the results")
+	flag.StringVar(&o.tokenFile, "admin-token-file", "", "the admin token's file: with it the class and the exam are made and published first")
+	flag.StringVar(&o.packageDir, "package", "", "the folder examc compiled the load test's package into (document.json, starter.tar)")
+	flag.Int64Var(&o.seed, "seed", time.Now().UnixNano(), "the seed of the students' choices")
+	flag.Parse()
+	return o
+}
+
+// fail says what went wrong and ends the command with this code.
+func fail(code int, args ...any) {
+	fmt.Fprintln(os.Stderr, append([]any{"cbe-loadtest:"}, args...)...)
+	os.Exit(code)
+}
+
+// makeExam makes the class and the exam with the admin token, and says the exam's PIN, made up when the command line gives none.
+func makeExam(ctx context.Context, o *options, accounts []string) {
+	token, err := os.ReadFile(o.tokenFile)
+	if err != nil || o.packageDir == "" {
+		fail(2, "-admin-token-file needs a readable file and -package")
+	}
+	if o.pin == "" {
+		o.pin = fmt.Sprintf("load-%d", time.Now().Unix())
+	}
+	examID, err := loadtest.Setup(ctx, o.server, strings.TrimSpace(string(token)), o.packageDir, fmt.Sprintf("Load test %s", time.Now().Format("2006-01-02 15:04")), o.pin, accounts, o.duration+30*time.Minute)
+	if err != nil {
+		fail(1, err)
+	}
+	fmt.Printf("the class and the exam %s are made; the PIN is %s\n", examID, o.pin)
+}
+
+// config is the load test the command line asks for, with this machine's readings.
+func config(o options, accounts []string) loadtest.Config {
+	cfg := loadtest.Config{Server: strings.TrimRight(o.server, "/"), PIN: o.pin, Accounts: accounts, Duration: o.duration, Ramp: o.ramp, Seed: o.seed,
 		Logf: func(format string, args ...any) { fmt.Printf(time.Now().Format("15:04:05 ")+format+"\n", args...) }}
-	if *storms == "" {
-		cfg.Storms = []time.Duration{*duration / 2}
+	if o.storms == "" {
+		cfg.Storms = []time.Duration{o.duration / 2}
 	} else {
-		for _, field := range strings.Split(*storms, ",") {
+		for _, field := range strings.Split(o.storms, ",") {
 			at, err := time.ParseDuration(strings.TrimSpace(field))
 			if err != nil {
-				fmt.Fprintln(os.Stderr, "cbe-loadtest: -storms:", err)
-				os.Exit(2)
+				fail(2, "-storms:", err)
 			}
 			cfg.Storms = append(cfg.Storms, at)
 		}
 	}
 	host := &loadtest.Host{}
 	cfg.Sample = host.Sample
-	result, err := loadtest.Run(ctx, cfg)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "cbe-loadtest:", err)
-		os.Exit(1)
-	}
-	if err := writeResults(*out, result); err != nil {
-		fmt.Fprintln(os.Stderr, "cbe-loadtest:", err)
-		os.Exit(1)
-	}
+	return cfg
+}
+
+// report says what the test measured, and ends the command with 3 when an autosave took longer than the target.
+func report(result *loadtest.Result, out string) {
 	var report strings.Builder
 	result.Summary.Markdown(&report)
 	fmt.Println()
 	fmt.Print(report.String())
-	fmt.Printf("\n%d of %d students worked for %v. The results are in %s.\n", result.Ready, result.Students, result.Steady.Round(time.Second), *out)
+	fmt.Printf("\n%d of %d students worked for %v. The results are in %s.\n", result.Ready, result.Students, result.Steady.Round(time.Second), out)
 	for _, op := range result.Summary.Ops {
 		if op.Op == loadtest.OpSave && op.P95MS > 300 {
 			fmt.Printf("The 95th percentile of an autosave is %.0f ms: over the 300 ms target.\n", op.P95MS)
