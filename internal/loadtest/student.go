@@ -141,54 +141,68 @@ func (s *student) dial(ctx context.Context) error {
 	closed := make(chan struct{})
 	s.closed = closed
 	s.mu.Unlock()
-	go func() {
-		defer close(closed)
-		for {
-			kind, data, err := conn.Read(context.Background())
-			if err != nil {
-				return
-			}
-			if kind == websocket.MessageBinary {
-				if len(data) >= 4 {
-					term := binary.BigEndian.Uint32(data[:4])
-					s.mu.Lock()
-					if s.output[term] == nil {
-						s.output[term] = &bytes.Buffer{}
-					}
-					s.output[term].Write(data[4:])
-					s.mu.Unlock()
-					s.note()
-				}
-				continue
-			}
-			var message map[string]any
-			if json.Unmarshal(data, &message) != nil {
-				continue
-			}
-			s.mu.Lock()
-			if id, isReply := message["id"].(float64); isReply && message["ok"] != nil {
-				if wait := s.pending[uint64(id)]; wait != nil {
-					wait <- message
-					delete(s.pending, uint64(id))
-				}
-			} else {
-				switch message["type"] {
-				case "ws.status":
-					s.state, _ = message["state"].(string)
-				case "ws.agent_restarted":
-					s.rec.Event("workspace restarted (agent lost)")
-					s.haveTerm = false
-				case "agent.error":
-					if message["code"] == "RATE" {
-						s.rec.Event("keystrokes dropped (RATE)")
-					}
-				}
-			}
-			s.mu.Unlock()
-			s.note()
-		}
-	}()
+	go s.read(conn, closed)
 	return nil
+}
+
+// read reads a connection until it ends, and then closes closed.
+func (s *student) read(conn *websocket.Conn, closed chan struct{}) {
+	defer close(closed)
+	for {
+		kind, data, err := conn.Read(context.Background())
+		if err != nil {
+			return
+		}
+		if kind == websocket.MessageBinary {
+			s.terminalOutput(data)
+			continue
+		}
+		var message map[string]any
+		if json.Unmarshal(data, &message) != nil {
+			continue
+		}
+		s.received(message)
+		s.note()
+	}
+}
+
+// terminalOutput keeps what a terminal wrote: a binary frame is the terminal's number and its bytes.
+func (s *student) terminalOutput(data []byte) {
+	if len(data) < 4 {
+		return
+	}
+	term := binary.BigEndian.Uint32(data[:4])
+	s.mu.Lock()
+	if s.output[term] == nil {
+		s.output[term] = &bytes.Buffer{}
+	}
+	s.output[term].Write(data[4:])
+	s.mu.Unlock()
+	s.note()
+}
+
+// received hands a reply to the call that waits for it, and keeps what the server says of the workspace.
+func (s *student) received(message map[string]any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id, isReply := message["id"].(float64); isReply && message["ok"] != nil {
+		if wait := s.pending[uint64(id)]; wait != nil {
+			wait <- message
+			delete(s.pending, uint64(id))
+		}
+		return
+	}
+	switch message["type"] {
+	case "ws.status":
+		s.state, _ = message["state"].(string)
+	case "ws.agent_restarted":
+		s.rec.Event("workspace restarted (agent lost)")
+		s.haveTerm = false
+	case "agent.error":
+		if message["code"] == "RATE" {
+			s.rec.Event("keystrokes dropped (RATE)")
+		}
+	}
 }
 
 func (s *student) connection() (*websocket.Conn, <-chan struct{}) {
