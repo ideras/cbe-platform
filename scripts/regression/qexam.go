@@ -128,6 +128,18 @@ func main() {
 		fatal("%v", err)
 	}
 	defer os.RemoveAll(dir)
+	d, stop := startServer(*serverBin, dir)
+	defer stop()
+	classID, examID := d.publishExam()
+	r := &recording{d: d}
+	ada, grace := d.login("001234"), d.login("005678")
+	r.studentsTakeTheExam(ada, grace)
+	r.proctorViews(examID, ada, grace)
+	r.print(map[string]string{ada.session: "<ada>", grace.session: "<grace>", examID: "<exam>", classID: "<class>", ada.token: "<ada-token>", grace.token: "<grace-token>"})
+}
+
+// startServer starts the server binary with an empty database in dir, waits until it answers, and returns a driver of it and how to stop it.
+func startServer(serverBin, dir string) (*driver, func()) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		fatal("%v", err)
@@ -138,15 +150,15 @@ func main() {
 		fatal("%v", err)
 	}
 	logFile, _ := os.Create(filepath.Join(dir, "server.log"))
-	cmd := exec.Command(*serverBin, "-bind", addr, "-database", filepath.Join(dir, "exams.db"), "-screenshots", filepath.Join(dir, "shots"), "-admin-token-file", filepath.Join(dir, "admin-token"), "-worker-interval", "100ms")
+	cmd := exec.Command(serverBin, "-bind", addr, "-database", filepath.Join(dir, "exams.db"), "-screenshots", filepath.Join(dir, "shots"), "-admin-token-file", filepath.Join(dir, "admin-token"), "-worker-interval", "100ms")
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	if err := cmd.Start(); err != nil {
 		fatal("%v", err)
 	}
-	defer func() {
+	stop := func() {
 		_ = cmd.Process.Signal(syscall.SIGTERM)
 		_, _ = cmd.Process.Wait()
-	}()
+	}
 	d := &driver{base: "http://" + addr, http: &http.Client{Timeout: 30 * time.Second}}
 	for i := 0; ; i++ {
 		if response, err := http.Get(d.base + "/healthz"); err == nil {
@@ -158,8 +170,11 @@ func main() {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+	return d, stop
+}
 
-	// The class and the exam: the repository's own question exam, compiled.
+// publishExam makes the class and publishes the exam: the repository's own question exam, compiled. It returns their IDs.
+func (d *driver) publishExam() (classID, examID string) {
 	roster, err := os.ReadFile("testdata/roster.csv")
 	if err != nil {
 		fatal("run it from the repository's root: %v", err)
@@ -182,68 +197,81 @@ func main() {
 	}
 	_ = json.Unmarshal(d.must(201, "POST", "/admin/class/"+class.Class.ID+"/exam", adminToken, exam), &created)
 	d.must(200, "POST", "/admin/exam/"+created.ID+"/publish", adminToken, map[string]any{"expected_current": ""})
+	return class.Class.ID, created.ID
+}
 
-	login := func(account string) student {
-		var out struct {
-			Token   string `json:"session_token"`
-			Session string `json:"session_id"`
-		}
-		_ = json.Unmarshal(d.must(200, "POST", "/login", "", map[string]string{"account_number": account, "exam_pin": "regression-pin"}), &out)
-		return student{account: account, session: out.Session, token: out.Token}
+func (d *driver) login(account string) student {
+	var out struct {
+		Token   string `json:"session_token"`
+		Session string `json:"session_id"`
 	}
-	record := map[string]any{}
-	steps := []map[string]any{}
-	step := func(name string, status int, data json.RawMessage) {
-		var value any
-		if len(data) > 0 && json.Unmarshal(data, &value) != nil {
-			value = string(data)
-		}
-		steps = append(steps, map[string]any{"step": name, "status": status, "body": value})
-	}
-	do := func(name, method, path, token string, body any) {
-		status, data := d.call(method, path, token, body)
-		step(name, status, data)
-	}
+	_ = json.Unmarshal(d.must(200, "POST", "/login", "", map[string]string{"account_number": account, "exam_pin": "regression-pin"}), &out)
+	return student{account: account, session: out.Session, token: out.Token}
+}
 
-	ada, grace := login("001234"), login("005678")
-	do("ada: exam", "GET", "/exam", ada.token, nil)
-	do("ada: status", "GET", "/session-status", ada.token, nil)
-	do("ada: heartbeat", "POST", "/heartbeat", ada.token, map[string]string{"hostname": "regression-ada"})
-	do("ada: app_started", "POST", "/event", ada.token, map[string]any{"event_type": "app_started"})
-	do("ada: autosave 1", "POST", "/autosave", ada.token, map[string]any{"answers": map[string]string{"1a.alu": "12", "1a.mult": "1"}})
-	do("ada: focus_lost", "POST", "/event", ada.token, map[string]any{"event_type": "focus_lost", "detail": map[string]any{"duration_ms": 1800}})
-	do("ada: focus_regained", "POST", "/event", ada.token, map[string]any{"event_type": "focus_regained"})
-	do("ada: autosave 2", "POST", "/autosave", ada.token, map[string]any{"answers": map[string]string{"1a.alu": "12", "1a.mult": "1", "1a.total": "20"}})
-	do("ada: capture_ready", "POST", "/event", ada.token, map[string]any{"event_type": "capture_ready"})
-	do("ada: calc_opened (the exam has no calculator)", "POST", "/event", ada.token, map[string]any{"event_type": "calc_opened"})
-	do("ada: bad event", "POST", "/event", ada.token, map[string]any{"event_type": "no_such_event"})
-	do("ada: submit", "POST", "/submit", ada.token, map[string]any{"answers": map[string]string{"1a.alu": "12", "1a.mult": "1", "1a.total": "20"}})
-	do("ada: autosave after submit", "POST", "/autosave", ada.token, map[string]any{"answers": map[string]string{"1a.alu": "99"}})
-	do("grace: exam", "GET", "/exam", grace.token, nil)
-	do("grace: focus_lost", "POST", "/event", grace.token, map[string]any{"event_type": "focus_lost"})
-	do("grace: autosave", "POST", "/autosave", grace.token, map[string]any{"answers": map[string]string{"1a.alu": "7"}})
-	do("grace: bad token", "GET", "/exam", "not-a-token", nil)
-	do("grace: wrong pin login", "POST", "/login", "", map[string]string{"account_number": "005678", "exam_pin": "wrong"})
-	do("grace: second login", "POST", "/login", "", map[string]string{"account_number": "005678", "exam_pin": "regression-pin"})
-	do("proctor: force submit grace", "POST", "/admin/force-submit/"+grace.session, adminToken, map[string]any{"reason": "regression: the proctor ends this exam"})
-	do("grace: autosave after force", "POST", "/autosave", grace.token, map[string]any{"answers": map[string]string{"1a.alu": "8"}})
+// recording is the record of the session: each step, with the status and the body of the server's answer.
+type recording struct {
+	d     *driver
+	steps []map[string]any
+}
 
-	// What the proctor's views say.
-	do("proctor: sessions", "GET", "/admin/sessions?exam_id="+created.ID, adminToken, nil)
+func (r *recording) step(name string, status int, data json.RawMessage) {
+	var value any
+	if len(data) > 0 && json.Unmarshal(data, &value) != nil {
+		value = string(data)
+	}
+	r.steps = append(r.steps, map[string]any{"step": name, "status": status, "body": value})
+}
+
+func (r *recording) do(name, method, path, token string, body any) {
+	status, data := r.d.call(method, path, token, body)
+	r.step(name, status, data)
+}
+
+// studentsTakeTheExam is what the two students do, through the routes of the student's application, and the proctor's forced submission.
+func (r *recording) studentsTakeTheExam(ada, grace student) {
+	r.do("ada: exam", "GET", "/exam", ada.token, nil)
+	r.do("ada: status", "GET", "/session-status", ada.token, nil)
+	r.do("ada: heartbeat", "POST", "/heartbeat", ada.token, map[string]string{"hostname": "regression-ada"})
+	r.do("ada: app_started", "POST", "/event", ada.token, map[string]any{"event_type": "app_started"})
+	r.do("ada: autosave 1", "POST", "/autosave", ada.token, map[string]any{"answers": map[string]string{"1a.alu": "12", "1a.mult": "1"}})
+	r.do("ada: focus_lost", "POST", "/event", ada.token, map[string]any{"event_type": "focus_lost", "detail": map[string]any{"duration_ms": 1800}})
+	r.do("ada: focus_regained", "POST", "/event", ada.token, map[string]any{"event_type": "focus_regained"})
+	r.do("ada: autosave 2", "POST", "/autosave", ada.token, map[string]any{"answers": map[string]string{"1a.alu": "12", "1a.mult": "1", "1a.total": "20"}})
+	r.do("ada: capture_ready", "POST", "/event", ada.token, map[string]any{"event_type": "capture_ready"})
+	r.do("ada: calc_opened (the exam has no calculator)", "POST", "/event", ada.token, map[string]any{"event_type": "calc_opened"})
+	r.do("ada: bad event", "POST", "/event", ada.token, map[string]any{"event_type": "no_such_event"})
+	r.do("ada: submit", "POST", "/submit", ada.token, map[string]any{"answers": map[string]string{"1a.alu": "12", "1a.mult": "1", "1a.total": "20"}})
+	r.do("ada: autosave after submit", "POST", "/autosave", ada.token, map[string]any{"answers": map[string]string{"1a.alu": "99"}})
+	r.do("grace: exam", "GET", "/exam", grace.token, nil)
+	r.do("grace: focus_lost", "POST", "/event", grace.token, map[string]any{"event_type": "focus_lost"})
+	r.do("grace: autosave", "POST", "/autosave", grace.token, map[string]any{"answers": map[string]string{"1a.alu": "7"}})
+	r.do("grace: bad token", "GET", "/exam", "not-a-token", nil)
+	r.do("grace: wrong pin login", "POST", "/login", "", map[string]string{"account_number": "005678", "exam_pin": "wrong"})
+	r.do("grace: second login", "POST", "/login", "", map[string]string{"account_number": "005678", "exam_pin": "regression-pin"})
+	r.do("proctor: force submit grace", "POST", "/admin/force-submit/"+grace.session, adminToken, map[string]any{"reason": "regression: the proctor ends this exam"})
+	r.do("grace: autosave after force", "POST", "/autosave", grace.token, map[string]any{"answers": map[string]string{"1a.alu": "8"}})
+}
+
+// proctorViews is what the proctor's views say of the session.
+func (r *recording) proctorViews(examID string, ada, grace student) {
+	r.do("proctor: sessions", "GET", "/admin/sessions?exam_id="+examID, adminToken, nil)
 	for _, who := range []struct {
 		name string
 		s    student
 	}{{"ada", ada}, {"grace", grace}} {
-		do("proctor: timeline "+who.name, "GET", "/admin/session/"+who.s.session+"/timeline", adminToken, nil)
-		do("proctor: submission "+who.name, "GET", "/admin/session/"+who.s.session+"/submission", adminToken, nil)
+		r.do("proctor: timeline "+who.name, "GET", "/admin/session/"+who.s.session+"/timeline", adminToken, nil)
+		r.do("proctor: submission "+who.name, "GET", "/admin/session/"+who.s.session+"/submission", adminToken, nil)
 	}
-	do("proctor: exams", "GET", "/admin/exams", adminToken, nil)
-	do("proctor: exam", "GET", "/admin/exam/"+created.ID, adminToken, nil)
-	do("proctor: classes", "GET", "/admin/classes", adminToken, nil)
-	do("proctor: settings", "GET", "/admin/settings", adminToken, nil)
+	r.do("proctor: exams", "GET", "/admin/exams", adminToken, nil)
+	r.do("proctor: exam", "GET", "/admin/exam/"+examID, adminToken, nil)
+	r.do("proctor: classes", "GET", "/admin/classes", adminToken, nil)
+	r.do("proctor: settings", "GET", "/admin/settings", adminToken, nil)
+}
 
-	record["steps"] = steps
-	ids := map[string]string{ada.session: "<ada>", grace.session: "<grace>", created.ID: "<exam>", class.Class.ID: "<class>", ada.token: "<ada-token>", grace.token: "<grace-token>"}
+// print prints the record as JSON, with what changes from one run to the next replaced: the IDs given by their names, the others numbered.
+func (r *recording) print(ids map[string]string) {
+	record := map[string]any{"steps": r.steps}
 	data, _ := json.Marshal(record)
 	var generic any
 	_ = json.Unmarshal(data, &generic)
