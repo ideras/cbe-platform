@@ -35,107 +35,144 @@ func (f Finding) String() string {
 // Doctor looks at the machine and says whether the configuration can be done on it and what is missing, changing nothing. A configuration
 // is not started when a finding fails.
 func Doctor(c *Ctx) []Finding {
-	var out []Finding
-	add := func(level Level, name, note string) { out = append(out, Finding{level, name, note}) }
-	l := c.L
+	k := &checkup{c: c, l: c.L}
+	k.system()
+	if !k.l.Workspace {
+		return k.out
+	}
+	k.agent()
+	k.runtime()
+	k.volume()
+	if k.l.StorageDir != "" {
+		if free, err := c.Sys.FreeBytes(k.l.StorageDir); err == nil && free < 10<<30 {
+			k.add(Warn, "room for the images", fmt.Sprintf("%d GiB free where %s is: an image with Python's libraries is several GB", free>>30, k.l.StorageDir))
+		}
+	}
+	return k.out
+}
 
+// checkup is what Doctor has found so far.
+type checkup struct {
+	c   *Ctx
+	l   Layout
+	out []Finding
+}
+
+func (k *checkup) add(level Level, name, note string) {
+	k.out = append(k.out, Finding{level, name, note})
+}
+
+// system is what every server needs: systemd, the programs, the tools that make the accounts, and room for the data.
+func (k *checkup) system() {
+	c, l := k.c, k.l
 	if _, found := c.Sys.LookPath("systemctl"); found && c.Sys.Stat("/run/systemd/system").IsDir {
-		add(OK, "systemd", "")
+		k.add(OK, "systemd", "")
 	} else {
-		add(Fail, "systemd", "this machine does not run systemd: the services are systemd units")
+		k.add(Fail, "systemd", "this machine does not run systemd: the services are systemd units")
 	}
 	for _, name := range l.Programs() {
 		if c.Sys.Stat(l.Bin(name)).Exists {
-			add(OK, "program "+name, "")
+			k.add(OK, "program "+name, "")
 		} else {
-			add(Fail, "program "+name, l.Bin(name)+" is missing: the installer puts it there (reinstall), and WORKSPACE_ENABLED=no does not need the runner")
+			k.add(Fail, "program "+name, l.Bin(name)+" is missing: the installer puts it there (reinstall), and WORKSPACE_ENABLED=no does not need the runner")
 		}
 	}
 	for _, tool := range []string{"useradd", "groupadd", "usermod", "id"} {
 		if _, found := c.Sys.LookPath(tool); !found {
-			add(Fail, "program "+tool, "it is needed to make the accounts (package passwd or shadow-utils)")
+			k.add(Fail, "program "+tool, "it is needed to make the accounts (package passwd or shadow-utils)")
 		}
 	}
 	if free, err := c.Sys.FreeBytes(l.Data); err == nil {
 		switch {
 		case free < 1<<30:
-			add(Fail, "room for the data", fmt.Sprintf("%s has %d MiB free", l.Data, free>>20))
+			k.add(Fail, "room for the data", fmt.Sprintf("%s has %d MiB free", l.Data, free>>20))
 		default:
-			add(OK, "room for the data", fmt.Sprintf("%d GiB free where %s is", free>>30, l.Data))
+			k.add(OK, "room for the data", fmt.Sprintf("%d GiB free where %s is", free>>30, l.Data))
 		}
 	}
-	if !l.Workspace {
-		return out
-	}
+}
 
-	// The agent goes in every image the runner finishes and every image image install builds: it is looked at as they look at it (decision D-CB-9).
-	if data, err := c.Sys.ReadFile(l.AgentBinary()); err == nil {
-		if a, err := imagecheck.InspectAgent(data, c.Sys.Arch()); err != nil {
-			add(Fail, "the agent", l.AgentBinary()+" cannot go in an image: "+err.Error()+" (reinstall the installer of this machine)")
-		} else {
-			add(OK, "the agent", fmt.Sprintf("static, linux/%s, sha256 %s", a.Arch, a.Sum[:12]))
-		}
+// agent is the agent. The agent goes in every image the runner finishes and every image image install builds: it is looked at as they look
+// at it (decision D-CB-9).
+func (k *checkup) agent() {
+	data, err := k.c.Sys.ReadFile(k.l.AgentBinary())
+	if err != nil {
+		return
 	}
-
-	if out, err := c.Sys.Run("podman", "--version"); err != nil {
-		add(Fail, "podman", "it is not installed: the container runtime of the workspaces (apt install podman uidmap)")
-	} else if major := podmanMajor(out); major != 0 && major < 4 {
-		add(Fail, "podman", "version "+strings.TrimSpace(out)+" is too old: 4 or later")
+	if a, err := imagecheck.InspectAgent(data, k.c.Sys.Arch()); err != nil {
+		k.add(Fail, "the agent", k.l.AgentBinary()+" cannot go in an image: "+err.Error()+" (reinstall the installer of this machine)")
 	} else {
-		add(OK, "podman", strings.TrimSpace(out))
+		k.add(OK, "the agent", fmt.Sprintf("static, linux/%s, sha256 %s", a.Arch, a.Sum[:12]))
+	}
+}
+
+// runtime is what the containers need: podman, the uid maps, control groups v2 with their controllers, and lingering.
+func (k *checkup) runtime() {
+	c := k.c
+	if out, err := c.Sys.Run("podman", "--version"); err != nil {
+		k.add(Fail, "podman", "it is not installed: the container runtime of the workspaces (apt install podman uidmap)")
+	} else if major := podmanMajor(out); major != 0 && major < 4 {
+		k.add(Fail, "podman", "version "+strings.TrimSpace(out)+" is too old: 4 or later")
+	} else {
+		k.add(OK, "podman", strings.TrimSpace(out))
 	}
 	for _, tool := range []string{"newuidmap", "newgidmap"} {
 		if _, found := c.Sys.LookPath(tool); !found {
-			add(Fail, "program "+tool, "rootless containers need it (package uidmap)")
+			k.add(Fail, "program "+tool, "rootless containers need it (package uidmap)")
 		}
 	}
 	if data, err := c.Sys.ReadFile("/sys/fs/cgroup/cgroup.controllers"); err != nil {
-		add(Fail, "control groups v2", "/sys/fs/cgroup/cgroup.controllers is not there: the containers' limits need cgroup v2 (the default on current systems)")
+		k.add(Fail, "control groups v2", "/sys/fs/cgroup/cgroup.controllers is not there: the containers' limits need cgroup v2 (the default on current systems)")
 	} else {
 		for _, need := range []string{"cpu", "memory", "pids"} {
 			if !containsWord(string(data), need) {
-				add(Fail, "control groups v2", "the "+need+" controller is not available")
+				k.add(Fail, "control groups v2", "the "+need+" controller is not available")
 			}
 		}
 	}
 	if _, found := c.Sys.LookPath("loginctl"); !found {
-		add(Fail, "program loginctl", "it is needed to let the runner's services outlive a login")
+		k.add(Fail, "program loginctl", "it is needed to let the runner's services outlive a login")
 	}
+}
+
+// volume is the students' volume: mounted already, or what making it needs.
+func (k *checkup) volume() {
+	c, l := k.c, k.l
 	switch {
 	case ready(c):
-		add(OK, "XFS volume", l.WorkDir+" is an XFS mount with project quotas")
+		k.add(OK, "XFS volume", l.WorkDir+" is an XFS mount with project quotas")
 	case !l.CreateVolume:
-		add(Fail, "XFS volume", l.WorkDir+" is not an XFS mount with project quotas, and CREATE_XFS_VOLUME is no")
+		k.add(Fail, "XFS volume", l.WorkDir+" is not an XFS mount with project quotas, and CREATE_XFS_VOLUME is no")
 	default:
 		if _, found := c.Sys.LookPath("mkfs.xfs"); !found {
-			add(Fail, "program mkfs.xfs", "it makes the XFS volume (package xfsprogs)")
+			k.add(Fail, "program mkfs.xfs", "it makes the XFS volume (package xfsprogs)")
 		}
 		if l.VolumeDevice == "" {
-			for _, tool := range []string{"mount", "truncate", "touch"} {
-				if _, found := c.Sys.LookPath(tool); !found {
-					add(Fail, "program "+tool, "it is needed to make and mount the volume file")
-				}
-			}
-			size, _ := parseGiB(l.VolumeSize)
-			if free, err := c.Sys.FreeBytes(l.VolumeFile); err == nil && free < 2<<30 {
-				add(Fail, "room for the volume file", fmt.Sprintf("%s has %d MiB free", l.VolumeFile, free>>20))
-			} else if err == nil && size > 0 && free < size<<30 {
-				add(Warn, "room for the volume file", fmt.Sprintf("the file is %s and grows as it is used, but there are %d GiB free where it is: the volume fills the disk before it is full", l.VolumeSize, free>>30))
-			} else {
-				add(OK, "room for the volume file", l.VolumeSize+" (sparse: it takes disk as it is used)")
-			}
+			k.volumeFile()
 		} else if _, mountedAs, mounted := mountOfDevice(c, l.VolumeDevice); mounted {
-			add(Fail, "XFS device", l.VolumeDevice+" is mounted on "+mountedAs+" and is not formatted")
+			k.add(Fail, "XFS device", l.VolumeDevice+" is mounted on "+mountedAs+" and is not formatted")
 		} else if !c.Sys.Stat(l.VolumeDevice).Exists {
-			add(Fail, "XFS device", l.VolumeDevice+" does not exist")
+			k.add(Fail, "XFS device", l.VolumeDevice+" does not exist")
 		}
 	}
-	if l.StorageDir != "" {
-		if free, err := c.Sys.FreeBytes(l.StorageDir); err == nil && free < 10<<30 {
-			add(Warn, "room for the images", fmt.Sprintf("%d GiB free where %s is: an image with Python's libraries is several GB", free>>30, l.StorageDir))
+}
+
+// volumeFile is what a volume file needs: the tools that make and mount it, and room for it to grow.
+func (k *checkup) volumeFile() {
+	c, l := k.c, k.l
+	for _, tool := range []string{"mount", "truncate", "touch"} {
+		if _, found := c.Sys.LookPath(tool); !found {
+			k.add(Fail, "program "+tool, "it is needed to make and mount the volume file")
 		}
 	}
-	return out
+	size, _ := parseGiB(l.VolumeSize)
+	if free, err := c.Sys.FreeBytes(l.VolumeFile); err == nil && free < 2<<30 {
+		k.add(Fail, "room for the volume file", fmt.Sprintf("%s has %d MiB free", l.VolumeFile, free>>20))
+	} else if err == nil && size > 0 && free < size<<30 {
+		k.add(Warn, "room for the volume file", fmt.Sprintf("the file is %s and grows as it is used, but there are %d GiB free where it is: the volume fills the disk before it is full", l.VolumeSize, free>>30))
+	} else {
+		k.add(OK, "room for the volume file", l.VolumeSize+" (sparse: it takes disk as it is used)")
+	}
 }
 
 func ready(c *Ctx) bool { ok, _ := volumeReady(c, c.L.WorkDir); return ok }

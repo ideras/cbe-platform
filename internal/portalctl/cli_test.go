@@ -17,7 +17,7 @@ type session struct {
 	out, err bytes.Buffer
 }
 
-func command(f *sys.Fake, stdin string, interactive bool, args ...string) (int, *session) {
+func command(f sys.System, stdin string, interactive bool, args ...string) (int, *session) {
 	s := &session{}
 	code := Main(args, Env{Sys: f, Stdin: strings.NewReader(stdin), Stdout: &s.out, Stderr: &s.err, Interactive: interactive, Exe: "/opt/cbe-portal/bin/cbe-portalctl", Version: "v0.17.0"})
 	return code, s

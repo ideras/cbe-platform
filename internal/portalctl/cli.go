@@ -157,25 +157,10 @@ func configure(args []string, env Env) int {
 	if code, ok := noOperands(fs, args, env); !ok {
 		return code
 	}
-	v, source, err := load(env, *file)
+	v, source, err := answers(env, *file, *interactive)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "error: %v\n", err)
 		return 2
-	}
-	asking := *interactive || (source == "" && env.Interactive)
-	if asking && !env.Interactive {
-		fmt.Fprintln(env.Stderr, "error: --interactive needs a terminal")
-		return 2
-	}
-	if source == "" && !asking {
-		fmt.Fprintln(env.Stderr, "error: there is no configuration: pass --config FILE (cbe-portalctl sample-config prints one), or run this at a terminal to be asked")
-		return 2
-	}
-	if asking {
-		if err := ask(env, v); err != nil {
-			fmt.Fprintf(env.Stderr, "error: %v\n", err)
-			return 2
-		}
 	}
 	if !report(env, v.Validate(), source) {
 		return 2
@@ -186,19 +171,11 @@ func configure(args []string, env Env) int {
 	}
 
 	ctx := NewCtx(env.Sys, v, env.Stdout)
-	l := ctx.L
-	fmt.Fprintf(env.Stdout, "cbe-portalctl %s: a server for %s, data in %s\n\nThis machine:\n", env.Version, map[bool]string{true: "question and workspace exams", false: "question exams"}[l.Workspace], l.Data)
-	findings := Doctor(ctx)
-	for _, f := range findings {
-		fmt.Fprintln(env.Stdout, f)
-	}
-	if Failed(findings) {
-		fmt.Fprintln(env.Stderr, "\nerror: this machine cannot be configured yet: put right what failed above, and run this again")
+	if !machineReady(env, ctx) {
 		return 1
 	}
-
 	fmt.Fprintln(env.Stdout, "\nWhat is to be done:")
-	plan := ConfigurePlan(l)
+	plan := ConfigurePlan(ctx.L)
 	preview, err := Run(ctx, plan, Options{DryRun: true})
 	if err != nil || preview.Problems > 0 {
 		fmt.Fprintln(env.Stderr, "\nerror: it cannot be done as it is: see the problems above")
@@ -208,32 +185,76 @@ func configure(args []string, env Env) int {
 		fmt.Fprintf(env.Stdout, "\n%d step(s) to do, %d already done. Nothing was changed.\n", preview.Todo, preview.Done)
 		return 0
 	}
-	if preview.Todo > 0 && !*yes {
+	if !carryOut(env, ctx, plan, preview, *yes) {
+		return 1
+	}
+	if err := saveConfig(env, ctx, v); err != nil {
+		fmt.Fprintf(env.Stderr, "warning: the answers could not be saved in %s: %v\n", ctx.L.SavedConfig(), err)
+	} else {
+		fmt.Fprintf(env.Stdout, "The answers are saved in %s.\n", ctx.L.SavedConfig())
+	}
+	fmt.Fprint(env.Stdout, ctx.L.Next())
+	return 0
+}
+
+// answers are the answers configure works from: the file's, or the last run's, and what a person at a terminal is asked.
+func answers(env Env, file string, interactive bool) (*conf.Values, string, error) {
+	v, source, err := load(env, file)
+	if err != nil {
+		return nil, "", err
+	}
+	asking := interactive || (source == "" && env.Interactive)
+	if asking && !env.Interactive {
+		return nil, "", errors.New("--interactive needs a terminal")
+	}
+	if source == "" && !asking {
+		return nil, "", errors.New("there is no configuration: pass --config FILE (cbe-portalctl sample-config prints one), or run this at a terminal to be asked")
+	}
+	if asking {
+		if err := ask(env, v); err != nil {
+			return nil, "", err
+		}
+	}
+	return v, source, nil
+}
+
+// machineReady says what the machine is to be, and what Doctor finds on it; a finding that fails stops the configuration.
+func machineReady(env Env, ctx *Ctx) bool {
+	l := ctx.L
+	fmt.Fprintf(env.Stdout, "cbe-portalctl %s: a server for %s, data in %s\n\nThis machine:\n", env.Version, map[bool]string{true: "question and workspace exams", false: "question exams"}[l.Workspace], l.Data)
+	findings := Doctor(ctx)
+	for _, f := range findings {
+		fmt.Fprintln(env.Stdout, f)
+	}
+	if Failed(findings) {
+		fmt.Fprintln(env.Stderr, "\nerror: this machine cannot be configured yet: put right what failed above, and run this again")
+		return false
+	}
+	return true
+}
+
+// carryOut changes the machine as the plan says, once it has a yes (from --yes, or from the person at the terminal).
+func carryOut(env Env, ctx *Ctx, plan []Step, preview Result, yes bool) bool {
+	if preview.Todo > 0 && !yes {
 		if !env.Interactive {
 			fmt.Fprintln(env.Stderr, "\nerror: changing the machine needs a yes: add --yes (or run this at a terminal)")
-			return 1
+			return false
 		}
 		if !confirm(env, fmt.Sprintf("\n%d step(s) will change this machine. Go ahead?", preview.Todo)) {
 			fmt.Fprintln(env.Stdout, "Nothing was changed.")
-			return 1
+			return false
 		}
 	}
-	if preview.Todo > 0 {
-		fmt.Fprintln(env.Stdout, "\nConfiguring:")
-		if _, err := Run(ctx, plan, Options{}); err != nil {
-			fmt.Fprintf(env.Stderr, "\nerror: %v\nWhat was done stays done: put right the cause and run this again, and it goes on from there.\n", err)
-			return 1
-		}
-	} else {
+	if preview.Todo == 0 {
 		fmt.Fprintln(env.Stdout, "\nNothing to do: this machine is configured as asked.")
+		return true
 	}
-	if err := saveConfig(env, ctx, v); err != nil {
-		fmt.Fprintf(env.Stderr, "warning: the answers could not be saved in %s: %v\n", l.SavedConfig(), err)
-	} else {
-		fmt.Fprintf(env.Stdout, "The answers are saved in %s.\n", l.SavedConfig())
+	fmt.Fprintln(env.Stdout, "\nConfiguring:")
+	if _, err := Run(ctx, plan, Options{}); err != nil {
+		fmt.Fprintf(env.Stderr, "\nerror: %v\nWhat was done stays done: put right the cause and run this again, and it goes on from there.\n", err)
+		return false
 	}
-	fmt.Fprint(env.Stdout, l.Next())
-	return 0
+	return true
 }
 
 func saveConfig(env Env, ctx *Ctx, v *conf.Values) error {
@@ -291,58 +312,75 @@ func status(args []string, env Env) int {
 	}
 	l := ctx.L
 	fmt.Fprintf(env.Stdout, "cbe-portal %s\n  program   %s\n  data      %s\n  server    http://%s\n", env.Version, l.Install, l.Data, l.Bind)
-	// down: something is not running; unread: something could not be asked about, which is not the same and is said differently, but is
-	// not a "running" either.
-	down, unread, needsRoot := false, false, false
-	unknown := func(err error) string {
-		unread = true
-		if errors.Is(err, ErrNeedsRoot) {
-			needsRoot = true
-			return "unknown (needs root)"
-		}
-		return "unknown: " + strings.Join(strings.Fields(err.Error()), " ") // one line: what systemctl or podman said may have several
+	r := &statusReport{env: env}
+	r.services(ctx)
+	if l.Workspace {
+		r.workspaces(ctx)
 	}
+	if r.needsRoot {
+		fmt.Fprint(env.Stderr, "\n")
+		fill(env.Stderr, fmt.Sprintf("The runner's service and the students' containers belong to the account %s, and only root can ask about them: run \"sudo cbe-portalctl status\".", l.RunnerUser), "", "")
+	}
+	if r.down || r.unread {
+		return 1
+	}
+	return 0
+}
+
+// statusReport is what status has said. down: something is not running; unread: something could not be asked about, which is not the
+// same and is said differently, but is not a "running" either.
+type statusReport struct {
+	env                     Env
+	down, unread, needsRoot bool
+}
+
+func (r *statusReport) unknown(err error) string {
+	r.unread = true
+	if errors.Is(err, ErrNeedsRoot) {
+		r.needsRoot = true
+		return "unknown (needs root)"
+	}
+	return "unknown: " + strings.Join(strings.Fields(err.Error()), " ") // one line: what systemctl or podman said may have several
+}
+
+// services says the state of each service.
+func (r *statusReport) services(ctx *Ctx) {
 	for _, s := range Status(ctx) {
 		var state string
 		switch {
 		case s.Err != nil:
-			state = unknown(s.Err)
+			state = r.unknown(s.Err)
 		case s.Active:
 			state = "running"
 		case s.State == "inactive":
-			state, down = "stopped", true
+			state, r.down = "stopped", true
 		default:
 			// failed, activating (a service that is restarted after it failed), deactivating: systemd's own word says more than "stopped".
-			state, down = s.State, true
+			state, r.down = s.State, true
 		}
 		if s.Enabled {
 			state += ", at boot"
 		}
-		fmt.Fprintf(env.Stdout, "  %-44s %s\n", s.Unit, state)
+		fmt.Fprintf(r.env.Stdout, "  %-44s %s\n", s.Unit, state)
 	}
-	if l.Workspace {
-		if ok, why := volumeReady(ctx, l.WorkDir); ok {
-			fmt.Fprintf(env.Stdout, "  %-44s %s: xfs, project quotas\n", "students' volume", l.WorkDir)
-		} else {
-			fmt.Fprintf(env.Stdout, "  %-44s NOT READY: %s\n", "students' volume", why)
-			down = true
-		}
-		count := ""
-		if n, err := RunningContainers(ctx); err != nil {
-			count = unknown(err)
-		} else {
-			count = fmt.Sprint(n)
-		}
-		fmt.Fprintf(env.Stdout, "  %-44s %s\n", "student workspaces running", count)
+}
+
+// workspaces says whether the students' volume is ready, and how many workspaces run.
+func (r *statusReport) workspaces(ctx *Ctx) {
+	l := ctx.L
+	if ok, why := volumeReady(ctx, l.WorkDir); ok {
+		fmt.Fprintf(r.env.Stdout, "  %-44s %s: xfs, project quotas\n", "students' volume", l.WorkDir)
+	} else {
+		fmt.Fprintf(r.env.Stdout, "  %-44s NOT READY: %s\n", "students' volume", why)
+		r.down = true
 	}
-	if needsRoot {
-		fmt.Fprint(env.Stderr, "\n")
-		fill(env.Stderr, fmt.Sprintf("The runner's service and the students' containers belong to the account %s, and only root can ask about them: run \"sudo cbe-portalctl status\".", l.RunnerUser), "", "")
+	count := ""
+	if n, err := RunningContainers(ctx); err != nil {
+		count = r.unknown(err)
+	} else {
+		count = fmt.Sprint(n)
 	}
-	if down || unread {
-		return 1
-	}
-	return 0
+	fmt.Fprintf(r.env.Stdout, "  %-44s %s\n", "student workspaces running", count)
 }
 
 func restart(args []string, env Env) int {
