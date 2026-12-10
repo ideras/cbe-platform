@@ -90,20 +90,26 @@ func TestRunReadsPicturesNextToTheExam(t *testing.T) {
 
 func captureStdout(t *testing.T, call func()) string {
 	t.Helper()
+	return capture(t, &os.Stdout, call)
+}
+
+// capture runs call with the file (os.Stdout or os.Stderr) going to a pipe, and returns what call wrote to it.
+func capture(t *testing.T, file **os.File, call func()) string {
+	t.Helper()
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	saved := os.Stdout
-	os.Stdout = writer
+	saved := *file
+	*file = writer
 	done := make(chan []byte)
 	go func() {
 		data, _ := io.ReadAll(reader)
 		done <- data
 	}()
-	defer func() { os.Stdout = saved }()
+	defer func() { *file = saved }()
 	call()
 	writer.Close()
-	os.Stdout = saved
+	*file = saved
 	return string(<-done)
 }

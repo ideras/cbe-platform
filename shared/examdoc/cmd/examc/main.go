@@ -88,22 +88,38 @@ func runWith(path string, asJSON bool, fillPath, bundlesPath string) int {
 	exam, err := examdoc.CompileDir(source, filepath.Dir(path))
 	var problems examdoc.Problems
 	if errors.As(err, &problems) {
-		fmt.Fprintf(os.Stderr, "%s cannot be imported:\n", path)
-		for _, problem := range problems {
-			fmt.Fprintln(os.Stderr, "  "+problem)
-		}
-		return 1
+		return cannotBeImported(path, problems)
 	}
 	if asJSON {
-		encoder := json.NewEncoder(os.Stdout)
-		encoder.SetIndent("", "  ")
-		encoder.SetEscapeHTML(false)
-		if err := encoder.Encode(exam); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		return 0
+		return printJSON(exam)
 	}
+	summarize(exam)
+	return 0
+}
+
+// cannotBeImported says the problems that keep an exam or a package from being imported, and returns the exit code that says so.
+func cannotBeImported(path string, problems examdoc.Problems) int {
+	fmt.Fprintf(os.Stderr, "%s cannot be imported:\n", path)
+	for _, problem := range problems {
+		fmt.Fprintln(os.Stderr, "  "+problem)
+	}
+	return 1
+}
+
+// printJSON prints a compiled document as the server takes it, and returns the exit code.
+func printJSON(document any) int {
+	encoder := json.NewEncoder(os.Stdout)
+	encoder.SetIndent("", "  ")
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(document); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
+
+// summarize prints the summary of a question exam: its settings, its exercises and items with their answer fields, and the total.
+func summarize(exam examdoc.Exam) {
 	fmt.Printf("%s\n", exam.Title)
 	fmt.Printf("  %d min, navigation %s, %d answer fields\n", exam.DurationSeconds/60, exam.Navigation, exam.Content.SlotCount())
 	if summary := calculatorSummary(exam.Tools); summary != "" {
@@ -124,7 +140,6 @@ func runWith(path string, asJSON bool, fillPath, bundlesPath string) int {
 	if total, ok := exam.Content.Points(); ok {
 		fmt.Printf("  total: %g points\n", total)
 	}
-	return 0
 }
 
 // runFill prints the exam with a student's answers in it, to see the format by hand. The original front matter is kept;
@@ -220,11 +235,7 @@ func runWorkspace(path, dir string, asJSON bool, bundlesPath string) int {
 	exam, bundles, err := examdoc.CompileWorkspaceDir(dir)
 	var problems examdoc.Problems
 	if errors.As(err, &problems) {
-		fmt.Fprintf(os.Stderr, "%s cannot be imported:\n", path)
-		for _, problem := range problems {
-			fmt.Fprintln(os.Stderr, "  "+problem)
-		}
-		return 1
+		return cannotBeImported(path, problems)
 	}
 	if bundlesPath != "" {
 		if err := writeBundles(bundlesPath, bundles); err != nil {
@@ -233,15 +244,15 @@ func runWorkspace(path, dir string, asJSON bool, bundlesPath string) int {
 		}
 	}
 	if asJSON {
-		encoder := json.NewEncoder(os.Stdout)
-		encoder.SetIndent("", "  ")
-		encoder.SetEscapeHTML(false)
-		if err := encoder.Encode(exam); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		return 0
+		return printJSON(exam)
 	}
+	summarizeWorkspace(exam)
+	summarizeBundles(exam.Workspace, bundles)
+	return 0
+}
+
+// summarizeWorkspace prints the summary of a workspace exam: its settings, its buttons, its resources, its TODO list and the total.
+func summarizeWorkspace(exam examdoc.WorkspaceExam) {
 	workspace := exam.Workspace
 	terminal := "off"
 	if workspace.Terminal {
@@ -273,6 +284,10 @@ func runWorkspace(path, dir string, asJSON bool, bundlesPath string) int {
 	if total, ok := exam.Content.Points(); ok {
 		fmt.Printf("  total: %g points\n", total)
 	}
+}
+
+// summarizeBundles prints what the package's bundles hold, and the warnings of its image's Containerfile.
+func summarizeBundles(workspace examdoc.WorkspaceSettings, bundles examdoc.WorkspaceBundles) {
 	fmt.Printf("  starter bundle: %s\n", describeBundle(bundles.Starter))
 	if bundles.Grading != nil {
 		fmt.Printf("  grading bundle: %s\n", describeBundle(*bundles.Grading))
@@ -289,7 +304,6 @@ func runWorkspace(path, dir string, asJSON bool, bundlesPath string) int {
 			fmt.Printf("  warning: %s\n", warning)
 		}
 	}
-	return 0
 }
 
 var tagPattern = regexp.MustCompile(`<[^>]*>`)
