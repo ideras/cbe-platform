@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,22 +16,7 @@ const example = "../../../../testdata/workspace/lab-listas"
 // captureStderr is captureStdout for the standard error: the problems of a package are written there.
 func captureStderr(t *testing.T, call func()) string {
 	t.Helper()
-	reader, writer, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	saved := os.Stderr
-	os.Stderr = writer
-	done := make(chan []byte)
-	go func() {
-		data, _ := io.ReadAll(reader)
-		done <- data
-	}()
-	defer func() { os.Stderr = saved }()
-	call()
-	writer.Close()
-	os.Stderr = saved
-	return string(<-done)
+	return capture(t, &os.Stderr, call)
 }
 
 // A folder that holds workspace.md is a workspace package, and so is the path of the workspace.md in it.
