@@ -29,6 +29,9 @@ type fakeWorkspace struct {
 	requests  []map[string]any
 	inputs    [][]byte
 	conns     []*websocket.Conn
+	// accepting counts the dials being accepted whose connection is not in conns yet: the client can see a connection as made
+	// before the server has recorded it.
+	accepting int
 	// silent makes the server not answer requests.
 	silent bool
 	view   workspaceReply
@@ -53,18 +56,24 @@ func (f *fakeWorkspace) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.headers = append(f.headers, r.Header.Clone())
 	status, closeWith := f.status, f.closeWith
 	f.closeWith = ""
+	if status == 0 {
+		f.accepting++
+	}
 	f.mu.Unlock()
 	if status != 0 {
 		http.Error(w, "refused", status)
 		return
 	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
+	f.mu.Lock()
+	f.accepting--
+	if err == nil {
+		f.conns = append(f.conns, conn)
+	}
+	f.mu.Unlock()
 	if err != nil {
 		return
 	}
-	f.mu.Lock()
-	f.conns = append(f.conns, conn)
-	f.mu.Unlock()
 	if closeWith != "" {
 		_ = conn.Close(websocket.StatusNormalClosure, closeWith)
 		return
@@ -111,12 +120,26 @@ func (f *fakeWorkspace) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// current is the connection the server has now (the last one), once it has recorded every connection it was accepting.
+func (f *fakeWorkspace) current() *websocket.Conn {
+	f.t.Helper()
+	var conn *websocket.Conn
+	waitFor(f.t, "the server to record the connection", func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.accepting > 0 || len(f.conns) == 0 {
+			return false
+		}
+		conn = f.conns[len(f.conns)-1]
+		return true
+	})
+	return conn
+}
+
 // send writes a message to the connection the server has now (the last one).
 func (f *fakeWorkspace) send(kind websocket.MessageType, data []byte) {
-	f.mu.Lock()
-	conn := f.conns[len(f.conns)-1]
-	f.mu.Unlock()
-	if err := conn.Write(context.Background(), kind, data); err != nil {
+	f.t.Helper()
+	if err := f.current().Write(context.Background(), kind, data); err != nil {
 		f.t.Fatalf("send: %v", err)
 	}
 }
@@ -126,10 +149,8 @@ func (f *fakeWorkspace) output(term uint32, text string) {
 }
 
 func (f *fakeWorkspace) drop() {
-	f.mu.Lock()
-	conn := f.conns[len(f.conns)-1]
-	f.mu.Unlock()
-	_ = conn.CloseNow()
+	f.t.Helper()
+	_ = f.current().CloseNow()
 }
 
 func (f *fakeWorkspace) count() (dials int) {
