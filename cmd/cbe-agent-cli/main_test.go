@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +17,13 @@ import (
 
 // The harness is tested against a real agent in this process: it is what the later phases' tests use, so it has to be right.
 func startAgent(t *testing.T) (socket, work string) {
+	t.Helper()
+	socket, work, _ = startStoppableAgent(t)
+	return socket, work
+}
+
+// startStoppableAgent is startAgent with a way to stop the agent before the test ends.
+func startStoppableAgent(t *testing.T) (socket, work string, stop func()) {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "cli")
 	if err != nil {
@@ -34,11 +42,12 @@ func startAgent(t *testing.T) (socket, work string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { _ = a.Serve(ctx); close(done) }()
-	t.Cleanup(func() { cancel(); <-done })
+	stop = sync.OnceFunc(func() { cancel(); <-done })
+	t.Cleanup(stop)
 	for range 500 {
 		if _, err := os.Stat(cfg.Socket); err == nil {
 			time.Sleep(20 * time.Millisecond)
-			return cfg.Socket, work
+			return cfg.Socket, work, stop
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
