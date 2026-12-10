@@ -241,3 +241,65 @@ func TestSetChecksWhatAKeyTakes(t *testing.T) {
 	_ = v.Set("WORK_DIR", "${DATA_DIR}/y")
 	_ = v.Get("DATA_DIR")
 }
+
+// What each kind of key refuses, in the words it is refused with.
+func TestEachKindSaysWhyItRefusesAValue(t *testing.T) {
+	for _, test := range []struct {
+		spec        Spec
+		value, want string
+	}{
+		{Spec{Kind: Int, Max: 10}, "ten", `"ten" is not a whole number`},
+		{Spec{Kind: Int, Max: 10}, "11", "11 is out of range (0 to 10)"},
+		{Spec{Kind: Size, Min: 1 << 30}, "512M", "512M is too small (the least is 1G)"},
+		{Spec{Kind: Name}, "Root", `"Root" is not the name of an account (lower case letters, digits, _ and -)`},
+		{Spec{Kind: Registries}, " , ", "it needs a value"},
+		{Spec{Kind: Text}, "a;b", "it holds a character that is not allowed (letters, digits, spaces and _ . / : = @ , + - only)"},
+		{Spec{Kind: Bool}, "", "it needs a value"},
+	} {
+		if _, err := normalize(test.spec, test.value); err == nil || err.Error() != test.want {
+			t.Errorf("%v %q: %v, want %q", test.spec.Kind, test.value, err, test.want)
+		}
+	}
+	for _, test := range []struct {
+		spec        Spec
+		value, want string
+	}{
+		{Spec{Kind: Int, Max: 10}, "07", "7"},
+		{Spec{Kind: Size, Min: 1 << 30}, "64g", "64G"},
+		{Spec{Kind: Name}, "cbe-server", "cbe-server"},
+		{Spec{Kind: Text}, " -a   -b ", "-a -b"},
+		{Spec{Kind: Bool}, "ON", "yes"},
+		{Spec{Kind: Bool, Optional: true}, "", ""},
+	} {
+		if got, err := normalize(test.spec, test.value); err != nil || got != test.want {
+			t.Errorf("%v %q -> %q, %v; want %q", test.spec.Kind, test.value, got, err, test.want)
+		}
+	}
+}
+
+// A key that is wrong stops the cross-checks: the keys are reported, and nothing is said about how they sit together.
+func TestAWrongKeyIsReportedBeforeTheCrossChecks(t *testing.T) {
+	// DATA_DIR is a good path, and the database's default under it is too long to be one.
+	data := "/home/" + strings.Repeat("d", 190)
+	p := problems(t, "DATA_DIR="+data+"\n")
+	text := strings.Join(p.Errors, "\n")
+	if p.OK() || !strings.HasPrefix(text, "DATABASE_FILEPATH: ") || strings.Contains(text, "cannot be under /home") {
+		t.Errorf("errors = %q", p.Errors)
+	}
+}
+
+// What is set and has no effect, or sits apart, is said once, as a warning.
+func TestTheVolumeFileWarnings(t *testing.T) {
+	p := problems(t, "WORKSPACE_ENABLED=yes\nCREATE_XFS_VOLUME=yes\nXFS_VOLUME_FILE=/srv/work.img\n")
+	if !p.OK() || len(p.Warnings) != 1 || p.Warnings[0] != "XFS_VOLUME_FILE (/srv/work.img) is not under DATA_DIR: it is kept apart from the rest of the data" {
+		t.Errorf("a volume file outside DATA_DIR: %+v", p)
+	}
+	p = problems(t, "WORKSPACE_ENABLED=yes\nXFS_VOLUME_FILE=/var/lib/cbe-portal/work.img\n")
+	if !p.OK() || len(p.Warnings) != 1 || p.Warnings[0] != "XFS_VOLUME_FILE is set, and ignored: CREATE_XFS_VOLUME is no (WORK_DIR must already be an XFS mount)" {
+		t.Errorf("a volume file with no volume to make: %+v", p)
+	}
+	p = problems(t, "SCREENSHOTS_DIR=/srv/shots\n")
+	if p.OK() || p.Errors[0] != "SCREENSHOTS_DIR must be a folder under DATA_DIR (/srv/shots)" {
+		t.Errorf("screenshots outside DATA_DIR: %q", p.Errors)
+	}
+}
