@@ -289,15 +289,7 @@ func accountsStep() Step {
 	return Step{
 		Name: "the accounts and the group",
 		Check: func(c *Ctx) (bool, string, error) {
-			var left []string
-			for _, name := range []string{c.L.ServerUser, c.L.RunnerUser} {
-				if _, ok := c.Sys.Lookup(name); ok && (name == c.L.ServerUser || c.L.Workspace) {
-					left = append(left, name)
-				}
-			}
-			if _, ok := c.Sys.LookupGroup(c.L.IPCGroup); ok && c.L.Workspace {
-				left = append(left, "group "+c.L.IPCGroup)
-			}
+			left := accountsLeft(c)
 			if len(left) == 0 {
 				return true, "", nil
 			}
@@ -305,15 +297,8 @@ func accountsStep() Step {
 		},
 		Apply: func(c *Ctx) error {
 			if c.L.Workspace {
-				if u, ok := c.Sys.Lookup(c.L.RunnerUser); ok {
-					// Lingering keeps the runner's user manager (and what runs under it) up after its services are stopped, and
-					// userdel will not delete an account that has a process: the manager is told to stop first.
-					_, _ = c.Sys.Run("loginctl", "disable-linger", u.Name)
-					_, _ = c.Sys.Run("loginctl", "terminate-user", u.Name)
-					_, _ = c.systemctl("stop", fmt.Sprintf("user@%d.service", u.UID))
-					if err := deleteAccount(c, u.Name, true); err != nil {
-						return err
-					}
+				if err := removeRunner(c); err != nil {
+					return err
 				}
 			}
 			if _, ok := c.Sys.Lookup(c.L.ServerUser); ok {
@@ -329,6 +314,34 @@ func accountsStep() Step {
 			return nil
 		},
 	}
+}
+
+// accountsLeft are the accounts and the group of this installation that are still there.
+func accountsLeft(c *Ctx) []string {
+	var left []string
+	for _, name := range []string{c.L.ServerUser, c.L.RunnerUser} {
+		if _, ok := c.Sys.Lookup(name); ok && (name == c.L.ServerUser || c.L.Workspace) {
+			left = append(left, name)
+		}
+	}
+	if _, ok := c.Sys.LookupGroup(c.L.IPCGroup); ok && c.L.Workspace {
+		left = append(left, "group "+c.L.IPCGroup)
+	}
+	return left
+}
+
+// removeRunner deletes the runner's account, and its home, when it is there.
+func removeRunner(c *Ctx) error {
+	u, ok := c.Sys.Lookup(c.L.RunnerUser)
+	if !ok {
+		return nil
+	}
+	// Lingering keeps the runner's user manager (and what runs under it) up after its services are stopped, and
+	// userdel will not delete an account that has a process: the manager is told to stop first.
+	_, _ = c.Sys.Run("loginctl", "disable-linger", u.Name)
+	_, _ = c.Sys.Run("loginctl", "terminate-user", u.Name)
+	_, _ = c.systemctl("stop", fmt.Sprintf("user@%d.service", u.UID))
+	return deleteAccount(c, u.Name, true)
 }
 
 // pause is how long the removal of an account waits for its processes to be gone; the tests do not wait.

@@ -126,18 +126,7 @@ func mountOfDevice(c *Ctx, device string) (fstype string, target string, mounted
 // prepareVolume makes what is to be mounted and says its /etc/fstab line.
 func prepareVolume(c *Ctx) (source, fstab string, err error) {
 	if c.L.VolumeDevice != "" {
-		device := c.L.VolumeDevice
-		if t, _ := c.Sys.Run("blkid", "-o", "value", "-s", "TYPE", device); strings.TrimSpace(t) != "xfs" {
-			// It has been asked for, by name, and erase has been said: validation does not let this step be reached otherwise.
-			if _, err := c.Sys.Run("mkfs.xfs", "-q", "-f", "-L", "cbework", device); err != nil {
-				return "", "", err
-			}
-		}
-		uuid, err := c.Sys.Run("blkid", "-o", "value", "-s", "UUID", device)
-		if err != nil || strings.TrimSpace(uuid) == "" {
-			return "", "", fmt.Errorf("the UUID of %s cannot be read: %v", device, err)
-		}
-		return device, fmt.Sprintf("UUID=%s %s xfs prjquota,nofail 0 0", strings.TrimSpace(uuid), c.L.WorkDir), nil
+		return prepareDevice(c, c.L.VolumeDevice)
 	}
 	file := c.L.VolumeFile
 	folder := path.Dir(file)
@@ -151,40 +140,70 @@ func prepareVolume(c *Ctx) (source, fstab string, err error) {
 	created := false
 	if !c.Sys.Stat(file).Exists {
 		created = true
-		if err := c.Sys.MkdirAll(folder, 0o755); err != nil {
-			return "", "", err
-		}
-		if _, err := c.Sys.Run("touch", file); err != nil {
-			return "", "", err
-		}
-		// A copy-on-write file system (btrfs) would copy a loop image on every write: no copy-on-write, while the file is empty.
-		if t, _ := c.Sys.Run("stat", "-f", "-c", "%T", folder); strings.TrimSpace(t) == "btrfs" {
-			if _, err := c.Sys.Run("chattr", "+C", file); err != nil {
-				return "", "", fmt.Errorf("the folder is on btrfs and %s cannot be made without copy-on-write: %w", file, err)
-			}
-		}
-		if _, err := c.Sys.Run("truncate", "-s", size, file); err != nil {
+		if err := makeVolumeFile(c, file, size); err != nil {
 			return "", "", err
 		}
 	}
 	if err := c.Sys.Chmod(file, 0o600); err != nil { // the raw image holds every student's files: root only
 		return "", "", err
 	}
+	if err := formatVolumeFile(c, file, created); err != nil {
+		return "", "", err
+	}
+	return file, fmt.Sprintf("%s %s xfs loop,prjquota,nofail,x-systemd.requires-mounts-for=%s 0 0", file, c.L.WorkDir, folder), nil
+}
+
+// prepareDevice formats a device that is not XFS yet, and says its /etc/fstab line, by its UUID.
+func prepareDevice(c *Ctx, device string) (source, fstab string, err error) {
+	if t, _ := c.Sys.Run("blkid", "-o", "value", "-s", "TYPE", device); strings.TrimSpace(t) != "xfs" {
+		// It has been asked for, by name, and erase has been said: validation does not let this step be reached otherwise.
+		if _, err := c.Sys.Run("mkfs.xfs", "-q", "-f", "-L", "cbework", device); err != nil {
+			return "", "", err
+		}
+	}
+	uuid, err := c.Sys.Run("blkid", "-o", "value", "-s", "UUID", device)
+	if err != nil || strings.TrimSpace(uuid) == "" {
+		return "", "", fmt.Errorf("the UUID of %s cannot be read: %v", device, err)
+	}
+	return device, fmt.Sprintf("UUID=%s %s xfs prjquota,nofail 0 0", strings.TrimSpace(uuid), c.L.WorkDir), nil
+}
+
+// makeVolumeFile makes the volume file, of its size and with nothing in it.
+func makeVolumeFile(c *Ctx, file, size string) error {
+	folder := path.Dir(file)
+	if err := c.Sys.MkdirAll(folder, 0o755); err != nil {
+		return err
+	}
+	if _, err := c.Sys.Run("touch", file); err != nil {
+		return err
+	}
+	// A copy-on-write file system (btrfs) would copy a loop image on every write: no copy-on-write, while the file is empty.
+	if t, _ := c.Sys.Run("stat", "-f", "-c", "%T", folder); strings.TrimSpace(t) == "btrfs" {
+		if _, err := c.Sys.Run("chattr", "+C", file); err != nil {
+			return fmt.Errorf("the folder is on btrfs and %s cannot be made without copy-on-write: %w", file, err)
+		}
+	}
+	_, err := c.Sys.Run("truncate", "-s", size, file)
+	return err
+}
+
+// formatVolumeFile formats the volume file as XFS, when this run has just made it; one that is XFS already is left as it is.
+func formatVolumeFile(c *Ctx, file string, created bool) error {
 	t, _ := c.Sys.Run("blkid", "-o", "value", "-s", "TYPE", file)
 	switch strings.TrimSpace(t) {
 	case "xfs":
 	case "":
 		// Only a file this run has just made is formatted: one that is there already may hold something that has no signature to be seen.
 		if !created {
-			return "", "", fmt.Errorf("%s has no file system and was not made by this run, so it is not formatted", file)
+			return fmt.Errorf("%s has no file system and was not made by this run, so it is not formatted", file)
 		}
 		if _, err := c.Sys.Run("mkfs.xfs", "-q", "-L", "cbework", file); err != nil {
-			return "", "", err
+			return err
 		}
 	default:
-		return "", "", fmt.Errorf("%s is a %s file system, not XFS, and is not formatted over", file, strings.TrimSpace(t))
+		return fmt.Errorf("%s is a %s file system, not XFS, and is not formatted over", file, strings.TrimSpace(t))
 	}
-	return file, fmt.Sprintf("%s %s xfs loop,prjquota,nofail,x-systemd.requires-mounts-for=%s 0 0", file, c.L.WorkDir, folder), nil
+	return nil
 }
 
 // sizeArg is a size for truncate.
