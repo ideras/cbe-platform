@@ -51,8 +51,8 @@ build/examc -json -bundles pkg testdata/workspace/lab-carga > pkg/document.json
 
 With `-admin-token-file` and `-package` it first makes a class of `LT001` to `LT040` and the exam, published, with a PIN it prints; without them it takes `-pin` of an exam that is
 there. It exits with status 3 when the 95th percentile of an autosave is over 300 ms. Everything it needs the server to have is what a real exam needs: the runner, the image `cbe/cpp20`.
-**After it,** delete the exam in the proctor application; the containers go after the retention time (`-workspace-retention`, 48 hours by default; start the server with a short
-one for the test).
+**After it,** delete the exam in the proctor application: its containers, transcripts and stored files are removed within a few seconds (decision SLOT-2). (An exam that is not
+deleted has its containers removed after the retention time, `-workspace-retention`, 48 hours by default.)
 
 ## Running it with the router in the middle (done on 2026-11-15)
 

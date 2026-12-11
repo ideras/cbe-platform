@@ -357,6 +357,8 @@ func (m *Manager) Supervise(ctx context.Context) {
 			go func() {
 				defer refreshing.Store(false)
 				m.refreshStats(ctx)
+				// What deleted exams left is removed as soon as it can be, and tried again until it is.
+				m.CleanDeleted(ctx)
 			}()
 		}
 		select {

@@ -296,6 +296,15 @@ type Repository interface {
 	// Roster lists the students of a workspace exam, the ones who have logged in.
 	Roster(ctx context.Context, examID string) ([]RosterRow, error)
 
+	// What deleted exams left outside the database (see CleanDeleted). Deleting an exam lists its sessions and the stored files it used;
+	// each Forget takes what was removed off the list.
+	DeletedSessions(ctx context.Context) ([]string, error)
+	ForgetDeletedSession(ctx context.Context, sessionID string) error
+	DeletedBlobs(ctx context.Context) ([]BlobRef, error)
+	// LiveBlobs lists the stored files the exams there are use.
+	LiveBlobs(ctx context.Context) ([]BlobRef, error)
+	ForgetDeletedBlobs(ctx context.Context, refs []BlobRef) error
+
 	// Image builds (Phase 7). CreateImageBuild queues a build of the exam's image bundle (ErrBuildBusy when one is queued or running for the
 	// exam). StartImageBuild marks it running; FinishImageBuild records how it ended (the record's state, failure, base, warnings and log).
 	// InterruptImageBuilds marks every build that is queued or running as failed (the server that was running it stopped). ImageBuild reads

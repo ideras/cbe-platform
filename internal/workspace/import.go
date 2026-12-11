@@ -105,6 +105,7 @@ func (im *Importer) Import(ctx context.Context, classID string, documentJSON, st
 	if len(problems.Problems) > 0 {
 		return "", problems
 	}
+	defer im.Blobs.Keep()()
 	if err := im.keepBundles(starter, grading, image); err != nil {
 		return "", err
 	}
