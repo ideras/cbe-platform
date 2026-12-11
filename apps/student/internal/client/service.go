@@ -373,6 +373,7 @@ func (s *Service) Login(ctx context.Context, server, account, pin string) (View,
 		}
 	}
 	var reply loginReply
+	asked := time.Now()
 	err = requestJSON(request, s.http, base, "", http.MethodPost, "/login", struct {
 		Account string `json:"account_number"`
 		PIN     string `json:"exam_pin"`
@@ -383,7 +384,7 @@ func (s *Service) Login(ctx context.Context, server, account, pin string) (View,
 	if reply.Token == "" || reply.SessionID == "" || reply.DeadlineAt.IsZero() || reply.ServerTime.IsZero() {
 		return View{}, errors.New("Login response is invalid. Retry login to resume; the server may have started the session.")
 	}
-	s.startSession(base, account, reply)
+	s.startSession(base, account, reply, asked)
 	return s.load(request)
 }
 
@@ -414,9 +415,9 @@ func (s *Service) loginAllowed() error {
 	return nil
 }
 
-// startSession takes the session the server opened: the service, the capture manager, the sound, the monitor and the
-// calculator's queue work for it from now on, and the exam is loaded next.
-func (s *Service) startSession(base, account string, reply loginReply) {
+// startSession takes the session the server opened, in the answer to a login asked for at asked: the service, the capture
+// manager, the sound, the monitor and the calculator's queue work for it from now on, and the exam is loaded next.
+func (s *Service) startSession(base, account string, reply loginReply, asked time.Time) {
 	// Older servers don't send roster identity; the accepted account number is still available.
 	if reply.AccountNumber != "" {
 		account = reply.AccountNumber
@@ -434,11 +435,11 @@ func (s *Service) startSession(base, account string, reply loginReply) {
 	}
 	s.monitor.setRemoteTools(reply.RemoteTools)
 	s.monitor.start(base, reply.Token, reply.Policy)
-	s.monitor.setNetworkLocksLeft(reply.NetworkLocksLeft)
+	s.monitor.setNetworkLocksLeft(reply.NetworkLocksLeft, asked)
 	s.tools.start(base, reply.Token)
 	s.mu.Lock()
 	s.locked = reply.Locked
-	s.monitor.setServerLock(reply.Locked)
+	s.monitor.setServerLock(reply.Locked, asked)
 	s.mu.Unlock()
 }
 func (s *Service) RetryLoad(ctx context.Context) (View, error) {
@@ -474,7 +475,7 @@ func (s *Service) load(ctx context.Context) (View, error) {
 		s.monitor.stop("Session finalized; ordinary telemetry stopped.")
 	}
 	s.locked = l.status.Locked
-	s.monitor.setServerLock(l.status.Locked)
+	s.monitor.setServerLock(l.status.Locked, l.observedAt)
 	if l.examErr != nil {
 		return s.examRefusedLocked(l.examErr, l.status)
 	}
@@ -536,7 +537,7 @@ func (s *Service) fetchLoad(ctx context.Context, base, token string) loaded {
 func (s *Service) takeStatusLocked(status Status, observedAt time.Time) {
 	s.observeStatus(status, observedAt)
 	s.monitor.setPolicy(status.Policy)
-	s.monitor.setNetworkLocksLeft(status.NetworkLocksLeft)
+	s.monitor.setNetworkLocksLeft(status.NetworkLocksLeft, observedAt)
 	s.stale = false
 	s.statusError = ""
 }
@@ -963,12 +964,12 @@ func (s *Service) pollOnce() {
 	}
 	s.takeStatusLocked(status, observedAt)
 	defer s.syncWorkspace()
-	s.followStatusLocked(status, previousDeadline)
+	s.followStatusLocked(status, previousDeadline, observedAt)
 }
 
-// followStatusLocked follows what a polled status says: the exercise a forward-only student is on, and the end of the exam,
-// its lock, or a proctor's unlock. previousDeadline is the deadline before this status, or zero.
-func (s *Service) followStatusLocked(status Status, previousDeadline time.Time) {
+// followStatusLocked follows what a polled status, asked for at askedAt, says: the exercise a forward-only student is on, and the
+// end of the exam, its lock, or a proctor's unlock. previousDeadline is the deadline before this status, or zero.
+func (s *Service) followStatusLocked(status Status, previousDeadline, askedAt time.Time) {
 	// The server only ever moves a student forward, so a status read before an advance was confirmed cannot move them back.
 	if s.exam != nil && s.exam.forwardOnly() && status.CurrentExercise < len(s.exam.Content.Exercises) {
 		s.exercise = max(s.exercise, status.CurrentExercise)
@@ -986,11 +987,13 @@ func (s *Service) followStatusLocked(status Status, previousDeadline time.Time) 
 			s.unlockNote, s.addedSeconds = "", 0
 		}
 		s.locked = status.Locked
-		s.monitor.setServerLock(status.Locked)
+		s.monitor.setServerLock(status.Locked, askedAt)
 		s.phase = "locked"
 	default:
-		s.monitor.setServerLock(nil)
-		if s.locked != nil {
+		// The monitor tells whether this status ended the lock: one asked for before the server had the lock on its record says
+		// nothing of it, and the lock may be one no status has shown, known from the answer to the report of it. A lock a status
+		// showed that the monitor no longer has is over too.
+		if s.monitor.setServerLock(nil, askedAt) || s.locked != nil && !s.monitor.isLocked() {
 			s.unlockedLocked(status, previousDeadline)
 		}
 	}
