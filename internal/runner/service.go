@@ -38,6 +38,8 @@ type meta struct {
 	Resources Resources `json:"resources"`
 	Seeded    bool      `json:"seeded"`
 	CreatedAt time.Time `json:"created_at"`
+	// Retired says the session is over (Retire): the container holds none of the memory budget unless it is started again.
+	Retired bool `json:"retired,omitempty"`
 }
 
 // Service is the runner: the operations of Appendix E over a Runtime, the quota helper and the agents.
@@ -312,6 +314,14 @@ func (s *Service) Start(ctx context.Context, session string) (Status, error) {
 		if !m.Seeded {
 			return fmt.Errorf("%w: the starter has not been put in yet", ErrConflict)
 		}
+		if m.Retired {
+			// It takes its memory again, so the budget is asked as for a new container, and held until it has started.
+			s.createMu.Lock()
+			defer s.createMu.Unlock()
+			if err := s.unretire(ctx, m, c.State); err != nil {
+				return err
+			}
+		}
 		switch c.State {
 		case StateRunning:
 			return nil
@@ -344,21 +354,54 @@ func (s *Service) Unpause(ctx context.Context, session string) (Status, error) {
 
 // Stop is container.stop: the agent is asked to end, and killed if it does not within the stop time.
 func (s *Service) Stop(ctx context.Context, session string) (Status, error) {
+	status, err := s.change(ctx, session, func(m meta, c Inspected) error { return s.stop(ctx, m, c.State) }, false)
+	if err == nil {
+		s.dropLink(session)
+	}
+	return status, err
+}
+
+// Retire is container.retire: for a session that is over. The container is stopped, so that its processes hold no memory, and noted as
+// retired, so that the budget does not count it whatever the runtime later calls its state: after a boot, a container that was paused
+// reads as one that was made and not started. Its /work stays until Remove. Asking again changes nothing.
+func (s *Service) Retire(ctx context.Context, session string) (Status, error) {
 	status, err := s.change(ctx, session, func(m meta, c Inspected) error {
-		if c.State != StateRunning && c.State != StatePaused {
-			return nil
+		if err := s.stop(ctx, m, c.State); err != nil {
+			return err
 		}
-		if c.State == StatePaused {
-			if err := s.rt.Unpause(ctx, m.Name); err != nil {
-				return err
-			}
-		}
-		return s.rt.Stop(ctx, m.Name, s.cfg.StopTimeout())
+		m.Retired = true
+		return s.writeMeta(m)
 	}, false)
 	if err == nil {
 		s.dropLink(session)
 	}
 	return status, err
+}
+
+// stop ends a container that is running or paused; any other is left as it is. The caller holds the session's lock.
+func (s *Service) stop(ctx context.Context, m meta, state string) error {
+	switch state {
+	case StatePaused:
+		if err := s.rt.Unpause(ctx, m.Name); err != nil {
+			return err
+		}
+	case StateRunning:
+	default:
+		return nil
+	}
+	return s.rt.Stop(ctx, m.Name, s.cfg.StopTimeout())
+}
+
+// unretire puts a retired container back under the memory budget. The caller holds createMu.
+func (s *Service) unretire(ctx context.Context, m meta, state string) error {
+	// A running or paused one is counted already (committedMB).
+	if state != StateRunning && state != StatePaused {
+		if err := s.checkBudget(ctx, m.Resources.MemoryMB); err != nil {
+			return err
+		}
+	}
+	m.Retired = false
+	return s.writeMeta(m)
 }
 
 func (s *Service) change(ctx context.Context, session string, act func(meta, Inspected) error, link bool) (Status, error) {
@@ -592,7 +635,8 @@ func (s *Service) ImageInspect(ctx context.Context, name string) (ImageStatus, e
 func (s *Service) MemoryBudgetMB() int { return s.budgetMB }
 
 // committedMB adds up the memory limits of the containers the runner has that hold memory: the ones made and not started (their limit is
-// reserved), the running ones and the frozen ones (a frozen container keeps what it had).
+// reserved), the running ones and the paused ones (a paused container keeps what it had). A retired one that is neither running nor
+// paused holds none.
 func (s *Service) committedMB(ctx context.Context) (int, error) {
 	list, err := s.rt.List(ctx, LabelManaged, "1")
 	if err != nil {
@@ -606,6 +650,9 @@ func (s *Service) committedMB(ctx context.Context) (int, error) {
 		m, err := s.readMeta(c.Labels[LabelSession])
 		if err != nil {
 			total += s.cfg.Max.MemoryMB // a container with no note of ours is counted at the most it could have
+			continue
+		}
+		if m.Retired && c.State != StateRunning && c.State != StatePaused {
 			continue
 		}
 		total += m.Resources.MemoryMB

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"exam-platform/internal/runner"
 	"exam-platform/internal/service"
 	"exam-platform/internal/workspace"
 	"exam-platform/internal/workspace/workspacetest"
@@ -741,9 +742,9 @@ func TestTheDeadlineFreezesTheContainerAndRetentionRemovesIt(t *testing.T) {
 	if f.runner.State(login.SessionID) != "running" {
 		t.Fatalf("frozen inside the grace period: %s", f.runner.State(login.SessionID))
 	}
-	// After it, the last snapshot is taken and the container paused.
+	// After it, the last snapshot is taken and the container stopped.
 	f.superviseAt(start.Add(3600*time.Second + 121*time.Second))
-	if f.runner.State(login.SessionID) != "paused" {
+	if f.runner.State(login.SessionID) != "exited" {
 		t.Fatalf("state = %s", f.runner.State(login.SessionID))
 	}
 	snap, err := f.repo.LatestSnapshot(context.Background(), login.SessionID)
@@ -811,6 +812,55 @@ func TestARestartedServerPicksUpWhereItWas(t *testing.T) {
 	}
 	if got := readFile(t, filepath.Join(f.work(login.SessionID), "survives.txt")); got != "yes" {
 		t.Errorf("file = %q", got)
+	}
+}
+
+// A session frozen by an earlier version has its container paused, which holds memory: the server retires it when it next looks, once.
+func TestAFinishedSessionLeftPausedIsRetired(t *testing.T) {
+	f := newWorkspaceFixture(t, nil)
+	login := f.loginReady(t, "0012")
+	ctx := context.Background()
+	if w := request(f.router, "POST", "/submit", `{"answers":{}}`, "Bearer "+login.SessionToken); w.Code != 200 {
+		t.Fatalf("final submit = %d %s", w.Code, w.Body.String())
+	}
+	f.manager.SuperviseOnce(ctx)
+	if _, err := f.runner.Start(ctx, login.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.runner.Pause(ctx, login.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	restarted := workspace.NewManager(workspace.Options{Repo: f.repo, Runner: f.runner, Blobs: f.blobs, Logger: f.logger, Now: f.clock.Now})
+	before := len(f.runner.Calls)
+	restarted.SuperviseOnce(ctx)
+	restarted.SuperviseOnce(ctx)
+	if got := f.runner.State(login.SessionID); got != "exited" {
+		t.Errorf("the container is %s", got)
+	}
+	if got, want := strings.Join(f.runner.Calls[before:], ", "), "retire "+login.SessionID; got != want {
+		t.Errorf("the runner was asked %q, not %q", got, want)
+	}
+}
+
+// olderRunner is a runner from before it could retire a container: it answers that there is no such thing.
+type olderRunner struct{ workspace.RunnerAPI }
+
+func (olderRunner) Retire(context.Context, string) (runner.Status, error) {
+	return runner.Status{}, runner.ErrNotFound
+}
+
+func TestARunnerThatCannotRetireStillHasTheContainerPaused(t *testing.T) {
+	f := newWorkspaceFixture(t, nil)
+	login := f.loginReady(t, "0012")
+	ctx := context.Background()
+	if w := request(f.router, "POST", "/submit", `{"answers":{}}`, "Bearer "+login.SessionToken); w.Code != 200 {
+		t.Fatalf("final submit = %d %s", w.Code, w.Body.String())
+	}
+	manager := workspace.NewManager(workspace.Options{Repo: f.repo, Runner: olderRunner{f.runner}, Blobs: f.blobs, Logger: f.logger, Now: f.clock.Now})
+	manager.SuperviseOnce(ctx)
+	info, err := f.repo.Session(ctx, login.SessionID)
+	if err != nil || info.State != workspace.StateFrozen || f.runner.State(login.SessionID) != "paused" {
+		t.Errorf("session %s, container %s, %v", info.State, f.runner.State(login.SessionID), err)
 	}
 }
 

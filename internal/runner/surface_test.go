@@ -20,6 +20,7 @@ var appendixE = []string{
 	"POST /v1/containers/{session}/pause",   // container.pause
 	"POST /v1/containers/{session}/unpause", // container.unpause
 	"POST /v1/containers/{session}/stop",    // container.stop
+	"POST /v1/containers/{session}/retire",  // container.retire (SLOT-1)
 	"POST /v1/containers/{session}/remove",  // container.remove
 	"GET /v1/containers/{session}",          // container.status
 	"GET /v1/containers/{session}/stats",    // container.stats

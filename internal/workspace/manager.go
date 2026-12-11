@@ -22,6 +22,8 @@ type RunnerAPI interface {
 	Pause(ctx context.Context, session string) (runner.Status, error)
 	Unpause(ctx context.Context, session string) (runner.Status, error)
 	Stop(ctx context.Context, session string) (runner.Status, error)
+	// Retire stops the container of a session that is over and takes it off the runner's memory budget.
+	Retire(ctx context.Context, session string) (runner.Status, error)
 	Remove(ctx context.Context, session string) error
 	Status(ctx context.Context, session string) (runner.Status, error)
 	Stats(ctx context.Context, session string) (runner.Stats, error)
@@ -128,6 +130,8 @@ type Manager struct {
 	// that have a running container.
 	activity  map[string]time.Time
 	recorders map[string]*recorder
+	// retired are the frozen sessions whose containers this server has already had retired, so that it is asked once.
+	retired map[string]bool
 
 	statsMu sync.Mutex
 	stats   map[string]runner.Stats
@@ -137,7 +141,7 @@ type Manager struct {
 // NewManager makes the manager of the exam server's workspace sessions.
 func NewManager(opts Options) *Manager {
 	opts.fill()
-	return &Manager{opts: opts, Snapshots: NewSnapshots(opts.Repo, opts.Blobs, opts.Runner, opts.Limits, opts.Now), locks: map[string]*sync.Mutex{}, relays: map[string]*relay{}, silent: map[string]int{}, activity: map[string]time.Time{}, recorders: map[string]*recorder{}}
+	return &Manager{opts: opts, Snapshots: NewSnapshots(opts.Repo, opts.Blobs, opts.Runner, opts.Limits, opts.Now), locks: map[string]*sync.Mutex{}, relays: map[string]*relay{}, silent: map[string]int{}, activity: map[string]time.Time{}, recorders: map[string]*recorder{}, retired: map[string]bool{}}
 }
 
 func (m *Manager) lock(session string) func() {
@@ -408,20 +412,72 @@ func (m *Manager) superviseOne(ctx context.Context, session string) {
 		}
 		m.watchReady(ctx, info)
 	case StateFrozen:
-		if info.FrozenAt != nil && now.Sub(*info.FrozenAt) >= m.opts.Retention {
-			if err := m.opts.Runner.Remove(ctx, session); err != nil {
-				log.Error("workspace: removing the container after the retention period failed", "error", err)
-				return
-			}
-			m.stopRecorder(session)
-			_ = m.opts.Repo.SetState(ctx, session, StateRemoved, "", now)
-			log.Info("workspace removed after the retention period")
-		}
+		m.superviseFrozen(ctx, info, now)
 	}
 }
 
+// superviseFrozen looks at a finished session (the caller holds the session's lock): after the retention period its container is
+// removed; until then it is kept, retired.
+func (m *Manager) superviseFrozen(ctx context.Context, info SessionInfo, now time.Time) {
+	session, log := info.SessionID, m.opts.Logger.With("session", info.SessionID)
+	if info.FrozenAt != nil && now.Sub(*info.FrozenAt) >= m.opts.Retention {
+		if err := m.opts.Runner.Remove(ctx, session); err != nil {
+			log.Error("workspace: removing the container after the retention period failed", "error", err)
+			return
+		}
+		m.stopRecorder(session)
+		m.setRetired(session, false)
+		_ = m.opts.Repo.SetState(ctx, session, StateRemoved, "", now)
+		log.Info("workspace removed after the retention period")
+		return
+	}
+	// A session frozen by an earlier version of the server has its container paused, which still holds its memory.
+	if m.isRetired(session) {
+		return
+	}
+	switch _, err := m.opts.Runner.Retire(ctx, session); {
+	case err == nil:
+		m.setRetired(session, true)
+	case !errors.Is(err, runner.ErrNotFound):
+		log.Error("workspace: stopping the container of a finished session failed", "error", err)
+	}
+}
+
+func (m *Manager) isRetired(session string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.retired[session]
+}
+
+func (m *Manager) setRetired(session string, retired bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if retired {
+		m.retired[session] = true
+	} else {
+		delete(m.retired, session)
+	}
+}
+
+// retire stops the container of a session that is over, so that it holds none of the runner's memory budget. A runner that has no such
+// operation (one still running from before an upgrade) pauses it, as was done before.
+func (m *Manager) retire(ctx context.Context, session string) error {
+	_, err := m.opts.Runner.Retire(ctx, session)
+	if err == nil {
+		m.setRetired(session, true)
+		return nil
+	}
+	if !errors.Is(err, runner.ErrNotFound) {
+		return err
+	}
+	if _, err := m.opts.Runner.Pause(ctx, session); err != nil && !errors.Is(err, runner.ErrNotFound) {
+		return err
+	}
+	return nil
+}
+
 // freeze ends a session's work: it takes the last snapshot and records the final submission made of it (so a student who never pressed
-// Submit has one, and a student who did has the latest), then pauses the container: its processes stop, its files stay. It happens at
+// Submit has one, and a student who did has the latest), then retires the container: its processes end, its files stay. It happens at
 // the deadline plus grace, and when the student finished early or a proctor ended the session.
 func (m *Manager) freeze(ctx context.Context, info SessionInfo) {
 	log := m.opts.Logger.With("session", info.SessionID)
@@ -433,12 +489,13 @@ func (m *Manager) freeze(ctx context.Context, info SessionInfo) {
 	log.Info("workspace frozen", "snapshot", submission.SnapshotID, "submission", submission.ID, "files", submission.Files)
 	// The transcripts end with the last of the output.
 	m.stopRecorder(info.SessionID)
-	if _, err := m.opts.Runner.Pause(ctx, info.SessionID); err != nil && !errors.Is(err, runner.ErrNotFound) {
-		log.Error("workspace: pausing the container failed", "error", err)
+	// The student's connection is closed first, so that they are told the exam is over and not that their container was lost.
+	m.closeRelay(info.SessionID, "the exam is over")
+	if err := m.retire(ctx, info.SessionID); err != nil {
+		log.Error("workspace: stopping the container failed", "error", err)
 		return
 	}
 	_ = m.opts.Repo.SetState(ctx, info.SessionID, StateFrozen, "", m.opts.Now())
-	m.closeRelay(info.SessionID, "the exam is over")
 }
 
 // watchReady looks at a running session: a container that is gone or stopped, or an agent that has gone quiet, is a lost agent; a

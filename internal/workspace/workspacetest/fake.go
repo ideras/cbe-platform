@@ -320,9 +320,19 @@ func (r *Runner) move(op, id string, from, to string) (runner.Status, error) {
 }
 
 func (r *Runner) Stop(_ context.Context, id string) (runner.Status, error) {
+	return r.halt("stop", id)
+}
+
+// Retire stops the container as Stop does; the fake has no memory budget to take it off.
+func (r *Runner) Retire(_ context.Context, id string) (runner.Status, error) {
+	return r.halt("retire", id)
+}
+
+// halt notes the operation and ends the container's agent; a container that was started reads as exited.
+func (r *Runner) halt(op, id string) (runner.Status, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.note("stop", id)
+	r.note(op, id)
 	s, err := r.get(id)
 	if err != nil {
 		return runner.Status{}, err

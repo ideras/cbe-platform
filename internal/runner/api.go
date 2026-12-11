@@ -54,7 +54,7 @@ func Handler(svc *Service, secret string, logger *slog.Logger) http.Handler {
 	})
 	mux.HandleFunc("POST /v1/containers", a.create)
 	mux.HandleFunc("PUT /v1/containers/{session}/seed", a.seed)
-	for action, do := range map[string]func(context.Context, string) (Status, error){"start": svc.Start, "pause": svc.Pause, "unpause": svc.Unpause, "stop": svc.Stop} {
+	for action, do := range map[string]func(context.Context, string) (Status, error){"start": svc.Start, "pause": svc.Pause, "unpause": svc.Unpause, "stop": svc.Stop, "retire": svc.Retire} {
 		mux.HandleFunc("POST /v1/containers/{session}/"+action, a.change("container."+action, do))
 	}
 	mux.HandleFunc("POST /v1/containers/{session}/remove", a.remove)
@@ -143,7 +143,7 @@ func (a *runnerAPI) seed(w http.ResponseWriter, r *http.Request) {
 	a.reply(w, "container.seed", http.StatusOK, status, err)
 }
 
-// change is the handler of an action on a session's container: start, pause, unpause or stop.
+// change is the handler of an action on a session's container: start, pause, unpause, stop or retire.
 func (a *runnerAPI) change(operation string, do func(context.Context, string) (Status, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		status, err := do(r.Context(), r.PathValue("session"))
