@@ -64,6 +64,8 @@ jobs:
       - name: Install Linux desktop dependencies
         if: matrix.os == 'linux'
         run: |
+          # The runner image lists Microsoft's repository, which nothing here uses; when it answers 403, apt-get update fails.
+          { grep -rlF packages.microsoft.com /etc/apt/sources.list.d || true; } | xargs -r sudo rm -f
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev
           pkg-config --modversion gtk4 webkitgtk-6.0
@@ -288,7 +290,12 @@ jobs:
           cache-dependency-path: |
             go.sum
             shared/examdoc/go.sum
-      - run: sudo apt-get update && sudo apt-get install -y makeself
+      - name: Install makeself
+        run: |
+          # Without Microsoft's repository, as for the desktop dependencies above.
+          { grep -rlF packages.microsoft.com /etc/apt/sources.list.d || true; } | xargs -r sudo rm -f
+          sudo apt-get update
+          sudo apt-get install -y makeself
       - name: Build the installer
         env:
           # The release the programs report: the pushed tag, or the tag a manual release names; other builds use the commit.
