@@ -82,6 +82,20 @@ func newFixture(t *testing.T) *fixture {
 	t.Cleanup(f.server.Close)
 	return f
 }
+
+// recordLockLocked is what the server does with a lock the application reports, before it answers: it records the lock, unless the
+// session is locked already, and a lock for the network is one of the student's requests. The status reports it from then on.
+// Called under f.mu.
+func (f *fixture) recordLockLocked(reason string, id int64) {
+	if f.status.Locked != nil {
+		return
+	}
+	f.status.Locked = &Lock{Since: time.Now(), Reason: reason, EventID: id}
+	if reason == "network" && f.status.NetworkLocksLeft > 0 {
+		f.status.NetworkLocksLeft--
+	}
+}
+
 func respond(w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(value)
@@ -178,6 +192,12 @@ func (f *fixture) handle(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/heartbeat" {
 			respond(w, map[string]any{"server_time": clock})
 		} else {
+			if input.Type == "away_lock" {
+				reason, _ := input.Detail["reason"].(string)
+				f.mu.Lock()
+				f.recordLockLocked(reason, id)
+				f.mu.Unlock()
+			}
 			respond(w, eventAck{ID: id, ServerTime: clock})
 		}
 	case "/screenshot":

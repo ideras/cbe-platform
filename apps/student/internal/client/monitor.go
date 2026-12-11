@@ -196,13 +196,15 @@ type monitor struct {
 	// is said again when the connection is back, even when it is that nothing is found.
 	remoteLost bool
 	// locked is the exam's lock as the application knows it. The application locks itself when its own measurement reaches a
-	// limit; lockConfirmed says that a status from the server has reported the lock since, so a later status without one
-	// means a proctor unlocked the exam. lockIncident is the absence the student was in when the exam locked (0 for none):
-	// only its alarm keeps going while the exam is locked.
-	locked, lockConfirmed, lockReportPending           bool
-	lockReason                                         string
-	lockSince, lockReportedAt, lastContact, unlockedAt time.Time
-	lockIncident                                       uint64
+	// limit; lockConfirmed says that the server has the lock on its record since: a status reported it, or the server answered
+	// the report of it. A status asked for from lockKnownAt on, when that proof came, was made with the lock on the record, so
+	// one without it means a proctor unlocked the exam; one asked for before may be older than the lock and says nothing of it.
+	// lockIncident is the absence the student was in when the exam locked (0 for none): only its alarm keeps going while the
+	// exam is locked.
+	locked, lockConfirmed, lockReportPending                        bool
+	lockReason                                                      string
+	lockSince, lockReportedAt, lockKnownAt, lastContact, unlockedAt time.Time
+	lockIncident                                                    uint64
 	// networkLocksLeft is how many more times the student may lock the exam themselves to reconnect to the network, as the
 	// server last said; a request the server has not recorded yet is already taken out of it.
 	networkLocksLeft int
@@ -485,12 +487,12 @@ func lockForNetwork(reason string) bool {
 	return reason == networkLockReason || reason == noContactLockReason
 }
 
-// setNetworkLocksLeft takes how many requests the server says the student has left. A request the server has not recorded
-// yet is already counted here, and its answer must not give it back.
-func (m *monitor) setNetworkLocksLeft(left int) {
+// setNetworkLocksLeft takes how many requests the server says the student has left, in an answer to a request made at askedAt. A
+// request the server has not recorded yet is already counted here, and an answer older than its record must not give it back.
+func (m *monitor) setNetworkLocksLeft(left int, askedAt time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.locked && m.lockReason == networkLockReason && !m.lockConfirmed {
+	if m.locked && m.lockReason == networkLockReason && !m.knownToLockLocked(askedAt) {
 		return
 	}
 	m.networkLocksLeft = max(0, left)
@@ -537,10 +539,23 @@ func (m *monitor) lockLocked(reason string, since time.Time) {
 	}
 }
 
-// setServerLock tells the monitor what the server's status says about the lock. A lock the status reports is confirmed;
-// a confirmed lock ends when a later status reports none, which only a proctor's unlock does. A lock the application made
-// itself stays until the server has reported it, whatever the status said before.
-func (m *monitor) setServerLock(lock *Lock) {
+// knownToLockLocked says whether an answer to a request made at askedAt was made with the lock on the server's record.
+func (m *monitor) knownToLockLocked(askedAt time.Time) bool {
+	return m.lockConfirmed && !askedAt.Before(m.lockKnownAt)
+}
+
+// confirmLockLocked takes that the server has the lock on its record, as a status or the answer to the report of the lock says.
+func (m *monitor) confirmLockLocked() {
+	if !m.lockConfirmed {
+		m.lockConfirmed, m.lockKnownAt = true, time.Now()
+	}
+}
+
+// setServerLock tells the monitor what the server's status, asked for at askedAt, says about the lock, and says whether that
+// ended the lock. A lock the status reports is confirmed; a confirmed lock ends when a status asked for since reports none,
+// which only a proctor's unlock does. A lock the application made itself stays until the server has it on its record,
+// whatever a status said before.
+func (m *monitor) setServerLock(lock *Lock, askedAt time.Time) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if lock != nil {
@@ -559,10 +574,10 @@ func (m *monitor) setServerLock(lock *Lock) {
 			m.boundSeq = m.lockSeq
 			m.bindSeq, m.bindEvent = m.lockSeq, lock.EventID
 		}
-		m.lockConfirmed = true
-		return
+		m.confirmLockLocked()
+		return false
 	}
-	if m.locked && m.lockConfirmed {
+	if m.locked && m.knownToLockLocked(askedAt) {
 		if lockForNetwork(m.lockReason) {
 			m.awayFrom = time.Now()
 			if m.incident != nil {
@@ -574,10 +589,12 @@ func (m *monitor) setServerLock(lock *Lock) {
 			m.endedSeq = m.lockSeq
 		}
 		m.locked, m.lockConfirmed, m.lockReason, m.lockSince, m.lockIncident = false, false, "", time.Time{}, 0
-		m.lockReportedAt, m.lockReportPending = time.Time{}, false
+		m.lockReportedAt, m.lockKnownAt, m.lockReportPending = time.Time{}, time.Time{}, false
 		// The next absence counts from the unlock, even when the student has not come back to the window yet.
 		m.unlockedAt = time.Now()
+		return true
 	}
+	return false
 }
 func (m *monitor) heartbeatLoop() {
 	defer m.wg.Done()
@@ -803,6 +820,11 @@ func (m *monitor) settleLocked(event *clientEvent, reply eventAck, err error) bo
 		if event.kind == "focus_lost" && m.incident != nil && event.incident == m.incident.Sequence {
 			m.incident.LossEventID = reply.ID
 		}
+		if event.kind == "away_lock" && m.locked && event.lock == m.lockSeq {
+			// The answer is the server's record of the lock: the lock is not reported again, which after a proctor's unlock would
+			// lock the exam again and take one of the student's requests.
+			m.confirmLockLocked()
+		}
 	}
 	if len(m.queue) == 0 && m.resync && m.known && !m.closing && m.active {
 		m.resync = false
@@ -931,8 +953,9 @@ func (m *monitor) autoLockLocked(now time.Time) {
 	}
 }
 
-// reportLockLocked tells the server about a lock it has not reported yet, again every heartbeat interval until it does: a report
-// lost on the way would otherwise leave the exam locked here and open on the proctor's screen.
+// reportLockLocked tells the server about a lock it does not have on its record yet, again every heartbeat interval until the
+// server answers a report or a status shows the lock: a report lost on the way would otherwise leave the exam locked here and open
+// on the proctor's screen.
 func (m *monitor) reportLockLocked(now time.Time) {
 	if m.locked && !m.lockConfirmed && !m.lockReportPending &&
 		(m.lockReportedAt.IsZero() || now.Sub(m.lockReportedAt) >= time.Duration(m.policy.HeartbeatMillis)*time.Millisecond) {

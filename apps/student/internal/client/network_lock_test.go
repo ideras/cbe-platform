@@ -51,6 +51,7 @@ func (c *connection) install(f *fixture) {
 			// The server answers with the record it made of the lock: always the same, as the real one does for a repeated report.
 			f.mu.Lock()
 			clock := f.status.ServerTime
+			f.recordLockLocked(reason, lockRecordID)
 			f.mu.Unlock()
 			respond(w, eventAck{ID: lockRecordID, ServerTime: clock})
 			return true
