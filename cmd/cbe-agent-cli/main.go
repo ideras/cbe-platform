@@ -48,6 +48,7 @@ func main() {
 
 type session struct {
 	client  *agentproto.Client
+	stdin   io.Reader
 	stdout  io.Writer
 	stderr  io.Writer
 	timeout time.Duration
@@ -78,110 +79,27 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer client.Close()
-	s := &session{client: client, stdout: stdout, stderr: stderr, timeout: *timeout, asJSON: *asJSON}
-	command, operands := rest[0], rest[1:]
-	need := func(n int) bool {
-		if len(operands) != n {
-			fmt.Fprintf(stderr, "%s takes %d argument(s)\n", command, n)
-			return false
-		}
-		return true
-	}
-	h := func(kind string) agentproto.Header { return agentproto.Header{Type: kind} }
+	s := &session{client: client, stdin: stdin, stdout: stdout, stderr: stderr, timeout: *timeout, asJSON: *asJSON}
+	return s.command(rest[0], rest[1:])
+}
+
+// command does one command, and returns the exit code it ends with.
+func (s *session) command(command string, operands []string) int {
 	switch command {
 	case "status":
-		hello := s.waitFor(agentproto.TypeHello)
-		beat := s.waitFor(agentproto.TypeHeartbeat)
-		s.print(hello)
-		s.print(beat)
-		return 0
+		return s.status()
 	case "ls":
-		path := ""
-		if len(operands) > 1 {
-			fmt.Fprintln(stderr, "ls takes at most one argument")
-			return 2
-		}
-		if len(operands) == 1 {
-			path = operands[0]
-		}
-		reply, err := s.do(&agentproto.FSList{Header: h(agentproto.TypeFSList), Path: path})
-		if err != nil {
-			return s.fail(err)
-		}
-		if s.asJSON {
-			s.print(reply)
-			return 0
-		}
-		for _, entry := range reply.Entries {
-			fmt.Fprintf(stdout, "%-5s %9d  %s\n", entry.Kind, entry.Size, entry.Name)
-		}
-		return 0
+		return s.ls(operands)
 	case "cat":
-		if !need(1) {
-			return 2
-		}
-		reply, err := s.do(&agentproto.FSRead{Header: h(agentproto.TypeFSRead), Path: operands[0]})
-		if err != nil {
-			return s.fail(err)
-		}
-		if s.asJSON {
-			s.print(reply)
-			return 0
-		}
-		io.WriteString(stdout, *reply.Content)
-		return 0
+		return s.cat(operands)
 	case "write":
-		if !need(1) {
-			return 2
-		}
-		content, err := io.ReadAll(stdin)
-		if err != nil {
-			return s.fail(err)
-		}
-		current, err := s.do(&agentproto.FSRead{Header: h(agentproto.TypeFSRead), Path: operands[0]})
-		if err != nil {
-			return s.fail(err)
-		}
-		reply, err := s.do(&agentproto.FSWrite{Header: h(agentproto.TypeFSWrite), Path: operands[0], Content: string(content), BaseVersion: current.Version})
-		if err != nil {
-			return s.fail(err)
-		}
-		s.printVersion(reply)
-		return 0
+		return s.write(operands)
 	case "create":
-		if !need(1) {
-			return 2
-		}
-		content, err := io.ReadAll(stdin)
-		if err != nil {
-			return s.fail(err)
-		}
-		reply, err := s.do(&agentproto.FSCreate{Header: h(agentproto.TypeFSCreate), Path: operands[0], Content: string(content)})
-		if err != nil {
-			return s.fail(err)
-		}
-		s.printVersion(reply)
-		return 0
+		return s.create(operands)
 	case "mkdir", "rm":
-		if !need(1) {
-			return 2
-		}
-		var request agentproto.Request = &agentproto.FSMkdir{Header: h(agentproto.TypeFSMkdir), Path: operands[0]}
-		if command == "rm" {
-			request = &agentproto.FSDelete{Header: h(agentproto.TypeFSDelete), Path: operands[0]}
-		}
-		if _, err := s.do(request); err != nil {
-			return s.fail(err)
-		}
-		return 0
+		return s.makeOrDelete(command, operands)
 	case "mv":
-		if !need(2) {
-			return 2
-		}
-		if _, err := s.do(&agentproto.FSRename{Header: h(agentproto.TypeFSRename), Path: operands[0], To: operands[1]}); err != nil {
-			return s.fail(err)
-		}
-		return 0
+		return s.move(operands)
 	case "watch":
 		return s.watch(operands)
 	case "exec":
@@ -189,61 +107,201 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "shell":
 		return s.shell(operands)
 	case "terms":
-		reply, err := s.do(&agentproto.PTYList{Header: h(agentproto.TypePTYList)})
-		if err != nil {
-			return s.fail(err)
-		}
-		if s.asJSON {
-			s.print(reply)
-			return 0
-		}
-		for _, t := range reply.Terminals {
-			state := "running"
-			if t.Exited {
-				state = fmt.Sprintf("exited %d", *t.ExitCode)
-			}
-			fmt.Fprintf(stdout, "%d  %dx%d  %s  %s\n", t.Term, t.Cols, t.Rows, state, t.Cmd)
-		}
-		return 0
+		return s.terms()
 	case "attach", "close":
-		if !need(1) {
-			return 2
-		}
-		term, err := strconv.ParseUint(operands[0], 10, 32)
-		if err != nil {
-			fmt.Fprintln(stderr, "the terminal must be a number")
-			return 2
-		}
-		if command == "close" {
-			if _, err := s.do(&agentproto.PTYClose{Header: h(agentproto.TypePTYClose), Term: uint32(term)}); err != nil {
-				return s.fail(err)
-			}
-			return 0
-		}
-		if _, err := s.do(&agentproto.PTYAttach{Header: h(agentproto.TypePTYAttach), Term: uint32(term)}); err != nil {
-			return s.fail(err)
-		}
-		return s.stream(uint32(term))
+		return s.attachOrClose(command, operands)
 	case "raw":
-		if !need(1) {
-			return 2
-		}
-		if !json.Valid([]byte(operands[0])) {
-			fmt.Fprintln(stderr, "the argument is not JSON")
-			return 2
-		}
-		reply, err := s.sendRaw(operands[0])
-		if err != nil {
-			return s.fail(err)
-		}
+		return s.raw(operands)
+	}
+	fmt.Fprintf(s.stderr, "unknown command %q\n", command)
+	return 2
+}
+
+// need says whether a command has n operands, and says what it takes when it does not.
+func (s *session) need(command string, operands []string, n int) bool {
+	if len(operands) != n {
+		fmt.Fprintf(s.stderr, "%s takes %d argument(s)\n", command, n)
+		return false
+	}
+	return true
+}
+
+func header(kind string) agentproto.Header { return agentproto.Header{Type: kind} }
+
+// status prints the agent's hello and its next heartbeat.
+func (s *session) status() int {
+	hello := s.waitFor(agentproto.TypeHello)
+	beat := s.waitFor(agentproto.TypeHeartbeat)
+	s.print(hello)
+	s.print(beat)
+	return 0
+}
+
+// ls lists a folder.
+func (s *session) ls(operands []string) int {
+	path := ""
+	if len(operands) > 1 {
+		fmt.Fprintln(s.stderr, "ls takes at most one argument")
+		return 2
+	}
+	if len(operands) == 1 {
+		path = operands[0]
+	}
+	reply, err := s.do(&agentproto.FSList{Header: header(agentproto.TypeFSList), Path: path})
+	if err != nil {
+		return s.fail(err)
+	}
+	if s.asJSON {
 		s.print(reply)
-		if reply.Failed() {
-			return 1
+		return 0
+	}
+	for _, entry := range reply.Entries {
+		fmt.Fprintf(s.stdout, "%-5s %9d  %s\n", entry.Kind, entry.Size, entry.Name)
+	}
+	return 0
+}
+
+// cat prints a text file.
+func (s *session) cat(operands []string) int {
+	if !s.need("cat", operands, 1) {
+		return 2
+	}
+	reply, err := s.do(&agentproto.FSRead{Header: header(agentproto.TypeFSRead), Path: operands[0]})
+	if err != nil {
+		return s.fail(err)
+	}
+	if s.asJSON {
+		s.print(reply)
+		return 0
+	}
+	io.WriteString(s.stdout, *reply.Content)
+	return 0
+}
+
+// write replaces a file with what comes on standard input, over the version of it the agent has now.
+func (s *session) write(operands []string) int {
+	if !s.need("write", operands, 1) {
+		return 2
+	}
+	content, err := io.ReadAll(s.stdin)
+	if err != nil {
+		return s.fail(err)
+	}
+	current, err := s.do(&agentproto.FSRead{Header: header(agentproto.TypeFSRead), Path: operands[0]})
+	if err != nil {
+		return s.fail(err)
+	}
+	reply, err := s.do(&agentproto.FSWrite{Header: header(agentproto.TypeFSWrite), Path: operands[0], Content: string(content), BaseVersion: current.Version})
+	if err != nil {
+		return s.fail(err)
+	}
+	s.printVersion(reply)
+	return 0
+}
+
+// create makes a file with what comes on standard input.
+func (s *session) create(operands []string) int {
+	if !s.need("create", operands, 1) {
+		return 2
+	}
+	content, err := io.ReadAll(s.stdin)
+	if err != nil {
+		return s.fail(err)
+	}
+	reply, err := s.do(&agentproto.FSCreate{Header: header(agentproto.TypeFSCreate), Path: operands[0], Content: string(content)})
+	if err != nil {
+		return s.fail(err)
+	}
+	s.printVersion(reply)
+	return 0
+}
+
+// makeOrDelete makes a folder (mkdir) or deletes a file or a folder (rm).
+func (s *session) makeOrDelete(command string, operands []string) int {
+	if !s.need(command, operands, 1) {
+		return 2
+	}
+	var request agentproto.Request = &agentproto.FSMkdir{Header: header(agentproto.TypeFSMkdir), Path: operands[0]}
+	if command == "rm" {
+		request = &agentproto.FSDelete{Header: header(agentproto.TypeFSDelete), Path: operands[0]}
+	}
+	if _, err := s.do(request); err != nil {
+		return s.fail(err)
+	}
+	return 0
+}
+
+// move renames.
+func (s *session) move(operands []string) int {
+	if !s.need("mv", operands, 2) {
+		return 2
+	}
+	if _, err := s.do(&agentproto.FSRename{Header: header(agentproto.TypeFSRename), Path: operands[0], To: operands[1]}); err != nil {
+		return s.fail(err)
+	}
+	return 0
+}
+
+// terms lists the open terminals.
+func (s *session) terms() int {
+	reply, err := s.do(&agentproto.PTYList{Header: header(agentproto.TypePTYList)})
+	if err != nil {
+		return s.fail(err)
+	}
+	if s.asJSON {
+		s.print(reply)
+		return 0
+	}
+	for _, t := range reply.Terminals {
+		state := "running"
+		if t.Exited {
+			state = fmt.Sprintf("exited %d", *t.ExitCode)
+		}
+		fmt.Fprintf(s.stdout, "%d  %dx%d  %s  %s\n", t.Term, t.Cols, t.Rows, state, t.Cmd)
+	}
+	return 0
+}
+
+// attachOrClose streams a terminal's output until it ends (attach), or closes it (close).
+func (s *session) attachOrClose(command string, operands []string) int {
+	if !s.need(command, operands, 1) {
+		return 2
+	}
+	term, err := strconv.ParseUint(operands[0], 10, 32)
+	if err != nil {
+		fmt.Fprintln(s.stderr, "the terminal must be a number")
+		return 2
+	}
+	if command == "close" {
+		if _, err := s.do(&agentproto.PTYClose{Header: header(agentproto.TypePTYClose), Term: uint32(term)}); err != nil {
+			return s.fail(err)
 		}
 		return 0
 	}
-	fmt.Fprintf(stderr, "unknown command %q\n", command)
-	return 2
+	if _, err := s.do(&agentproto.PTYAttach{Header: header(agentproto.TypePTYAttach), Term: uint32(term)}); err != nil {
+		return s.fail(err)
+	}
+	return s.stream(uint32(term))
+}
+
+// raw sends one request as written and prints the reply.
+func (s *session) raw(operands []string) int {
+	if !s.need("raw", operands, 1) {
+		return 2
+	}
+	if !json.Valid([]byte(operands[0])) {
+		fmt.Fprintln(s.stderr, "the argument is not JSON")
+		return 2
+	}
+	reply, err := s.sendRaw(operands[0])
+	if err != nil {
+		return s.fail(err)
+	}
+	s.print(reply)
+	if reply.Failed() {
+		return 1
+	}
+	return 0
 }
 
 func (s *session) do(request agentproto.Request) (agentproto.Message, error) {
@@ -385,29 +443,39 @@ func (s *session) stream(term uint32) int {
 				continue
 			}
 			// The last of the output was sent before the exit; take what is waiting.
-			for {
-				select {
-				case out := <-s.client.Terminal:
-					if out.Term == term {
-						s.stdout.Write(out.Data)
-					}
-					continue
-				default:
-				}
-				break
-			}
-			if m.OOMKilled {
-				fmt.Fprintln(s.stderr, "cbe-agent-cli: the container's memory limit killed a process")
-			}
-			if m.ExitCode == nil {
-				return 1
-			}
-			return *m.ExitCode & 0xff
+			s.drain(term)
+			return s.ended(m)
 		case <-deadline:
 			fmt.Fprintln(s.stderr, "timed out")
 			return 1
 		}
 	}
+}
+
+// drain prints the terminal's output that is waiting, and no more.
+func (s *session) drain(term uint32) {
+	for {
+		select {
+		case out := <-s.client.Terminal:
+			if out.Term == term {
+				s.stdout.Write(out.Data)
+			}
+		default:
+			return
+		}
+	}
+}
+
+// ended is the exit code of a terminal's program that ended (1 when the agent says none), and says when the container's memory limit
+// killed a process.
+func (s *session) ended(m agentproto.Message) int {
+	if m.OOMKilled {
+		fmt.Fprintln(s.stderr, "cbe-agent-cli: the container's memory limit killed a process")
+	}
+	if m.ExitCode == nil {
+		return 1
+	}
+	return *m.ExitCode & 0xff
 }
 
 // shell connects the real terminal to a terminal of the agent.
@@ -428,9 +496,25 @@ func (s *session) shell(args []string) int {
 	if err != nil {
 		return s.fail(err)
 	}
-	saved, err := unix.IoctlGetTermios(fd, unix.TCGETS)
+	restore, err := rawMode(fd)
 	if err != nil {
 		return s.fail(err)
+	}
+	defer restore()
+	winch := make(chan os.Signal, 1)
+	signal.Notify(winch, syscall.SIGWINCH)
+	defer signal.Stop(winch)
+	go s.typeInto(reply.Term)
+	go s.followSize(fd, reply.Term, winch)
+	return s.stream(reply.Term)
+}
+
+// rawMode puts the terminal in raw mode: what is typed goes to the agent's terminal as it is, which echoes it. It returns how to put the
+// terminal back as it was.
+func rawMode(fd int) (restore func(), err error) {
+	saved, err := unix.IoctlGetTermios(fd, unix.TCGETS)
+	if err != nil {
+		return nil, err
 	}
 	raw := *saved
 	raw.Iflag &^= unix.IGNBRK | unix.BRKINT | unix.PARMRK | unix.ISTRIP | unix.INLCR | unix.IGNCR | unix.ICRNL | unix.IXON
@@ -439,30 +523,30 @@ func (s *session) shell(args []string) int {
 	raw.Cflag |= unix.CS8
 	raw.Cc[unix.VMIN], raw.Cc[unix.VTIME] = 1, 0
 	if err := unix.IoctlSetTermios(fd, unix.TCSETS, &raw); err != nil {
-		return s.fail(err)
+		return nil, err
 	}
-	defer unix.IoctlSetTermios(fd, unix.TCSETS, saved)
-	winch := make(chan os.Signal, 1)
-	signal.Notify(winch, syscall.SIGWINCH)
-	defer signal.Stop(winch)
-	go func() {
-		buffer := make([]byte, 4096)
-		for {
-			n, err := os.Stdin.Read(buffer)
-			if n > 0 {
-				_ = s.client.Input(reply.Term, buffer[:n])
-			}
-			if err != nil {
-				return
-			}
+	return func() { _ = unix.IoctlSetTermios(fd, unix.TCSETS, saved) }, nil
+}
+
+// typeInto sends what is typed on the real terminal to the agent's, until the real terminal can no longer be read.
+func (s *session) typeInto(term uint32) {
+	buffer := make([]byte, 4096)
+	for {
+		n, err := os.Stdin.Read(buffer)
+		if n > 0 {
+			_ = s.client.Input(term, buffer[:n])
 		}
-	}()
-	go func() {
-		for range winch {
-			if size, err := unix.IoctlGetWinsize(fd, unix.TIOCGWINSZ); err == nil {
-				_, _ = s.do(&agentproto.PTYResize{Header: agentproto.Header{Type: agentproto.TypePTYResize}, Term: reply.Term, Cols: int(size.Col), Rows: int(size.Row)})
-			}
+		if err != nil {
+			return
 		}
-	}()
-	return s.stream(reply.Term)
+	}
+}
+
+// followSize gives the agent's terminal the real terminal's size whenever it changes.
+func (s *session) followSize(fd int, term uint32, winch <-chan os.Signal) {
+	for range winch {
+		if size, err := unix.IoctlGetWinsize(fd, unix.TIOCGWINSZ); err == nil {
+			_, _ = s.do(&agentproto.PTYResize{Header: agentproto.Header{Type: agentproto.TypePTYResize}, Term: term, Cols: int(size.Col), Rows: int(size.Row)})
+		}
+	}
 }
