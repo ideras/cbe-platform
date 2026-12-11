@@ -120,6 +120,9 @@ func (s *Store) DeleteExam(ctx context.Context, id string, submissions int) (dom
 		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO deleted_screenshot_files(file_path) SELECT file_path FROM screenshots WHERE session_id IN `+mine, id); err != nil {
 			return err
 		}
+		if err := recordDeletedWorkspace(ctx, tx, id); err != nil {
+			return err
+		}
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM screenshots WHERE session_id IN `+mine, id).Scan(&deleted.Screenshots); err != nil {
 			return err
 		}

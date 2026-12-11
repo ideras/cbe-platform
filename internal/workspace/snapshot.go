@@ -111,6 +111,7 @@ func (s *Snapshots) Take(ctx context.Context, session, reason string) (record Sn
 
 // TakeManifest is Take, and gives the manifest too, for what is made of the snapshot at once (a submission).
 func (s *Snapshots) TakeManifest(ctx context.Context, session, reason string) (record SnapshotRecord, manifest Manifest, created bool, err error) {
+	defer s.blobs.Keep()()
 	stream, err := s.runner.Archive(ctx, session, "/work/.")
 	if err != nil {
 		return SnapshotRecord{}, Manifest{}, false, err

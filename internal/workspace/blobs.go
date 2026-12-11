@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sync"
 )
 
 var hashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -16,14 +17,51 @@ var hashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // Blobs stores content by its SHA-256 under one folder of the exam server: a file's content once, whatever number of snapshots hold it,
 // and the starter and grading bundles and the snapshots' manifests too. A blob is written to a temporary file and renamed into place,
 // so a reader never sees half of one, and the same content written twice is the same file.
-type Blobs struct{ dir string }
+type Blobs struct {
+	dir string
+	// keep is held for reading by whoever is storing files that the database does not name yet, and for writing by whoever removes files.
+	keep *sync.RWMutex
+}
 
 // NewBlobs makes the folder and returns the store in it.
 func NewBlobs(dir string) (Blobs, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "tmp"), 0o700); err != nil {
 		return Blobs{}, err
 	}
-	return Blobs{dir: dir}, nil
+	return Blobs{dir: dir, keep: &sync.RWMutex{}}, nil
+}
+
+// Keep stops files from being removed until the returned function is called: whoever stores files holds it from the first one until the
+// database names them, so that a file is never removed after the store found it already there. Holding it twice is fine.
+func (b Blobs) Keep() func() {
+	if b.keep == nil { // not made by NewBlobs: nothing is shared
+		return func() {}
+	}
+	b.keep.RLock()
+	return b.keep.RUnlock
+}
+
+// exclusive is for removing files: it says false, and does nothing, while anyone holds Keep. It never waits, so it cannot hold up (or
+// deadlock) those who store files.
+func (b Blobs) exclusive() (func(), bool) {
+	if b.keep == nil {
+		return func() {}, true
+	}
+	if !b.keep.TryLock() {
+		return nil, false
+	}
+	return b.keep.Unlock, true
+}
+
+// remove removes a blob; one that is not there is not an error.
+func (b Blobs) remove(hash string) error {
+	if !hashPattern.MatchString(hash) {
+		return fmt.Errorf("workspace: %q is not a blob hash", hash)
+	}
+	if err := os.Remove(b.path(hash)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func (b Blobs) path(hash string) string { return filepath.Join(b.dir, hash[:2], hash[2:]) }

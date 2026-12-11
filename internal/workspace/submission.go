@@ -12,6 +12,7 @@ import (
 // proctor's, or time) makes a SubmissionFinal, the one that counts when nothing came after it. Students may submit again and again:
 // the latest submission is the one that counts.
 func (m *Manager) Submit(ctx context.Context, session, kind string) (SubmissionRecord, error) {
+	defer m.opts.Blobs.Keep()()
 	info, err := m.opts.Repo.Session(ctx, session)
 	if err != nil {
 		return SubmissionRecord{}, err
