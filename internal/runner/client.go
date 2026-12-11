@@ -231,7 +231,7 @@ func (c *Client) act(ctx context.Context, session, action string) (Status, error
 	return status, err
 }
 
-// Start, Pause, Unpause and Stop are the container operations of those names.
+// Start, Pause, Unpause, Stop and Retire are the container operations of those names.
 func (c *Client) Start(ctx context.Context, session string) (Status, error) {
 	return c.act(ctx, session, "start")
 }
@@ -243,6 +243,9 @@ func (c *Client) Unpause(ctx context.Context, session string) (Status, error) {
 }
 func (c *Client) Stop(ctx context.Context, session string) (Status, error) {
 	return c.act(ctx, session, "stop")
+}
+func (c *Client) Retire(ctx context.Context, session string) (Status, error) {
+	return c.act(ctx, session, "retire")
 }
 
 // Remove is container.remove.

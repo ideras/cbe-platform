@@ -330,7 +330,7 @@ func TestFinishingEarlyEndsTheWorkspaceAndMakesTheFinalSubmission(t *testing.T) 
 	if last.Reason != "final" || admin.State != "frozen" {
 		t.Errorf("last snapshot %+v, state %s", last, admin.State)
 	}
-	if f.runner.State(login.SessionID) != "paused" {
+	if f.runner.State(login.SessionID) != "exited" {
 		t.Errorf("the container is %s", f.runner.State(login.SessionID))
 	}
 	select {

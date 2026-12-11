@@ -819,3 +819,53 @@ func TestTheRunnerMakesTheCPUPercentageFromItsOwnSamples(t *testing.T) {
 		t.Errorf("a fifth of a core: %+v", st)
 	}
 }
+
+// A session that is over gives its memory back: its container is stopped and not counted, also when the runtime reads it as made and
+// not started (what a boot leaves of a paused one), and a container that merely ended in the middle of an exam can still be started.
+func TestARetiredContainerGivesItsMemoryBackAndMustAskForItAgain(t *testing.T) {
+	r := newRig(t)
+	r.svc.budgetMB = 1100 // two of the rig's 512 MiB containers
+	ctx := context.Background()
+	for _, session := range []string{"s1", "s2"} {
+		if _, err := r.svc.Create(ctx, r.request(session)); err != nil {
+			t.Fatalf("%s: %v", session, err)
+		}
+		if _, err := r.svc.Seed(ctx, session, tarOf(t, nil, nil)); err != nil {
+			t.Fatalf("seed %s: %v", session, err)
+		}
+		if _, err := r.svc.Start(ctx, session); err != nil {
+			t.Fatalf("start %s: %v", session, err)
+		}
+	}
+	if _, err := r.svc.Pause(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.svc.Create(ctx, r.request("s3")); !errors.Is(err, ErrCapacity) {
+		t.Fatalf("a paused container holds its memory: %v", err)
+	}
+	client := r.api(t)
+	for range 2 { // asking again changes nothing
+		if st, err := client.Retire(ctx, "s1"); err != nil || st.State != StateExited {
+			t.Fatalf("retire = %+v, %v", st, err)
+		}
+	}
+	name := ContainerName("exam1", "s1")
+	r.rt.mu.Lock()
+	r.rt.containers[name].state = StateCreated
+	r.rt.mu.Unlock()
+	if _, err := r.svc.Create(ctx, r.request("s3")); err != nil {
+		t.Fatalf("the room of a retired container: %v", err)
+	}
+	if _, err := r.svc.Start(ctx, "s1"); !errors.Is(err, ErrCapacity) {
+		t.Fatalf("starting a retired container with no room: %v", err)
+	}
+	if err := r.svc.Remove(ctx, "s2"); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := r.svc.Start(ctx, "s1"); err != nil || st.State != StateRunning {
+		t.Fatalf("starting it with room = %+v, %v", st, err)
+	}
+	if _, err := r.svc.Create(ctx, r.request("s4")); !errors.Is(err, ErrCapacity) {
+		t.Fatalf("a container started again is counted: %v", err)
+	}
+}
