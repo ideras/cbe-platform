@@ -84,6 +84,11 @@ func runnerClient(env Env, cfg runner.Config) (imagetest.Runner, error) {
 	if env.Runner != nil {
 		return env.Runner, nil
 	}
+	return realRunner(env, cfg)
+}
+
+// realRunner is the runner at its socket, with the secret it is read from.
+func realRunner(env Env, cfg runner.Config) (*runner.Client, error) {
 	secret, err := env.Sys.ReadFile(cfg.SecretFile)
 	if err != nil {
 		return nil, fmt.Errorf("the runner's secret (%s): %v", cfg.SecretFile, err)

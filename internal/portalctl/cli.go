@@ -33,6 +33,10 @@ type Env struct {
 	Podman imagecheck.Podman
 	// Runner is the runner `image test` talks to: nil is the real one (its socket and secret, from its settings). Tests give a fake.
 	Runner imagetest.Runner
+	// Containers is the runner the `container` commands talk to, and Known reads the exam server's database: nil is the real one (the runner's
+	// socket and secret, and the database read as it is, changing nothing). Tests give fakes.
+	Containers Containers
+	Known      KnownSessions
 
 	// reader is what is read from Stdin, made once: a second reader on the same input would not have what the first has already taken in.
 	reader *bufio.Reader
@@ -75,6 +79,8 @@ func Main(args []string, env Env) int {
 		return unconfigure(rest, env)
 	case "image":
 		return image(rest, env)
+	case "container":
+		return container(rest, env)
 	}
 	var top []string // the words that can come first: "image check" is typed as image, then check
 	for _, name := range commandNames() {

@@ -607,7 +607,7 @@ func TestTheAPIRefusesWhatIsNotInAppendixE(t *testing.T) {
 		method, path string
 		want         int
 	}{
-		{"POST", "/v1/exec", 404}, {"POST", "/v1/containers/s1/exec", 404}, {"GET", "/v1/containers", 405}, {"DELETE", "/v1/containers/s1", 405},
+		{"POST", "/v1/exec", 404}, {"POST", "/v1/containers/s1/exec", 404}, {"PUT", "/v1/containers", 405}, {"DELETE", "/v1/containers", 405}, {"DELETE", "/v1/containers/s1", 405},
 		{"GET", "/v1/containers/s1/logs", 404}, {"POST", "/v1/containers/s1/kill", 404}, {"GET", "/", 404}, {"GET", "/v1/volumes", 404},
 		{"GET", "/v1/containers/../../etc", 404}, {"POST", "/v1/grading", 400}, {"POST", "/v1/images/build", 400},
 	} {
@@ -826,17 +826,7 @@ func TestARetiredContainerGivesItsMemoryBackAndMustAskForItAgain(t *testing.T) {
 	r := newRig(t)
 	r.svc.budgetMB = 1100 // two of the rig's 512 MiB containers
 	ctx := context.Background()
-	for _, session := range []string{"s1", "s2"} {
-		if _, err := r.svc.Create(ctx, r.request(session)); err != nil {
-			t.Fatalf("%s: %v", session, err)
-		}
-		if _, err := r.svc.Seed(ctx, session, tarOf(t, nil, nil)); err != nil {
-			t.Fatalf("seed %s: %v", session, err)
-		}
-		if _, err := r.svc.Start(ctx, session); err != nil {
-			t.Fatalf("start %s: %v", session, err)
-		}
-	}
+	r.startSessions(t, "s1", "s2")
 	if _, err := r.svc.Pause(ctx, "s1"); err != nil {
 		t.Fatal(err)
 	}

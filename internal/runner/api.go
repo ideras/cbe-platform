@@ -40,6 +40,7 @@ const UpgradeProtocol = "cbe-agent/1"
 //	GET  /v1/exams/{exam}/stats                    container.stats of an exam
 //	GET  /v1/containers/{session}/archive?path=    container.archive  a tar stream of /work/. or a path under /work
 //	GET  /v1/containers/{session}/agent            agent.connect      upgrades to a raw connection to the agent
+//	GET  /v1/containers                            container.list     every container and note the runner has, and the memory budget they are counted against
 //	GET  /v1/images?name=                          image.inspect
 //	POST /v1/grading                               grading.run        multipart: request (JSON), submission (a tar), grading (a tar); answers the run's result
 //	POST /v1/images/build                          image.build        multipart: request (JSON), context (a tar); answers with a stream (below)
@@ -58,6 +59,7 @@ func Handler(svc *Service, secret string, logger *slog.Logger) http.Handler {
 		mux.HandleFunc("POST /v1/containers/{session}/"+action, a.change("container."+action, do))
 	}
 	mux.HandleFunc("POST /v1/containers/{session}/remove", a.remove)
+	mux.HandleFunc("GET /v1/containers", a.list)
 	mux.HandleFunc("GET /v1/containers/{session}", a.status)
 	mux.HandleFunc("GET /v1/containers/{session}/stats", a.stats)
 	mux.HandleFunc("GET /v1/exams/{exam}/stats", a.examStats)
@@ -154,6 +156,11 @@ func (a *runnerAPI) change(operation string, do func(context.Context, string) (S
 func (a *runnerAPI) remove(w http.ResponseWriter, r *http.Request) {
 	err := a.svc.Remove(r.Context(), r.PathValue("session"))
 	a.reply(w, "container.remove", http.StatusOK, map[string]bool{"removed": true}, err)
+}
+
+func (a *runnerAPI) list(w http.ResponseWriter, r *http.Request) {
+	listing, err := a.svc.List(r.Context())
+	a.reply(w, "container.list", http.StatusOK, listing, err)
 }
 
 func (a *runnerAPI) status(w http.ResponseWriter, r *http.Request) {

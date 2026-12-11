@@ -644,20 +644,27 @@ func (s *Service) committedMB(ctx context.Context) (int, error) {
 	}
 	total := 0
 	for _, c := range list {
-		if c.State != StateCreated && c.State != StateRunning && c.State != StatePaused {
-			continue
-		}
 		m, err := s.readMeta(c.Labels[LabelSession])
-		if err != nil {
-			total += s.cfg.Max.MemoryMB // a container with no note of ours is counted at the most it could have
-			continue
-		}
-		if m.Retired && c.State != StateRunning && c.State != StatePaused {
-			continue
-		}
-		total += m.Resources.MemoryMB
+		memory, _ := s.holdsMB(c.State, m, err == nil)
+		total += memory
 	}
 	return total, nil
+}
+
+// holdsMB is the memory a container in the state holds of the budget, and whether it holds any: one made and not started, a running one
+// and a paused one hold their limit, a retired one holds none unless it runs, and a stopped one holds none. A container with no note of
+// ours is counted at the most it could have.
+func (s *Service) holdsMB(state string, m meta, noted bool) (int, bool) {
+	if state != StateCreated && state != StateRunning && state != StatePaused {
+		return 0, false
+	}
+	if !noted {
+		return s.cfg.Max.MemoryMB, true
+	}
+	if m.Retired && state != StateRunning && state != StatePaused {
+		return 0, false
+	}
+	return m.Resources.MemoryMB, true
 }
 
 // checkBudget refuses a container whose memory would take the total over the budget. The caller holds createMu.

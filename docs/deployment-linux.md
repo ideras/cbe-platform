@@ -239,6 +239,21 @@ run as root) and an agent of another release than the server's is a warning.
 `--reproducible` builds everything twice from nothing (no cache) and compares the two images: the same image ID means every layer is the same, so the same files built next year give the same image. When they differ
 it names the layers that do and the step of the Containerfile that made each (a date, a log, a download that is not pinned), and ends `NOT REPRODUCIBLE`, with exit status 1. It takes twice as long as a check.
 
+## Containers of workspace exams
+
+Deleting an exam removes its containers, recordings and stored files (decision SLOT-2), and a finished student's container gives its memory back (SLOT-1). Containers of exams deleted by an older
+release, or removed by hand with Podman, are left over: they hold part of the runner's memory budget, and so does a note of the runner's whose container is gone (it leaves its `/work` folder). Three commands, run as root,
+look at them and remove them as the runner does (the container, its `/work` folder and quota, its socket folder and its note), which `podman rm` does not:
+
+```
+sudo cbe-portalctl container list                    # every container, its exam, state and memory, and what it is: working, finished, orphan, removed, failed
+sudo cbe-portalctl container prune                   # lists the left-over ones (orphan: the database has no such session; removed: the server removed its workspace), and asks
+sudo cbe-portalctl container remove SESSION...       # by name; a student who is working is refused unless --force
+```
+
+They ask the runner for its containers first, and then read the exam server's database without changing it, so the server can be running. When the database knows no workspace session at all, `prune` and `remove` refuse
+(it is more likely the wrong database than a server whose exams were all deleted); `--force` goes on. With no terminal to ask at, they need `--yes`. The files students submitted are not in the containers: the server keeps its own copy.
+
 ## Backups
 
 Copy, with the server stopped or from a snapshot: the database (`DATABASE_FILEPATH`, with its `-wal` and `-shm` files), `SCREENSHOTS_DIR`, `WORKSPACE_DIR`, and `/opt/cbe-portal/etc/cbe-portal.conf`. The students' files are kept in

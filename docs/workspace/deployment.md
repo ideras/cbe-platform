@@ -98,6 +98,7 @@ Each request carries `Authorization: Bearer <secret>`. Bodies are strict JSON; a
 | `PUT /v1/containers/{session}/seed` (a tar) | `container.seed` (P3-4) | 200; 409 when seeded already or started |
 | `POST /v1/containers/{session}/{start,pause,unpause,stop,remove}` | the lifecycle | 200; 404; 409; starting a retired container is 503 when the budget has no room for it |
 | `POST /v1/containers/{session}/retire` | `container.retire` (SLOT-1): for a session that is over, stops the container and takes it off the memory budget; `/work` stays | 200; 404 |
+| `GET /v1/containers` | `container.list` (SLOT-3): every container the runner has (session, exam, state, memory limit, whether it holds part of the memory budget) and every note whose container is gone, with the budget and what is counted against it; changes nothing | 200 |
 | `GET /v1/containers/{session}` | `container.status` (state, agent heartbeat, limits) | 200; a session with nothing is `state: missing` |
 | `GET /v1/containers/{session}/stats`, `GET /v1/exams/{exam}/stats` | `container.stats` | 200; 404 |
 | `GET /v1/containers/{session}/archive?path=/work/.` | `container.archive` (a tar stream; only paths under `/work`) | 200; 400; 404 |

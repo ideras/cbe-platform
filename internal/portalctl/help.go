@@ -160,10 +160,37 @@ Run it as root: it talks to the runner as the exam server does, with the runner'
 		},
 		{
 			Name:    "image list",
-			Summary: "List the images the runner approves, and whether each is there",
+			Summary: "List the approved images, and whether each is there",
 			Text: `List the course images the runner approves, each with the image it names and whether the container runtime has it. Run it as root.
 
 Exit status 1: an approved image is missing.`,
+		},
+	}},
+	{"Containers of workspace exams", []commandHelp{
+		{
+			Name:    "container list",
+			Summary: "List the runner's containers, and which are left over",
+			Text: `List every container the runner has, with its exam, its state, the memory it holds of the runner's budget and what it is: working (the student's session is open), finished, orphan (the exam server's database has no such session: its exam was deleted), removed (the server removed the workspace and this is what is left) or failed. A line whose state is "missing" is the runner's note of a container that was removed by hand; its /work folder may still be there. It changes nothing.
+
+The runner is asked first and the exam server's database after, which it reads without changing it. Run it as root.`,
+		},
+		{
+			Name:    "container remove",
+			Args:    "[--yes] [--force] SESSION...",
+			Summary: "Remove containers by session, with their /work folders",
+			Text: `Remove the containers of the sessions named, as the runner removes them: the container, its /work folder and quota, its socket folder and its note. A student's files in /work cannot be brought back (the exam server keeps its own copy of what was submitted and of its snapshots).
+
+A container whose student is working is refused unless --force. It lists what it will remove and asks first, unless --yes. Run it as root.`,
+			Examples: []string{"sudo cbe-portalctl container list", "sudo cbe-portalctl container remove 3f2a9c1e-5b7d-4e08-9a41-0c6d2b8e7f10"},
+		},
+		{
+			Name:    "container prune",
+			Args:    "[--yes] [--force]",
+			Summary: "Remove the containers nothing wants any more",
+			Text: `Remove the containers that are left over: the ones of exams that were deleted (orphans) and the ones the server removed the workspace of. It never removes a container of a session that is open, or finished, or failed: "container remove" does that, by name.
+
+It lists what it will remove and asks first, unless --yes. When the exam server's database knows no workspace session at all, it refuses, since it is more likely the wrong database than a server whose exams were all deleted: --force goes on. Run it as root.`,
+			Examples: []string{"sudo cbe-portalctl container prune"},
 		},
 	}},
 	{"", []commandHelp{
@@ -238,7 +265,7 @@ func printOverview(w io.Writer) {
 	fmt.Fprint(w, "cbe-portalctl sets up and runs a CBE Portal exam server on this Linux machine.\n\nUsage: cbe-portalctl COMMAND [OPTIONS]\n")
 	listCommands(w, "")
 	fmt.Fprint(w, "\n")
-	fill(w, `Run as root (sudo): configure, unconfigure, restart, image install, image test and image list. doctor and image check need no root, and neither do configure and unconfigure with --dry-run. status runs as anyone, but only root sees the runner and the student workspaces.`, "", "")
+	fill(w, `Run as root (sudo): configure, unconfigure, restart, image install, image test, image list and the container commands. doctor and image check need no root, and neither do configure and unconfigure with --dry-run. status runs as anyone, but only root sees the runner and the student workspaces.`, "", "")
 	fmt.Fprint(w, "\n")
 	fill(w, `Exit status: 0 done; 1 it failed, or something is not working; 2 a wrong command, option or configuration.`, "", "")
 	fmt.Fprint(w, "\n")
@@ -284,6 +311,14 @@ func printImageHelp(w io.Writer) {
 	listCommands(w, "image ")
 	fmt.Fprint(w, "\n")
 	fill(w, `"cbe-portalctl help image COMMAND" says what a command does and lists its options.`, "", "")
+}
+
+// printContainerHelp writes the help of the container command itself: its subcommands.
+func printContainerHelp(w io.Writer) {
+	fmt.Fprint(w, "Usage: cbe-portalctl container COMMAND [OPTIONS]\n")
+	listCommands(w, "container ")
+	fmt.Fprint(w, "\n")
+	fill(w, `"cbe-portalctl help container COMMAND" says what a command does and lists its options.`, "", "")
 }
 
 // printHelp writes a command's help: how it is called, what it does, its options and examples.
