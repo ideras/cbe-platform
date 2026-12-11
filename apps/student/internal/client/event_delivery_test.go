@@ -52,7 +52,10 @@ func isLockReport(event *clientEvent) bool { return event.kind == "away_lock" }
 func TestALockReportTheServerNoLongerNeedsIsDropped(t *testing.T) {
 	f := newFixture(t)
 	f.status.Policy = lockPolicy(200, 0)
-	s := monitorClient(t, f, nil)
+	// The report held below must stay on its way until the test lets it go. With the usual 500 ms the application gives up on it
+	// after three tries, and on a slow machine that can come before the server's status has reported the lock: the lock report
+	// is then sent, as it should be.
+	s := monitorClient(t, f, func(o *Options) { o.RequestTimeout = time.Minute })
 	ReportNativeFocus(s, true)
 	loginClient(t, s, f)
 	waitMonitor(t, s, func(v MonitoringView) bool { return v.HeartbeatAt != nil && v.Queued == 0 })

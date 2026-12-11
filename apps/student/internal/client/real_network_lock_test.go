@@ -67,7 +67,11 @@ func TestRealServerNetworkLockHoldsAndStoresTheScreenshots(t *testing.T) {
 	if _, err := s.RequestNetworkLock(); err != nil {
 		t.Fatal(err)
 	}
+	asked := time.Now()
 	waitUntil(t, func() bool { return s.Snapshot().Capture.Pending >= 2 })
+	// The server is to see the lock begin well before it heard of it, by at least the 100 ms checked below. Two screenshots take
+	// about a capture interval, which is 100 ms too, so the connection stays cut until 200 ms after the request.
+	time.Sleep(time.Until(asked.Add(200 * time.Millisecond)))
 
 	// The connection returns: the lock reaches the server, and the screenshots go under its record.
 	down.Store(false)
@@ -133,8 +137,13 @@ func TestRealServerNetworkLockHoldsAndStoresTheScreenshots(t *testing.T) {
 		t.Fatalf("locks in the history = %d", locks)
 	}
 
-	// The status reports one request left, and a proctor's unlock is the only way out.
-	waitUntil(t, func() bool { return s.Snapshot().Monitoring.NetworkLocksLeft == 1 })
+	// The status reports the lock and one request left, and a proctor's unlock is the only way out. The application counts a
+	// request as soon as it is made, so the server's record of the lock is what shows a status has reported it. Unlocked before
+	// that, the application would still hold its own lock and report it again, which the server takes for the second request.
+	waitUntil(t, func() bool {
+		v := s.Snapshot()
+		return v.Locked != nil && v.Locked.EventID > 0 && v.Monitoring.NetworkLocksLeft == 1
+	})
 	server.admin(t, "POST", "/admin/session/"+id+"/unlock", map[string]any{"reason": "back on the exam network"}, nil, 200)
 	waitUntil(t, func() bool { return s.Snapshot().Locked == nil })
 	if s.Snapshot().UnlockNote == "" {

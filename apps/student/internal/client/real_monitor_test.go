@@ -9,7 +9,9 @@ import (
 func TestRealServerIntegratedHeartbeatFocusAnswersAndReconnect(t *testing.T) {
 	server := setupRealServer(t)
 	exam := server.create(t, 60, 10)
-	stop := server.start(t, exam, fastPolicyWith(100))
+	// Contact counts as lost after 400 ms, ten heartbeats: a stall of the machine while the focus is away must not make the server
+	// see a network gap, or it records the regained focus as unmatched. The outage below is longer than that.
+	stop := server.start(t, exam, fastPolicyWith(400))
 	s := realClient(t, server.base)
 	ReportNativeFocus(s, true)
 	if _, err := s.Login(t.Context(), server.base, "00123", "synthetic PIN"); err != nil {
@@ -28,8 +30,8 @@ func TestRealServerIntegratedHeartbeatFocusAnswersAndReconnect(t *testing.T) {
 	waitMonitor(t, s, func(v MonitoringView) bool { return v.Queued == 0 })
 	stop()
 	waitMonitor(t, s, func(v MonitoringView) bool { return v.HeartbeatError != "" })
-	time.Sleep(130 * time.Millisecond)
-	stop = server.start(t, exam, fastPolicyWith(100))
+	time.Sleep(600 * time.Millisecond)
+	stop = server.start(t, exam, fastPolicyWith(400))
 	waitMonitor(t, s, func(v MonitoringView) bool { return v.HeartbeatError == "" && v.Queued == 0 })
 	var list struct {
 		Sessions []struct {
@@ -59,11 +61,15 @@ func TestRealServerIntegratedHeartbeatFocusAnswersAndReconnect(t *testing.T) {
 	server.admin(t, "GET", "/admin/session/"+list.Sessions[0].ID+"/timeline", nil, &history, 200)
 	kinds := map[string]int{}
 	answerFound, matched := false, false
+	var regained []map[string]any
 	for _, item := range history.Items {
 		if item.Event != nil {
 			kinds[item.Event.Type]++
-			if item.Event.Type == "focus_regained" && item.Event.Detail["focus_lost_event_log_id"] != nil && item.Event.Detail["unfocused_duration_ms"] != nil {
-				matched = true
+			if item.Event.Type == "focus_regained" {
+				regained = append(regained, item.Event.Detail)
+				if item.Event.Detail["focus_lost_event_log_id"] != nil && item.Event.Detail["unfocused_duration_ms"] != nil {
+					matched = true
+				}
 			}
 		}
 		if item.Version != nil && item.Version.Answers["q1"] == "answers independent from telemetry" {
@@ -75,8 +81,11 @@ func TestRealServerIntegratedHeartbeatFocusAnswersAndReconnect(t *testing.T) {
 			t.Fatalf("real integrated history missing %s", kind)
 		}
 	}
-	if !answerFound || !matched {
-		t.Fatal("answers or server-computed matched focus duration missing")
+	if !answerFound {
+		t.Fatal("the answers are not in the history")
+	}
+	if !matched {
+		t.Fatalf("no regained focus is matched to its loss with a duration the server computed: %v", regained)
 	}
 	_ = s.ServiceShutdown()
 	stop()
