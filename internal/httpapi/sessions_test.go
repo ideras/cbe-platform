@@ -73,6 +73,7 @@ type apiFixture struct {
 	router   http.Handler
 	logger   *slog.Logger
 	logs     *bytes.Buffer
+	dbPath   string
 }
 
 const apiExamID = "00000000-0000-4000-8000-000000000001"
@@ -105,7 +106,8 @@ func newUnpublishedAPIFixture(t testing.TB) *apiFixture {
 	f := &apiFixture{clock: &apiClock{now: fixedClock{}.Now()}, logs: &bytes.Buffer{}}
 	f.logger = slog.New(slog.NewJSONHandler(f.logs, nil))
 	var err error
-	f.store, err = storage.Open(t.Context(), filepath.Join(t.TempDir(), "exam.db"))
+	f.dbPath = filepath.Join(t.TempDir(), "exam.db")
+	f.store, err = storage.Open(t.Context(), f.dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}

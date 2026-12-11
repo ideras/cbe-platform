@@ -72,7 +72,7 @@ func TestImageCheckUsage(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"image"}, "image install   Build a class image"},
+		{[]string{"image"}, "image install     Build a class image"},
 		{[]string{"image", "bogus"}, `"image bogus" is not a command`},
 		{[]string{"image", "chek"}, "(did you mean image check?)"},
 		{[]string{"image", "check"}, "usage: cbe-portalctl image check [--agent FILE]"},
@@ -87,7 +87,7 @@ func TestImageCheckUsage(t *testing.T) {
 		}
 	}
 	var out bytes.Buffer
-	if code := Main([]string{"image", "--help"}, Env{Sys: sys.NewFake(), Stdout: &out, Stderr: &out}); code != 0 || !strings.Contains(out.String(), "image check     Check an image before the server or image install") {
+	if code := Main([]string{"image", "--help"}, Env{Sys: sys.NewFake(), Stdout: &out, Stderr: &out}); code != 0 || !strings.Contains(out.String(), "image check       Check an image before the server or image install") {
 		t.Errorf("image --help: exit %d\n%s", code, out.String())
 	}
 }
