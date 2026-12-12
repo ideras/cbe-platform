@@ -19,12 +19,14 @@ for (const name of readdirSync(new URL(`${shared}/`, import.meta.url)).filter(na
 const api = source('../src/api.js');
 const real = new Set([...api.match(/export\s*{([^}]*)}/)[1].split(',').map(name => name.trim()).filter(Boolean),
   ...[...api.matchAll(/export function ([A-Za-z]+)/g)].map(match => match[1])]);
+// What the page asks of the runtime the application gives it (Events, Clipboard): there is no Go method of ours behind these, so no generated binding.
+const runtime = new Set(['ReadClipboard', 'WriteClipboard']);
 const bindings = source('../bindings/exam-platform/apps/student/internal/client/service.js');
 
 test('every API call the student application makes is passed through to Go', () => {
   for (const name of used) {
     assert.ok(real.has(name), `src/api.js does not export ${name}`);
-    if (!/^On[A-Z]/.test(name)) assert.match(bindings, new RegExp(`export function ${name}\\b`), `the generated bindings have no ${name}`);
+    if (!/^On[A-Z]/.test(name) && !runtime.has(name)) assert.match(bindings, new RegExp(`export function ${name}\\b`), `the generated bindings have no ${name}`);
   }
 });
 

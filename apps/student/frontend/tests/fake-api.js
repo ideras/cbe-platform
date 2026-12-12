@@ -218,6 +218,11 @@ const messageListeners = new Set();
 let workspaceServer = null;
 export function OnWorkspaceOutput(listener) { outputListeners.add(listener); return () => outputListeners.delete(listener); }
 export function OnWorkspaceMessage(listener) { messageListeners.add(listener); return () => messageListeners.delete(listener); }
+// The operating system's clipboard: a string the tests can read and set (window.__studentHarness.clipboard), as the person's other applications would.
+let systemClipboard = '';
+let clipboardFailure = false;
+export async function ReadClipboard() { record('ReadClipboard'); if (clipboardFailure) throw new Error('The clipboard cannot be read.'); return systemClipboard; }
+export async function WriteClipboard(text) { record('WriteClipboard'); if (clipboardFailure) throw new Error('The clipboard cannot be written.'); systemClipboard = text; }
 export async function WorkspaceRequest(message) {
   record('WorkspaceRequest');
   if (!workspaceServer || state.workspace?.connection !== 'connected') throw Error('The workspace is not connected.');
@@ -256,6 +261,9 @@ window.__studentHarness = {
       status: { state: 'running', last_snapshot_at: '2035-01-02T03:00:00Z', deadline_at: '2035-01-02T04:00:00Z', seconds_left: 3600, agent_restarts: 0, terminal } };
   },
   get workspaceServer() { return workspaceServer; },
+  get clipboard() { return systemClipboard; },
+  set clipboard(text) { systemClipboard = text; },
+  clipboardFailure(value) { clipboardFailure = value; },
   markdownFailure(value) { markdownFailure = value; },
   get markdownSources() { return [...markdownSources]; },
   workspaceConnection(name, note = '') {

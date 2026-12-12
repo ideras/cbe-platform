@@ -10,6 +10,7 @@
   import { WorkspaceModel, INSTRUCTIONS } from './model.js';
   import { EditorStore } from './editor-store.js';
   import { PasteGuard, guardWindow } from './paste-guard.js';
+  import { terminalClipboard } from './terminal-clipboard.js';
   import { makeTransport, decodeOutput } from './transport.js';
   import { basename, dirname } from './paths.js';
   import { MIN_PANE, MAX_PANE, DEFAULT_PANE, PANE_STEP } from './sizes.js';
@@ -58,6 +59,16 @@
   let confirmingFinish = $state(false);
   let finishWorking = $state(false);
   let blockedAt = 0;
+  // Pastes and drops from outside the exam are stopped (paste-guard.js), and the instructor is told that it happened. The terminals' Ctrl+Shift+V goes through the same guard.
+  const guard = new PasteGuard();
+  function blocked(kind, detail) {
+    model.reportPaste(detail);
+    // One notice for a burst of attempts.
+    if (Date.now() - blockedAt < 3000) return;
+    blockedAt = Date.now();
+    notify({ kind: 'warning', key: 'paste-blocked', text: kind === 'drop' ? 'Dropping files or text from outside the exam is not allowed.' : 'Pasting text from outside the exam is not allowed. You can copy and paste between your files and terminals.' });
+  }
+  const clipboard = terminalClipboard({ guard, blocked, read: () => api.ReadClipboard(), write: text => api.WriteClipboard(text) });
 
   // What the application says about the connection, on every snapshot of it.
   $effect(() => { const view = workspace; untrack(() => model.setView(view)); });
@@ -212,14 +223,7 @@
     model.setTodoState(workspace.done ?? {});
     const stopOutput = api.OnWorkspaceOutput(event => model.output(event.term, decodeOutput(event.data)));
     const stopMessage = api.OnWorkspaceMessage(text => { try { model.handleMessage(JSON.parse(text)); } catch { /* not a message of ours */ } });
-    const guard = new PasteGuard();
-    const stopGuard = guardWindow(window, guard, (kind, detail) => {
-      model.reportPaste(detail);
-      // One notice for a burst of attempts.
-      if (Date.now() - blockedAt < 3000) return;
-      blockedAt = Date.now();
-      notify({ kind: 'warning', key: 'paste-blocked', text: kind === 'drop' ? 'Dropping files or text from outside the exam is not allowed.' : 'Pasting text from outside the exam is not allowed. You can copy and paste between your files and terminals.' });
-    });
+    const stopGuard = guardWindow(window, guard, blocked);
     window.addEventListener('keydown', keys, true);
     window.addEventListener('beforeunload', warn);
     window.addEventListener('resize', measure);
@@ -453,7 +457,7 @@
           ondblclick={() => model.setTerminalShare(DEFAULT_SHARE)}></div>
       {/if}
       <div class="terminal-box" id="terminal-panel" data-pane="terminal" hidden={!terminalVisible} bind:this={terminalBox}>
-        <TerminalPane {model} terminals={snap.terminals} activeTerm={snap.activeTerm} terminalAllowed={snap.terminalAllowed} readOnly={disabled} zoomIndex={snap.terminalZoom} onHide={hideTerminal} />
+        <TerminalPane {model} {clipboard} terminals={snap.terminals} activeTerm={snap.activeTerm} terminalAllowed={snap.terminalAllowed} readOnly={disabled} zoomIndex={snap.terminalZoom} onHide={hideTerminal} />
       </div>
     </div>
   </div>
