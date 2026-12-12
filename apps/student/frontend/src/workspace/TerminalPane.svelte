@@ -8,7 +8,7 @@
   // The terminals: a tab for each (up to four), and for each the program's output. Run and Check open a tab of their own, which ends
   // with the program; an exam without a terminal has only those, with no keyboard. The page shows this panel only while there is a
   // terminal in it, and the student can hide it (the terminals go on).
-  let { model, terminals, activeTerm, terminalAllowed, readOnly, zoomIndex = 1, onHide } = $props();
+  let { model, clipboard, terminals, activeTerm, terminalAllowed, readOnly, zoomIndex = 1, onHide } = $props();
   let refs = $state({});
   const active = $derived(terminals.find(item => item.term === activeTerm) ?? null);
   const running = $derived(terminals.filter(item => !item.exited).length);
@@ -57,7 +57,7 @@
   <div class="views">
     {#each terminals as item (item.term)}
       <div class="slot" hidden={item.term !== activeTerm}>
-        <TerminalView {model} info={item} zoom={ZOOMS[zoomIndex]} active={item.term === activeTerm} {readOnly} keyboard={terminalAllowed && !item.exited} bind:this={refs[item.term]} />
+        <TerminalView {model} {clipboard} info={item} zoom={ZOOMS[zoomIndex]} active={item.term === activeTerm} {readOnly} keyboard={terminalAllowed && !item.exited} bind:this={refs[item.term]} />
       </div>
     {/each}
   </div>

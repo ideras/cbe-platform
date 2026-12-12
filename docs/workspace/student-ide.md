@@ -107,6 +107,7 @@ are P4-1 to P4-13 in `DECISIONS.md`.
 |---|---|
 | Ctrl+S | Save every file (not in a terminal) |
 | Ctrl+W (Cmd+W on a Mac) | Close the file in front, saving it first (not in a terminal, where bash deletes a word and nano searches with it) |
+| Ctrl+Shift+C, Ctrl+Shift+V | In a terminal: copy what is selected there, and paste. A paste brings only what was copied inside the exam (as Ctrl+V does): anything else is stopped, with the notice, and the proctor's history says *Blocked a paste*. Ctrl+C and Ctrl+V are the program's |
 | F6, Shift+F6 | Next, previous pane (instructions, files, each editor pane, terminal; a hidden terminal panel is skipped) |
 | Ctrl+1, Ctrl+2 (Cmd on a Mac) | The keyboard to the left, the right editor pane (not in a terminal) |
 | Ctrl+Page Down, Ctrl+Page Up | The next, the previous tab of the pane last used (not in a terminal) |
@@ -136,7 +137,7 @@ Svelte page                                     Go (apps/student/internal/client
   history and the cursor, its scroll, an SVG's view and zoom, a Markdown file's view and scroll) is in `editor-store.js`, shared by the panes: a pane that shows a tab
   the other pane still shows takes its state from that pane's editor, never an older copy. `TerminalView.svelte` is one xterm.js terminal; what the program prints reaches it through the model,
   which keeps output that comes before the view exists.
-- `paste-guard.js` is the paste control (P4-7). `transport.js` is the page's side of the three calls and the output encoding.
+- `paste-guard.js` is the paste control (P4-7). `terminal-clipboard.js` is the terminal's Ctrl+Shift+C and Ctrl+Shift+V (TERM-1): the keys, and the clipboard as the guard sees it. `transport.js` is the page's side of the three calls and the output encoding.
 - The picture viewer is shared with the proctor's review (IMG-9): `shared/theme/picture/` has `PictureView.svelte` (the view, its zoom and the pixel
   inspector), `picture.js` (SVG files and the zoom's and the inspector's rules), `bytes.js` (a picture's kind from its bytes, base64, its `data:`
   address) and `netpbm.js`. What only the IDE does, reading a picture from the workspace in pieces, is `src/workspace/image.js`. The tests of the shared

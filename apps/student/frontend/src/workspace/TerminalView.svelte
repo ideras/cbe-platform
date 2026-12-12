@@ -3,13 +3,14 @@
   import { Terminal } from '@xterm/xterm';
   import { FitAddon } from '@xterm/addon-fit';
   import '@xterm/xterm/css/xterm.css';
+  import { clipboardChord } from './terminal-clipboard.js';
 
   // One terminal of the student's workspace, drawn with xterm.js. What the program prints arrives through the model (which keeps it
   // until this view exists); what the student types goes back through it. A terminal with no keyboard (an exam without terminals,
   // a program that ended, a connection that is down) shows its output and takes no keys.
   // zoom is the student's own text size for the terminals (sizes.js), on top of the exam's: it comes from the model, not from this view, because a
   // view is made again for each terminal, and the size chosen must not be lost with the one that was closed.
-  let { model, info, active, readOnly, keyboard, zoom = 1 } = $props();
+  let { model, clipboard, info, active, readOnly, keyboard, zoom = 1 } = $props();
   let host;
   let xterm;
   let fit;
@@ -42,6 +43,16 @@
     try { fit.fit(); } catch { /* the panel has no size yet */ }
   }
 
+  // A terminal that has ended or has no keyboard can be copied from, and not pasted into.
+  function copySelection() {
+    if (xterm?.hasSelection()) clipboard?.copy(xterm.getSelection());
+  }
+  async function pasteFromClipboard() {
+    if (!xterm || !keyboard || readOnly) return;
+    const text = await clipboard?.paste();
+    if (text) xterm?.paste(text);
+  }
+
   onMount(() => {
     xterm = new Terminal({ fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim() || 'monospace', fontSize: 14, scrollback: 5000,
       cursorBlink: true, theme: theme(), disableStdin: !keyboard || readOnly, allowProposedApi: false, macOptionIsMeta: true });
@@ -49,8 +60,16 @@
     xterm.loadAddon(fit);
     xterm.open(host);
     xterm.textarea?.setAttribute('aria-label', `${info.title} input`);
-    // F6 moves between the panes of the workspace, as in a desktop application; the terminal must not take it for a key.
-    xterm.attachCustomKeyEventHandler(event => !(event.key === 'F6'));
+    // F6 moves between the panes of the workspace, as in a desktop application; the terminal must not take it for a key. Ctrl+Shift+C copies what is
+    // selected in the terminal and Ctrl+Shift+V pastes (Ctrl+C and Ctrl+V are the program's, and go to it): the page acts on the key going down and the
+    // terminal never sees any of the three events of the chord.
+    xterm.attachCustomKeyEventHandler(event => {
+      if (event.key === 'F6') return false;
+      const chord = clipboardChord(event);
+      if (!chord) return true;
+      if (event.type === 'keydown') { event.preventDefault(); if (chord === 'copy') copySelection(); else pasteFromClipboard(); }
+      return false;
+    });
     xterm.onData(data => model.type(info.term, data));
     xterm.onResize(({ cols, rows }) => model.resizeTerminal(info.term, cols, rows));
     const sink = { write: bytes => xterm.write(bytes), reset: () => xterm.reset() };
