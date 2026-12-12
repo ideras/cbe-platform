@@ -12,6 +12,9 @@ import (
 type KnownSession struct {
 	ExamID    string
 	ExamTitle string
+	// Account and Student say whose session it is: the account number and the name of the class list ("" for a name the database lacks).
+	Account string
+	Student string
 	// Taking says the student may still be working: their session is open (active, or in its grace period).
 	Taking bool
 	// State is the workspace state of the session: new, provisioning, ready, frozen, removed or failed.
@@ -26,11 +29,13 @@ func KnownWorkspaceSessions(ctx context.Context, path string) (map[string]KnownS
 		return nil, err
 	}
 	defer db.Close()
-	rows, err := db.QueryContext(ctx, `SELECT w.session_id, w.exam_id, e.title, w.state,
+	// The student is a LEFT JOIN: a session left out of this answer would have its container taken for a leftover.
+	rows, err := db.QueryContext(ctx, `SELECT w.session_id, w.exam_id, e.title, s.account_number, COALESCE(st.name, ''), w.state,
 			s.status IN ('active', 'grace')
 		FROM workspace_sessions w
 		JOIN sessions s ON s.session_id = w.session_id
-		JOIN exams e ON e.exam_id = w.exam_id`)
+		JOIN exams e ON e.exam_id = w.exam_id
+		LEFT JOIN students st ON st.account_number = s.account_number`)
 	if err != nil {
 		return nil, fmt.Errorf("read the workspace sessions of %s: %w", path, err)
 	}
@@ -39,7 +44,7 @@ func KnownWorkspaceSessions(ctx context.Context, path string) (map[string]KnownS
 	for rows.Next() {
 		var id string
 		var session KnownSession
-		if err := rows.Scan(&id, &session.ExamID, &session.ExamTitle, &session.State, &session.Taking); err != nil {
+		if err := rows.Scan(&id, &session.ExamID, &session.ExamTitle, &session.Account, &session.Student, &session.State, &session.Taking); err != nil {
 			return nil, err
 		}
 		known[id] = session

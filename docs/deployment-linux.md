@@ -246,7 +246,7 @@ release, or removed by hand with Podman, are left over: they hold part of the ru
 look at them and remove them as the runner does (the container, its `/work` folder and quota, its socket folder and its note), which `podman rm` does not:
 
 ```
-sudo cbe-portalctl container list                    # every container, its exam, state and memory, and what it is: working, finished, orphan, removed, failed
+sudo cbe-portalctl container list                    # every container, its student (account and name), exam, state and memory, and what it is: working, finished, orphan, removed, failed
 sudo cbe-portalctl container prune                   # lists the left-over ones (orphan: the database has no such session; removed: the server removed its workspace), and asks
 sudo cbe-portalctl container remove SESSION...       # by name; a student who is working is refused unless --force
 ```

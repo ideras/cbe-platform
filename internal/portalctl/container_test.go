@@ -52,8 +52,8 @@ func newContainerRig(t *testing.T) *containerRig {
 	t.Helper()
 	c := newClassImage(t, pythonFile)
 	f := &fakeContainers{failOn: map[string]bool{}, known: map[string]storage.KnownSession{
-		"working-1":  {ExamID: "e1", ExamTitle: "Lab 1", Taking: true, State: "ready"},
-		"finished-1": {ExamID: "e1", ExamTitle: "Lab 1", State: "frozen"},
+		"working-1":  {ExamID: "e1", ExamTitle: "Lab 1", Account: "0001", Student: "Ana López", Taking: true, State: "ready"},
+		"finished-1": {ExamID: "e1", ExamTitle: "Lab 1", Account: "0002", State: "frozen"},
 		"removed-1":  {ExamID: "e1", ExamTitle: "Lab 1", State: "removed"},
 		"failed-1":   {ExamID: "e1", ExamTitle: "Lab 1", State: "failed"},
 	}}
@@ -75,13 +75,33 @@ func (r *containerRig) run(stdin string, interactive bool, args ...string) (int,
 	return code, out.String(), errs.String()
 }
 
+// oneSpaced is a table's text with the padding between its columns taken out.
+func oneSpaced(table string) string {
+	var lines []string
+	for _, line := range strings.Split(table, "\n") {
+		lines = append(lines, strings.Join(strings.Fields(line), " "))
+	}
+	return strings.Join(lines, "\n")
+}
+
 func TestTheListSaysWhatEachContainerIsAndChangesNothing(t *testing.T) {
 	r := newContainerRig(t)
 	code, out, errs := r.run("", false, "container", "list")
 	if code != 0 {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errs)
 	}
-	for _, want := range []string{"working-1", "Lab 1", "working", "finished-1  Lab 1", "orphan", "removed", "failed", "6 containers; 1024 of 4096 MB of the memory budget counted; 3 left over"} {
+	// Each container says whose it is; a name the database lacks, and a container it does not know, show a dash.
+	for _, line := range []string{
+		"SESSION ACCOUNT STUDENT EXAM STATE MEMORY COUNTED KIND",
+		"working-1 0001 Ana López Lab 1 running 1024 MB yes working",
+		"finished-1 0002 - Lab 1 exited 1024 MB no finished",
+		"orphan-1 - - e1 paused 1024 MB no orphan",
+	} {
+		if !strings.Contains(oneSpaced(out), line) {
+			t.Errorf("the list lacks the line %q:\n%s", line, out)
+		}
+	}
+	for _, want := range []string{"working-1", "Lab 1", "working", "finished-1", "orphan", "removed", "failed", "6 containers; 1024 of 4096 MB of the memory budget counted; 3 left over"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the list lacks %q:\n%s", want, out)
 		}
@@ -155,6 +175,9 @@ func TestRemoveRefusesAWorkingStudentAndAnythingItDoesNotKnow(t *testing.T) {
 		code, _, errs := r.run("", false, append([]string{"container", "remove", "--yes"}, args...)...)
 		if code != 1 || len(r.f.removed) != 0 || !strings.Contains(errs, "nothing was removed") {
 			t.Errorf("%s: exit %d, removed %v\n%s", name, code, r.f.removed, errs)
+		}
+		if name == "a working student" && !strings.Contains(errs, "a student (0001 Ana López) who is working in Lab 1") {
+			t.Errorf("the refusal does not say who:\n%s", errs)
 		}
 	}
 	if code, _, errs := r.run("", false, "container", "remove", "--yes", "finished-1", "failed-1"); code != 0 || fmt.Sprint(r.f.removed) != "[finished-1 failed-1]" {

@@ -181,7 +181,7 @@ The exam server's database is read, without changing it, to know which exams the
 		{
 			Name:    "container list",
 			Summary: "List the runner's containers, and which are left over",
-			Text: `List every container the runner has, with its exam, its state, the memory it holds of the runner's budget and what it is: working (the student's session is open), finished, orphan (the exam server's database has no such session: its exam was deleted), removed (the server removed the workspace and this is what is left) or failed. A line whose state is "missing" is the runner's note of a container that was removed by hand; its /work folder may still be there. It changes nothing.
+			Text: `List every container the runner has, with the account number and name of its student, its exam, its state, the memory it holds of the runner's budget and what it is: working (the student's session is open), finished, orphan (the exam server's database has no such session: its exam was deleted), removed (the server removed the workspace and this is what is left) or failed. A container the database knows nothing of shows a dash for its student. A line whose state is "missing" is the runner's note of a container that was removed by hand; its /work folder may still be there. It changes nothing.
 
 The runner is asked first and the exam server's database after, which it reads without changing it. Run it as root.`,
 		},
