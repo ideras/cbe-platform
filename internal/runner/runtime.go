@@ -141,8 +141,8 @@ type Runtime interface {
 	// goes. A build that fails (a step that returns an error) is an error that wraps ErrBuildFailed and says what the builder said; ctx
 	// ends a build that goes on too long.
 	ImageBuild(ctx context.Context, spec ImageBuildSpec, buildContext io.Reader, log io.Writer) error
-	// ImageTag gives an image another name, and ImageRemove takes a name away (the image goes when its last name does, if nothing uses it);
-	// both return ErrNotFound for a name that is not there.
+	// ImageTag gives an image another name, and ImageRemove takes a name away (the image goes when its last name does, if nothing uses it, and
+	// with it the untagged images it was built from that nothing else uses); both return ErrNotFound for a name that is not there.
 	ImageTag(ctx context.Context, ref, tag string) error
 	ImageRemove(ctx context.Context, ref string) error
 }

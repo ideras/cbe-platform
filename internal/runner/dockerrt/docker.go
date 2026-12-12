@@ -339,8 +339,10 @@ func (d *Docker) ImageTag(ctx context.Context, ref, tag string) error {
 	return notFound(err)
 }
 
+// ImageRemove takes the name away; when that removes the image, the untagged images it was made from that nothing else uses go with it (without
+// this the image a build finished from stays, nameless, with all its layers: hundreds of MB for each exam deleted).
 func (d *Docker) ImageRemove(ctx context.Context, ref string) error {
-	_, err := d.cli.ImageRemove(ctx, ref, client.ImageRemoveOptions{})
+	_, err := d.cli.ImageRemove(ctx, ref, client.ImageRemoveOptions{PruneChildren: true})
 	return notFound(err)
 }
 

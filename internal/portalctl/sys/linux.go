@@ -29,10 +29,18 @@ func (OS) Run(name string, args ...string) (string, error) {
 }
 
 func (OS) RunAs(account string, env []string, name string, args ...string) (string, error) {
+	return run(asAccount(account, env, name, args), name, args)
+}
+
+// asAccount is the command that runs a program as another account. It runs from the root folder: it inherits where the administrator is, and that
+// account may not be allowed in (a home folder is 750 on current Ubuntu), which makes podman fail with "cannot chdir".
+func asAccount(account string, env []string, name string, args []string) *exec.Cmd {
 	full := append([]string{"-u", account, "--", "env"}, env...)
 	full = append(full, name)
 	full = append(full, args...)
-	return run(exec.Command("runuser", full...), name, args)
+	cmd := exec.Command("runuser", full...)
+	cmd.Dir = "/"
+	return cmd
 }
 
 func run(cmd *exec.Cmd, name string, args []string) (string, error) {
