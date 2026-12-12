@@ -10,6 +10,7 @@
   import { WorkspaceModel, INSTRUCTIONS } from './model.js';
   import { EditorStore } from './editor-store.js';
   import { PasteGuard, guardWindow } from './paste-guard.js';
+  import { startTabDrag } from './tab-drag.js';
   import { terminalClipboard } from './terminal-clipboard.js';
   import { makeTransport, decodeOutput } from './transport.js';
   import { basename, dirname } from './paths.js';
@@ -184,6 +185,20 @@
   const sideColumns = $derived(snap.sideShare === null ? null
     : `minmax(15rem, ${Math.round(snap.sideShare * 1000)}fr) minmax(24rem, ${Math.round((1 - snap.sideShare) * 1000)}fr)`);
 
+  // An editor tab held with the mouse goes to another place among the tabs, or to the other side (tab-drag.js). While it is held, its name
+  // follows the pointer and a mark says where it would go.
+  let tabDrag = $state(null); // { path, name, point, mark }
+  let endTabDrag = null;
+  function dragStart(event, from, path) {
+    endTabDrag?.();
+    const name = path === INSTRUCTIONS ? 'Instructions' : basename(path);
+    endTabDrag = startTabDrag(event, {
+      root: editorBox, from,
+      onMove: (point, target) => { tabDrag = { path, name, point, mark: target?.mark ?? null }; },
+      onDrop: target => { model.dragTab(path, target.pane, model.panes[target.pane]?.items[target.at] ?? null); focusEditor(); },
+      onEnd: () => { tabDrag = null; },
+    });
+  }
   // The splitter between the two panes of the editor, as the others: the arrows a step, Page Up and Page Down three, Home and End the ends,
   // Enter (or a double click) half and half. Each pane keeps at least 16rem.
   let paneDragging = $state(false);
@@ -229,7 +244,7 @@
     window.addEventListener('resize', measure);
     measure();
     const measuring = setInterval(measure, 500);
-    return () => { clearInterval(measuring); window.removeEventListener('resize', measure); onStatus(null); stopOutput?.(); stopMessage?.(); stopGuard(); window.removeEventListener('keydown', keys, true); window.removeEventListener('beforeunload', warn); model.close(); };
+    return () => { endTabDrag?.(); clearInterval(measuring); window.removeEventListener('resize', measure); onStatus(null); stopOutput?.(); stopMessage?.(); stopGuard(); window.removeEventListener('keydown', keys, true); window.removeEventListener('beforeunload', warn); model.close(); };
   });
   const warn = event => { if (model.snapshot().unsaved) { event.preventDefault(); event.returnValue = ''; } };
 
@@ -387,7 +402,7 @@
   const confirmName = $derived(deleting ? basename(deleting) : '');
   const deletingFolder = $derived(deleting ? snap.folders.get(dirname(deleting))?.entries.find(entry => entry.name === basename(deleting))?.kind === 'dir' : false);
 </script>
-<div class="ide" bind:this={panes}>
+<div class="ide" class:dragging-tab={tabDrag} bind:this={panes}>
   {#if banner}
     <p class="banner {banner.kind}" role="status">
       <Icon name={banner.kind === 'pending' ? 'refresh' : 'warning'} size={18} /><span>{banner.text}</span>
@@ -481,7 +496,7 @@
               renderMarkdown={source => api.RenderMarkdown(source)} onOpenFile={path => open(path)}
               activePath={pane.active} side={twoPanes ? (index === 0 ? 'left' : 'right') : ''} used={!twoPanes || index === snap.activePane}
               canMove={twoPanes || pane.items.length > 1} readOnly={disabled} onClose={path => model.closeTab(path)} onCloseMany={paths => model.closeTabs(paths)}
-              onMove={path => { model.moveTab(path); focusEditor(); }} />
+              onMove={path => { model.moveTab(path); focusEditor(); }} onDragStart={(event, path) => dragStart(event, index, path)} draggedPath={tabDrag?.path} />
           </div>
         {/each}
       </div>
@@ -501,6 +516,12 @@
     </div>
   </div>
 </div>
+{#if tabDrag}
+  {#if tabDrag.mark}
+    <div class="drop-mark {tabDrag.mark.kind}" aria-hidden="true" style:left="{tabDrag.mark.left}px" style:top="{tabDrag.mark.top}px" style:width="{tabDrag.mark.width}px" style:height="{tabDrag.mark.height}px"></div>
+  {/if}
+  <div class="held-tab" aria-hidden="true" style:left="{tabDrag.point.x + 12}px" style:top="{tabDrag.point.y + 14}px">{tabDrag.name}</div>
+{/if}
 {#if naming}
   <NameDialog title={naming.kind === 'rename' ? `Rename ${basename(naming.path)}` : naming.kind === 'folder' ? 'New folder' : 'New file'} label={naming.kind === 'rename' ? 'New name' : 'Name'}
     initial={naming.kind === 'rename' ? basename(naming.path) : ''} where={naming.kind === 'rename' ? '' : naming.folder || 'the project folder'} confirmLabel={naming.kind === 'rename' ? 'Rename' : 'Create'}
@@ -596,6 +617,13 @@
   .spacer { flex: 1; }
   .submitted { color: var(--ok-text); font-size: var(--text-sm); }
   .note { display: flex; gap: var(--space-2); }
+  /* A tab being dragged: nothing else is selected by the pointer's way, and the mark and the name lie over the page without taking the pointer. */
+  .dragging-tab { cursor: grabbing; -webkit-user-select: none; user-select: none; }
+  .dragging-tab :global(*) { cursor: grabbing !important; }
+  .drop-mark, .held-tab { position: fixed; z-index: 30; pointer-events: none; }
+  .drop-mark.line { background: var(--action-primary); border-radius: 2px; }
+  .drop-mark.area { background: var(--selection-fill); border: 2px dashed var(--action-primary); border-radius: var(--radius-ctl); opacity: .7; }
+  .held-tab { padding: .25rem .6rem; background: var(--bg-raised); border: 1px solid var(--action-primary); border-radius: var(--radius-ctl); box-shadow: var(--shadow-raised); color: var(--text-main); font-family: var(--font-mono); font-size: var(--text-sm); white-space: nowrap; }
   @media (max-width: 900px) {
     .ide { height: auto; }
     .panes { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(36rem, 1fr); }
