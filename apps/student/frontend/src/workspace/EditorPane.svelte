@@ -25,7 +25,7 @@
   // `tabs` are this pane's, in order, and `allTabs` every open file's (two tabs with the same name say which folder they are in, in whichever
   // pane). `side` is '' with one pane and 'left' or 'right' with two; `used` says this is the pane last used, whose tab in front is marked.
   // `onClose` closes one tab, `onCloseMany` several (the ⋯ menu's Close all, Close others and Close saved), and `onMove` sends one to the
-  // other pane. The exam's instructions are a tab too (`instructions`, their HTML): read-only, shown as the exam's text and not in the
+  // other pane; `onDragStart` hears a press on a tab, which may become a drag (tab-drag.js), and `draggedPath` is the tab being dragged. The exam's instructions are a tab too (`instructions`, their HTML): read-only, shown as the exam's text and not in the
   // editor, sized by the pane's A− and A+, and never closed by Close all, Close others or Close saved. `instructionsOpen` says whether they
   // are open in a pane, and `onOpenInstructions` opens them again (an empty pane offers it). A Markdown file is shown as a document, made
   // HTML by `renderMarkdown` (the application's); `onOpenFile` opens the file one of its links leads to. A picture that is not text (a PNG,
@@ -33,7 +33,7 @@
   let { model, store, paneId, tabs, allTabs = tabs, activePath, readOnly, side = '', used = true, canMove = false,
     instructions = '', instructionsOpen = true, onOpenInstructions = () => {},
     renderMarkdown = async () => '', onOpenFile = () => {},
-    onClose, onCloseMany = () => {}, onMove = () => {} } = $props();
+    onClose, onCloseMany = () => {}, onMove = () => {}, onDragStart = () => {}, draggedPath = null } = $props();
   let host = $state(null);
   let view;
   // The size of the code is part of the editor's theme, and a change of it is dispatched as a change of the theme. CodeMirror measures its
@@ -169,6 +169,18 @@
     view = null;
   });
 
+  // A row with more tabs than fit scrolls: the one in front is brought into sight when it changes (the row only, never the page).
+  let tabRow = $state(null);
+  $effect(() => {
+    const id = activeId;
+    if (id === null || !tabRow) return;
+    const tab = tabRow.querySelector(`#file-tab-${id}`)?.getBoundingClientRect();
+    if (!tab) return;
+    const row = tabRow.getBoundingClientRect();
+    if (tab.left < row.left) tabRow.scrollLeft -= row.left - tab.left;
+    else if (tab.right > row.right) tabRow.scrollLeft += Math.min(tab.right - row.right, tab.left - row.left);
+  });
+
   // The keyboard goes to what the tab shows: its picture, or the editor. The pane is drawn from the model's snapshots, which come once a
   // frame: a file just opened from the tree is not in it yet. When a picture is in front, or may be about to be, the keyboard goes where
   // the next snapshot puts it (else it would go into an editor about to be hidden behind a picture, and from there to nowhere).
@@ -191,6 +203,8 @@
     else if (event.key === 'End') { event.preventDefault(); move(tabs.length - 1 - index); }
     else if (event.key === 'Delete') { event.preventDefault(); onClose(tabs[index].path); }
   }
+  // A press on a tab with the left button may be the start of a drag; one on its × is not.
+  function tabPress(event, path) { if (event.button === 0 && !event.target.closest('.close')) onDragStart(event, path); }
   // A middle click closes a tab, as in a browser or a code editor (its press is kept from starting the scroll mode some systems give it).
   const middle = event => event.button === 1;
 
@@ -213,11 +227,11 @@
 <section class="editor" class:used aria-label={named('Editor')} style:--code-zoom={ZOOMS[zoomIndex]}>
   <div class="tabbar">
     <!-- A list of tabs is one while it has tabs (an empty one is no tab list); an empty pane says so in its body. -->
-    <div class="tabs" role={tabs.length ? 'tablist' : undefined} aria-label={tabs.length ? named('Open files') : undefined}>
+    <div class="tabs" bind:this={tabRow} role={tabs.length ? 'tablist' : undefined} aria-label={tabs.length ? named('Open files') : undefined}>
       {#each tabs as tab, index (tab.id)}
         <button type="button" role="tab" class="tab" class:front={tab.path === activePath} id="file-tab-{tab.id}" aria-selected={tab.path === activePath} aria-controls="editor-panel-{paneId}"
           class:instructions={tab.path === INSTRUCTIONS} tabindex={tab.path === activePath ? 0 : -1} title={tab.path === INSTRUCTIONS ? 'Instructions (read-only)' : tab.path}
-          onclick={() => model.activate(tab.path)} onkeydown={event => tabKeys(event, index)}
+          class:dragged={tab.path === draggedPath} onclick={() => model.activate(tab.path)} onkeydown={event => tabKeys(event, index)} onpointerdown={event => tabPress(event, tab.path)}
           onmousedown={event => { if (middle(event)) event.preventDefault(); }} onauxclick={event => { if (middle(event)) { event.preventDefault(); onClose(tab.path); } }}>
           {#if tab.path === INSTRUCTIONS}<Icon name="book" size={14} />{/if}{label(tab)}<span class="mark">{#if tab.dirty}<span class="dot" role="img" aria-label="unsaved changes">●</span>{/if}</span>
           <!-- The mouse's ways to close a tab are this and a middle click; the keyboard's are Delete on the tab, Ctrl+W anywhere but a terminal,
@@ -305,11 +319,13 @@
   </div>
 </section>
 <style>
-  .editor { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; min-width: 0; background: var(--bg-raised); border: 1px solid var(--border-subtle); border-radius: var(--radius-ctl); overflow: hidden; }
+  /* The column is the pane's width, never more: a row of many tabs would else widen it past the pane, and cut off the buttons after it. */
+  .editor { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); min-height: 0; min-width: 0; background: var(--bg-raised); border: 1px solid var(--border-subtle); border-radius: var(--radius-ctl); overflow: hidden; }
   .tabbar { display: flex; align-items: stretch; background: var(--bg-secondary); border-bottom: 1px solid var(--border-subtle); min-height: 2.1rem; }
   .tabs { display: flex; flex: 1 1 auto; align-items: stretch; gap: 1px; min-width: 0; overflow-x: auto; }
   .tab { display: inline-flex; align-items: center; flex: none; gap: .25rem; margin: 0; padding: .35rem .5rem .35rem .7rem; border: 0; border-bottom: 3px solid var(--transparent); border-radius: 0; background: var(--bg-secondary); box-shadow: none; color: var(--text-main); font-family: var(--font-mono); font-size: var(--text-sm); }
   .tab.front { background: var(--bg-raised); border-bottom-color: var(--action-primary); font-weight: 700; }
+  .tab.dragged { opacity: .45; }
   .zoom, .views { display: flex; flex: none; align-items: stretch; }
   .views { border-left: 1px solid var(--border-subtle); border-right: 1px solid var(--border-subtle); }
   .views button[aria-pressed="true"] { background: var(--bg-raised); box-shadow: inset 0 -3px 0 var(--action-primary); }

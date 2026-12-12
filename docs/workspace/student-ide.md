@@ -38,6 +38,11 @@ are P4-1 to P4-13 in `DECISIONS.md`.
   is where it was left (cursor and scroll). A tab closes with its ×, a middle click, Delete on the tab or **Ctrl+W** (Cmd+W on a Mac)
   anywhere but a terminal; the **⋯** menu has **Close all**, **Close others** and **Close saved** (WS-1, WS-2). A file is saved before
   its tab closes, and one that cannot be saved stays open.
+- **Dragging tabs** (VIEW-2): a tab dragged with the mouse takes another place among its pane's tabs, or goes to the other pane (at a
+  place among its tabs, or last when let go over its editor); with one pane, letting it go over the right half of the editor makes the
+  second. A line or a shaded area shows where it would go; Escape, or letting go outside the editors, leaves it where it was. A row with
+  more tabs than fit scrolls (also while a tab is held at either end), and the tab in front is always brought into sight. It is the
+  pointer's own events, not the browser's drag and drop, which the paste guard would take for something dropped from outside.
 - **Two panes** (WS-5): the editor can show two files side by side, each pane with its own tabs, **A−**, **A+**, **⫿** and **⋯**, and
   the terminals under both. Alt+click (or Ctrl+Enter) in the files opens a file on the other side; **⫿** or ⋯ › Move sends the tab in
   front there; a file is in one pane at a time and keeps its text, undo history, cursor and scroll (an SVG its view and zoom) when it

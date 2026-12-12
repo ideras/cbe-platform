@@ -338,6 +338,23 @@ export class WorkspaceModel {
     this.activePane = this.panes.indexOf(target);
     this.changed();
   }
+  // A tab dragged with the mouse: to the pane at `index` (the second is made when there is one), in front of the tab `before`, or last when
+  // that is null. It comes to the front there, and a pane it leaves with nothing goes.
+  dragTab(path, index, before = null) {
+    const from = this.paneOf(path);
+    if (from < 0 || before === path || (index >= this.panes.length && !this.canMove(path))) return;
+    const previous = this.activePath;
+    const source = this.panes[from];
+    const target = this.panes[this.ensurePane(index)];
+    if (source === target) target.items.splice(target.items.indexOf(path), 1);
+    else this.unplace(path);
+    const at = target.items.indexOf(before);
+    target.items.splice(at < 0 ? target.items.length : at, 0, path);
+    target.active = path;
+    this.activePane = this.panes.indexOf(target);
+    if (previous && previous !== path) this.save(previous).catch(() => {});
+    this.changed();
+  }
   // The next or the previous tab of the pane last used comes to the front.
   cycleTab(delta) {
     const pane = this.panes[this.activePane];

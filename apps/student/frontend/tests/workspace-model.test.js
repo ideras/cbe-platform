@@ -936,3 +936,45 @@ test('a shell that ends by itself closes its tab, whatever its status; a program
   assert.equal(check.kind, 'check');
   assert.equal(h.model.terminal(check.term).exited, true);
 });
+
+test('a tab dragged takes its new place in its pane or the other, in front there, and a pane left with nothing goes', async () => {
+  const h = setup();
+  await h.connect();
+  await open(h, 'notes.txt');
+  await open(h, 'Makefile');
+  await open(h, 'src/list.cpp');
+  const items = () => h.model.panes.map(pane => pane.items);
+  h.model.dragTab('src/list.cpp', 0, 'notes.txt');
+  assert.deepEqual(items(), [['src/list.cpp', 'notes.txt', 'Makefile']]);
+  h.model.dragTab('src/list.cpp', 0, null);
+  assert.deepEqual(items(), [['notes.txt', 'Makefile', 'src/list.cpp']]);
+  // Onto itself: nothing moves.
+  h.model.dragTab('Makefile', 0, 'Makefile');
+  assert.deepEqual(items(), [['notes.txt', 'Makefile', 'src/list.cpp']]);
+  // To the other side, made then; and back, between the two that are there.
+  h.model.dragTab('Makefile', 1);
+  assert.deepEqual(items(), [['notes.txt', 'src/list.cpp'], ['Makefile']]);
+  assert.deepEqual([h.model.activePane, h.model.activePath], [1, 'Makefile']);
+  h.model.dragTab('notes.txt', 1, 'Makefile');
+  assert.deepEqual(items(), [['src/list.cpp'], ['notes.txt', 'Makefile']]);
+  // The last tab of the left pane leaves it: the other is the only one, and the tab goes where it was dropped in it.
+  h.model.dragTab('src/list.cpp', 1, 'Makefile');
+  assert.deepEqual(items(), [['notes.txt', 'src/list.cpp', 'Makefile']]);
+  assert.deepEqual([h.model.activePane, h.model.activePath], [0, 'src/list.cpp']);
+  // One pane with one tab has no other side to go to.
+  await h.model.closeTab('notes.txt');
+  await h.model.closeTab('Makefile');
+  h.model.dragTab('src/list.cpp', 1);
+  assert.deepEqual(items(), [['src/list.cpp']]);
+});
+
+test('a tab dragged saves the file that was in front, as any change of tab does', async () => {
+  const h = setup();
+  await h.connect();
+  await open(h, 'notes.txt');
+  const e = await open(h, 'Makefile');
+  e.type('all: typed\n');
+  h.model.dragTab('notes.txt', 0, null);
+  await settle();
+  assert.equal(h.server.files.get('Makefile'), 'all: typed\n');
+});

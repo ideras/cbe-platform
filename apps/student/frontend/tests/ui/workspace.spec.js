@@ -1560,3 +1560,102 @@ test('on a Mac the sidebar is Cmd+B, and Ctrl+B stays the editor\'s', async ({ p
   await page.keyboard.press('Meta+b');
   await expect(column(page)).toBeHidden();
 });
+
+// ----- dragging the editor's tabs -------------------------------------------------------------------------------------------------
+
+const names = scope => scope.getByRole('tab').allInnerTexts().then(all => all.map(text => text.replace(/[●\s]+$/g, '').trim()));
+const tabNamed = (page, name) => page.getByRole('tab', { name: new RegExp(`^${name.replace('.', '\\.')}`) });
+async function holdTab(page, name, to) {
+  const from = await tabNamed(page, name).boundingBox();
+  await page.mouse.move(from.x + 12, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 6 });
+}
+const startOf = async locator => { const box = await locator.boundingBox(); return { x: box.x + 6, y: box.y + box.height / 2 }; };
+// A point of a pane's editor, below its tabs: `across` of its width.
+const over = async (locator, across) => { const box = await locator.boundingBox(); return { x: box.x + box.width * across, y: box.y + box.height / 2 }; };
+async function threeTabs(page) {
+  const errors = await start(page, {}, { width: 1366, height: 768 });
+  await openFile(page, 'notes.txt');
+  await openFile(page, 'Makefile');
+  await openSrc(page);
+  return errors;
+}
+const editorPane = page => page.getByRole('group', { name: 'Editor pane', exact: true });
+
+test('a tab dragged along the tabs takes its new place, and a press that does not move is a click', async ({ page }) => {
+  const errors = await threeTabs(page);
+  await expect.poll(() => names(editorPane(page))).toEqual(['notes.txt', 'Makefile', 'list.cpp']);
+  await holdTab(page, 'list.cpp', await startOf(tabNamed(page, 'notes.txt')));
+  await expect(page.locator('.drop-mark.line')).toBeVisible();
+  await expect(page.locator('.held-tab')).toHaveText('list.cpp');
+  await page.mouse.up();
+  await expect.poll(() => names(editorPane(page))).toEqual(['list.cpp', 'notes.txt', 'Makefile']);
+  await expect(page.locator('.held-tab, .drop-mark')).toHaveCount(0);
+  await expect(page.getByRole('textbox', { name: 'Editor for src/list.cpp' })).toBeFocused();
+  await tabNamed(page, 'notes.txt').click();
+  await expect(tabNamed(page, 'notes.txt')).toHaveAttribute('aria-selected', 'true');
+  await expect.poll(() => names(editorPane(page))).toEqual(['list.cpp', 'notes.txt', 'Makefile']);
+  // Nothing of it is taken for something dropped from outside.
+  await expect(page.getByRole('status').filter({ hasText: 'outside the exam' })).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('a tab dragged to the right of the editor makes the other pane, and dragged back leaves one', async ({ page }) => {
+  await threeTabs(page);
+  const editor = page.getByRole('textbox', { name: 'Editor for src/list.cpp' });
+  await editor.click();
+  await server(page, 'server.diskFull = true');
+  await page.keyboard.type('typed before the drag ');
+  await holdTab(page, 'list.cpp', await over(editorPane(page), 0.8));
+  await expect(page.locator('.drop-mark.area')).toBeVisible();
+  await page.mouse.up();
+  await expect.poll(() => names(pane(page, 'right'))).toEqual(['list.cpp']);
+  await expect.poll(() => names(pane(page, 'left'))).toEqual(['notes.txt', 'Makefile']);
+  await expect(page.getByRole('textbox', { name: 'Editor for src/list.cpp' })).toContainText('typed before the drag');
+  // Among the tabs of the other pane it goes where it is put.
+  await holdTab(page, 'notes.txt', await startOf(tabNamed(page, 'list.cpp')));
+  await page.mouse.up();
+  await expect.poll(() => names(pane(page, 'right'))).toEqual(['notes.txt', 'list.cpp']);
+  // Over the other pane's editor it goes last there; the pane it leaves empty goes.
+  await holdTab(page, 'Makefile', await over(pane(page, 'right'), 0.5));
+  await page.mouse.up();
+  await expect.poll(() => names(editorPane(page))).toEqual(['notes.txt', 'list.cpp', 'Makefile']);
+});
+
+test('Escape, or letting go away from the editors, leaves the tab where it was', async ({ page }) => {
+  await threeTabs(page);
+  await holdTab(page, 'list.cpp', await startOf(tabNamed(page, 'notes.txt')));
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.held-tab, .drop-mark')).toHaveCount(0);
+  await page.mouse.up();
+  await holdTab(page, 'list.cpp', await startOf(page.getByRole('tree', { name: 'Project files' })));
+  await expect(page.locator('.held-tab')).toBeVisible();
+  await expect(page.locator('.drop-mark')).toHaveCount(0);
+  await page.mouse.up();
+  await expect.poll(() => names(editorPane(page))).toEqual(['notes.txt', 'Makefile', 'list.cpp']);
+  await expect(page.locator('.held-tab')).toHaveCount(0);
+});
+
+test('a row of tabs that does not fit scrolls while a tab is held at its end', async ({ page }) => {
+  const many = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`a-rather-long-name-${i}.txt`, 'x\n']));
+  await start(page, { files: { ...many, 'Makefile': 'all:\n' } }, { width: 1000, height: 700 });
+  for (const name of Object.keys(many)) await openFile(page, name);
+  const row = page.getByRole('tablist');
+  // The row is the pane's width, so the pane's buttons stay in it, and the tab in front (the last one opened) is in sight.
+  const rightOf = async locator => { const box = await locator.boundingBox(); return box.x + box.width; };
+  const paneRight = await rightOf(editorPane(page));
+  expect(await rightOf(page.getByRole('button', { name: 'Tab actions' }))).toBeLessThanOrEqual(paneRight);
+  expect(await rightOf(tabNamed(page, 'a-rather-long-name-7.txt'))).toBeLessThanOrEqual(await rightOf(row) + 1);
+  await row.evaluate(node => { node.scrollLeft = 0; });
+  const box = await row.boundingBox();
+  await holdTab(page, 'a-rather-long-name-0.txt', { x: box.x + box.width - 5, y: box.y + box.height / 2 });
+  // The row is found again at each look: a line of the page above the workspace may come or go and move it.
+  await expect.poll(async () => {
+    const now = await row.boundingBox();
+    await page.mouse.move(now.x + now.width - 5, now.y + now.height / 2);
+    return row.evaluate(node => Math.round(node.scrollWidth - node.clientWidth - node.scrollLeft));
+  }, { intervals: [200] }).toBeLessThanOrEqual(1);
+  await page.mouse.up();
+  await expect.poll(() => names(editorPane(page))).toEqual([1, 2, 3, 4, 5, 6, 7, 0].map(i => `a-rather-long-name-${i}.txt`));
+});
