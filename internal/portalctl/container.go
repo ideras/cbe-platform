@@ -37,6 +37,17 @@ type containerRow struct {
 	runner.Container
 	Kind  string
 	Title string
+	// Account and Student say whose container it is, "" when the database has no session of it.
+	Account string
+	Student string
+}
+
+// who names the student of a container in a sentence, or "" when nobody is known.
+func (r containerRow) who() string {
+	if r.Account == "" {
+		return ""
+	}
+	return strings.TrimSpace(r.Account + " " + r.Student)
 }
 
 // leftover is what `container prune` removes: nothing of the exam server's is waiting for it.
@@ -44,7 +55,7 @@ func (r containerRow) leftover() bool { return r.Kind == kindOrphan || r.Kind ==
 
 func classify(c runner.Container, known map[string]storage.KnownSession) containerRow {
 	k, found := known[c.Session]
-	row := containerRow{Container: c, Title: k.ExamTitle}
+	row := containerRow{Container: c, Title: k.ExamTitle, Account: k.Account, Student: k.Student}
 	switch {
 	case !found:
 		row.Kind = kindOrphan
@@ -181,15 +192,23 @@ func budgetWords(l runner.Listing) string {
 
 func writeRows(env Env, rows []containerRow) {
 	w := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "SESSION\tEXAM\tSTATE\tMEMORY\tCOUNTED\tKIND")
+	fmt.Fprintln(w, "SESSION\tACCOUNT\tSTUDENT\tEXAM\tSTATE\tMEMORY\tCOUNTED\tKIND")
 	for _, row := range rows {
 		exam := row.Title
 		if exam == "" {
 			exam = row.Exam
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%d MB\t%s\t%s\n", row.Session, shorten(exam, 28), row.State, row.MemoryMB, yesNo(row.Counted), row.Kind)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d MB\t%s\t%s\n", row.Session, orDash(row.Account), orDash(shorten(row.Student, 28)), shorten(exam, 28), row.State, row.MemoryMB, yesNo(row.Counted), row.Kind)
 	}
 	w.Flush()
+}
+
+// orDash keeps a column of the table that has nothing to say from looking like a gap.
+func orDash(text string) string {
+	if text == "" {
+		return "-"
+	}
+	return text
 }
 
 func yesNo(v bool) string {
@@ -325,7 +344,7 @@ func pick(rows []containerRow, sessions []string, force bool) ([]containerRow, [
 		case !found:
 			problems = append(problems, session+" is not a container (or a note) of the runner: \"container list\" shows them")
 		case row.Kind == kindWorking && !force:
-			problems = append(problems, session+" is a student who is working in "+shorten(row.Title, 40)+": its files would be lost (--force removes it anyway)")
+			problems = append(problems, session+" is a student ("+row.who()+") who is working in "+shorten(row.Title, 40)+": its files would be lost (--force removes it anyway)")
 		default:
 			picked = append(picked, row)
 		}

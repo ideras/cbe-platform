@@ -27,6 +27,12 @@ func TestTheCommandThatLooksAtContainersKnowsWhoMayStillBeWorking(t *testing.T) 
 	if got := known[finished]; got.State != "frozen" || got.Taking {
 		t.Errorf("a student who finished = %+v", got)
 	}
+	// Each is named from the class list, so that the command can say whose container is whose.
+	for session, want := range map[string][2]string{working: {"0034", "Grace"}, finished: {"0012", "Ada"}} {
+		if got := known[session]; got.Account != want[0] || got.Student != want[1] {
+			t.Errorf("whose session: %+v, want %v", got, want)
+		}
+	}
 	if after, _ := os.ReadDir(f.dir); len(after) != len(before) {
 		t.Errorf("reading the database made files: %d before, %d after", len(before), len(after))
 	}
