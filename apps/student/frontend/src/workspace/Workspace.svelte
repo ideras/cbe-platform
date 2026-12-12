@@ -260,6 +260,37 @@
     const inEditor = event.target.closest?.('[data-pane^="editor-"]');
     model.closeTab(model.activePath).then(closed => { if (closed && inEditor && model.activePath) focusEditor(); });
   }
+  // The left column can be put away, to give the editor and the instructions the whole width: Ctrl+B (Cmd+B on a Mac) with the keyboard in
+  // one of them, as in VSCode, or the button at the start of the toolbar. It is not kept: the workspace opens with the column. On a Mac
+  // only Cmd: Ctrl+B is the editor's there (it moves the cursor back).
+  const mac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform || navigator.userAgent);
+  const sideKeyName = mac ? '⌘B' : 'Ctrl+B';
+  let sideHidden = $state(false);
+  let toldSideHidden = false;
+  let toldTerminalSide = false;
+  function toggleSide() {
+    sideHidden = !sideHidden;
+    if (!sideHidden || toldSideHidden) return;
+    toldSideHidden = true;
+    notify({ kind: 'info', key: 'sidebar', text: `The sidebar is hidden. Bring it back with ${sideKeyName} or the yellow button at the start of the toolbar.` });
+  }
+  // A click on the button leaves the keyboard in the editor, where Ctrl+B works; a key press on it keeps the keyboard on the button.
+  function sideClick(event) { toggleSide(); if (event.detail > 0) focusEditor(); }
+  // In a terminal the key is the program's (bash moves back with it, tmux takes it first): the student is told once. Anywhere else but the
+  // editor's panes (and the button itself) it only says where it works.
+  function sideShortcut(event) {
+    if (event.target.closest?.('dialog') || !panes || panes.closest('[hidden]')) return;
+    if (event.target.closest?.('.xterm')) {
+      if (toldTerminalSide) return;
+      toldTerminalSide = true;
+      notify({ kind: 'info', key: 'sidebar', text: `In a terminal, ${sideKeyName} belongs to the program. To hide or show the sidebar, leave the terminal first (F6).` });
+      return;
+    }
+    event.preventDefault();
+    if (event.repeat) return;
+    if (event.target.closest?.('[data-pane^="editor-"], [data-side-toggle]')) toggleSide();
+    else notify({ kind: 'info', key: 'sidebar', text: `${sideKeyName} hides and shows the sidebar with the cursor in the editor or the instructions. Press F6 to go there.` });
+  }
   // The keys of the panes, as in a code editor: Ctrl+1 and Ctrl+2 (Cmd on a Mac) put the keyboard in the left or the right pane, and
   // Ctrl+Page Up and Ctrl+Page Down bring the previous or the next tab of the pane last used to the front. Not in a terminal, whose
   // programs may want them, and not behind a dialog.
@@ -284,12 +315,14 @@
       model.saveAll().then(ok => { if (!ok) notify({ kind: 'warning', key: 'save-all', text: 'Some changes could not be saved yet.' }); });
     } else if (plain && event.key.toLowerCase() === 'w') {
       closeKey(event);
+    } else if (plain && event.key.toLowerCase() === 'b' && event.metaKey === mac) {
+      sideShortcut(event);
     } else if (plain && ['1', '2', 'PageUp', 'PageDown'].includes(event.key)) {
       paneKey(event);
     } else if (event.key === 'F6') {
       event.preventDefault();
-      // A hidden terminal panel is not a stop.
-      const stops = order.filter(name => (name !== 'terminal' || terminalVisible) && (name !== 'editor-1' || model.panes.length > 1));
+      // A hidden terminal panel or left column is not a stop.
+      const stops = order.filter(name => (name !== 'terminal' || terminalVisible) && (name !== 'editor-1' || model.panes.length > 1) && (!sideHidden || (name !== 'todo' && name !== 'tree')));
       const here = stops.findIndex(name => event.target.closest?.(`[data-pane="${name}"]`));
       focusPane(stops[(here + (event.shiftKey ? stops.length - 1 : 1)) % stops.length]);
     }
@@ -361,7 +394,7 @@
       {#if banner.retry}<button type="button" onclick={() => model.transport.reconnect().catch(() => {})}>Use this window</button>{/if}
     </p>
   {/if}
-  <div class="panes" bind:this={panesBox} bind:clientWidth={panesWidth} style:--side-columns={sideColumns}>
+  <div class="panes" class:side-hidden={sideHidden} bind:this={panesBox} bind:clientWidth={panesWidth} style:--side-columns={sideColumns}>
     <aside class="side" id="side-panel" bind:this={sideBox} bind:clientWidth={sideWidth} style:--todo-max="{Math.round(snap.todoShare * 100)}%">
       {#if workspace.instructions || workspace.todos.length}
         <!-- F6 stops here first: the instructions' entry and the TODO list. -->
@@ -406,6 +439,12 @@
     </aside>
     <div class="main" class:with-terminal={terminalVisible} style:--editor-share="{Math.round((1 - snap.terminalShare) * 1000)}fr" style:--terminal-share="{Math.round(snap.terminalShare * 1000)}fr">
       <div class="actions" role="toolbar" aria-label="Run, check and save">
+        <!-- With the column away the button turns yellow and carries the TODO progress the column would have shown. -->
+        <button type="button" class="side-toggle" data-side-toggle aria-label={sideHidden && workspace.todos.length ? `Sidebar, TODO ${ticked}/${workspace.todos.length} done` : 'Sidebar'} aria-expanded={!sideHidden} aria-controls="side-panel" onclick={sideClick}
+          title="{sideHidden ? 'Show' : 'Hide'} the sidebar ({sideKeyName}){sideHidden && workspace.todos.length ? ` · TODO ${ticked} of ${workspace.todos.length} done` : ''}">
+          <Icon name="sidebar" size={16} />{#if sideHidden && workspace.todos.length}<span class="progress-count" aria-hidden="true">{ticked}/{workspace.todos.length}</span>{/if}
+        </button>
+        <span class="divider" aria-hidden="true"></span>
         <!-- Run is what a student does most: it is the main button (the owner's mock). -->
         {#if snap.canRun}<button type="button" class="primary" onclick={() => run('run')} disabled={disabled}><Icon name="arrowRight" size={16} />Run</button>{/if}
         {#if snap.canCheck}<button type="button" onclick={() => run('check')} disabled={disabled}><Icon name="check" size={16} />Check</button>{/if}
@@ -547,6 +586,13 @@
   .actions button { display: inline-flex; align-items: center; gap: .35rem; margin: 0; }
   .actions button[aria-pressed="true"] { background: var(--selection-fill); }
   .actions button[aria-pressed="true"] :global(svg) { transform: rotate(90deg); }
+  .actions .side-toggle[aria-expanded="false"] { background: var(--warn-fill); color: var(--warn-text); border-color: var(--warn-text); }
+  .actions .side-toggle[aria-expanded="false"] :global(.column) { display: none; }
+  .progress-count { font-size: var(--text-xs); font-weight: 700; font-variant-numeric: tabular-nums; }
+  .divider { align-self: stretch; width: 1px; margin: .15rem .1rem; background: var(--border-subtle); }
+  /* The column put away (Ctrl+B): the editor and the terminals have the whole width. */
+  .panes.side-hidden { grid-template-columns: minmax(0, 1fr); }
+  .panes.side-hidden .side { display: none; }
   .spacer { flex: 1; }
   .submitted { color: var(--ok-text); font-size: var(--text-sm); }
   .note { display: flex; gap: var(--space-2); }
@@ -559,5 +605,6 @@
     /* The column is the whole width, above the editor: nothing to resize. Two panes are one above the other. */
     .side-splitter, .pane-splitter { display: none; }
     .editors.two { grid-template-columns: minmax(0, 1fr); grid-auto-rows: minmax(14rem, 1fr); }
+    .panes.side-hidden { grid-template-rows: minmax(36rem, 1fr); }
   }
 </style>

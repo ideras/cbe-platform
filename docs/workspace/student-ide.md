@@ -28,6 +28,10 @@ are P4-1 to P4-13 in `DECISIONS.md`.
 - **TODO** (WS-4): under the instructions' entry, its heading (with how many are ticked, and a bar) always in view, the list scrolling
   under it; as tall as it needs, up to a share of the column that the splitter above the files sets (35 %, 10 % to 80 %). A tick is
   the student's own record and is kept by the server.
+- **Hiding the left column** (VIEW-1): **Ctrl+B** (Cmd+B on a Mac), with the keyboard in an editor pane or the instructions, hides the
+  whole column (instructions' entry, TODO list and files) and gives its width to the panes; the same keys bring it back. The button at the
+  start of the toolbar does the same from anywhere; while the column is away it is yellow and shows how many TODO items are ticked. In a
+  terminal Ctrl+B is the program's. It is not kept: the workspace opens with the column.
 - **Files**: a tree; new file, new folder, rename and delete (which asks first) act on the selected item; the tree follows what the
   terminal and the programs do to the files within about 0.3 s.
 - **Editor**: one tab per open file, a dot on a file with unsaved changes, saved as the student types; a tab brought back to the front
@@ -106,9 +110,10 @@ are P4-1 to P4-13 in `DECISIONS.md`.
 | Key | Does |
 |---|---|
 | Ctrl+S | Save every file (not in a terminal) |
+| Ctrl+B (Cmd+B on a Mac) | Hide or show the left column (in an editor pane or the instructions) |
 | Ctrl+W (Cmd+W on a Mac) | Close the file in front, saving it first (not in a terminal, where bash deletes a word and nano searches with it) |
 | Ctrl+Shift+C, Ctrl+Shift+V | In a terminal: copy what is selected there, and paste. A paste brings only what was copied inside the exam (as Ctrl+V does): anything else is stopped, with the notice, and the proctor's history says *Blocked a paste*. Ctrl+C and Ctrl+V are the program's |
-| F6, Shift+F6 | Next, previous pane (instructions, files, each editor pane, terminal; a hidden terminal panel is skipped) |
+| F6, Shift+F6 | Next, previous pane (instructions, files, each editor pane, terminal; a hidden terminal panel or left column is skipped) |
 | Ctrl+1, Ctrl+2 (Cmd on a Mac) | The keyboard to the left, the right editor pane (not in a terminal) |
 | Ctrl+Page Down, Ctrl+Page Up | The next, the previous tab of the pane last used (not in a terminal) |
 | Ctrl and +, Ctrl and −, Ctrl and 0 | Larger, smaller, normal size of the code text (in the editor) |
