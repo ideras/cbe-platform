@@ -304,6 +304,9 @@ type Repository interface {
 	// LiveBlobs lists the stored files the exams there are use.
 	LiveBlobs(ctx context.Context) ([]BlobRef, error)
 	ForgetDeletedBlobs(ctx context.Context, refs []BlobRef) error
+	// DeletedImages lists the images built for deleted exams (cbe-exam/EXAM:BUILD) that are still to be removed.
+	DeletedImages(ctx context.Context) ([]string, error)
+	ForgetDeletedImage(ctx context.Context, image string) error
 
 	// Image builds (Phase 7). CreateImageBuild queues a build of the exam's image bundle (ErrBuildBusy when one is queued or running for the
 	// exam). StartImageBuild marks it running; FinishImageBuild records how it ended (the record's state, failure, base, warnings and log).

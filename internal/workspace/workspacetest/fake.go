@@ -518,6 +518,15 @@ func (r *Runner) Forget(exam, hash string) {
 	delete(r.Built, runner.BuiltName(exam, hash))
 }
 
+// RemoveImage is image.remove: the runner loses the image of a build (one it does not have is not an error), and the call is noted.
+func (r *Runner) RemoveImage(_ context.Context, name string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.note("remove-image", name)
+	delete(r.Built, name)
+	return nil
+}
+
 // BuildImage is image.build: it reads the build context (so that whoever writes it to a pipe is let go), notes the call, and returns what
 // BuildHook says, or what the default build makes of it.
 func (r *Runner) BuildImage(ctx context.Context, req runner.BuildRequest, buildContext io.Reader, onLog func(text string)) (runner.BuildResult, error) {

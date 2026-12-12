@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"text/tabwriter"
 
@@ -108,7 +109,7 @@ func openContainers(ctx context.Context, env Env) (*containerView, error) {
 		view.runner = client
 	}
 	if view.listing, err = view.runner.List(ctx); err != nil {
-		return nil, fmt.Errorf("asking the runner for its containers (is it running? \"cbe-portalctl status\" says): %w", err)
+		return nil, listFailure(err)
 	}
 	read := env.Known
 	if read == nil {
@@ -125,6 +126,16 @@ func openContainers(ctx context.Context, env Env) (*containerView, error) {
 	}
 	view.rows = classifyAll(view.listing.Containers, known)
 	return view, nil
+}
+
+// listFailure says what is wrong when the runner could not list its containers. A runner that answers 405 is one that is running a
+// release older than the program that was installed over it: the upgrade does not restart it.
+func listFailure(err error) error {
+	var failure *runner.APIError
+	if errors.As(err, &failure) && failure.Status == http.StatusMethodNotAllowed {
+		return errors.New("the runner does not know this question: it is running an older release than the one installed. Run \"sudo cbe-portalctl restart\" so that it runs what is installed")
+	}
+	return fmt.Errorf("asking the runner for its containers (is it running? \"cbe-portalctl status\" says): %w", err)
 }
 
 // errNoSessionsKnown says the database knows no workspace session at all.

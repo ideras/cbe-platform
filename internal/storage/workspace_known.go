@@ -21,19 +21,9 @@ type KnownSession struct {
 // KnownWorkspaceSessions reads the workspace sessions of the database at path, changing nothing: it does not apply migrations, make a
 // backup or take a write lock, so it can run beside the exam server, and on a database of any version that has workspace sessions.
 func KnownWorkspaceSessions(ctx context.Context, path string) (map[string]KnownSession, error) {
-	absolute, err := filepath.Abs(path)
+	db, err := openReadOnly(path)
 	if err != nil {
 		return nil, err
-	}
-	u := url.URL{Scheme: "file", Path: sqliteURLPath(filepath.ToSlash(absolute))}
-	q := u.Query()
-	q.Set("mode", "ro")
-	q.Add("_pragma", "busy_timeout(5000)")
-	q.Add("_pragma", "query_only(1)")
-	u.RawQuery = q.Encode()
-	db, err := sql.Open("sqlite", u.String())
-	if err != nil {
-		return nil, fmt.Errorf("open database: %w", err)
 	}
 	defer db.Close()
 	rows, err := db.QueryContext(ctx, `SELECT w.session_id, w.exam_id, e.title, w.state,
@@ -55,4 +45,61 @@ func KnownWorkspaceSessions(ctx context.Context, path string) (map[string]KnownS
 		known[id] = session
 	}
 	return known, rows.Err()
+}
+
+// openReadOnly opens the database at path so that nothing can be written to it.
+func openReadOnly(path string) (*sql.DB, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	u := url.URL{Scheme: "file", Path: sqliteURLPath(filepath.ToSlash(absolute))}
+	q := u.Query()
+	q.Set("mode", "ro")
+	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_pragma", "query_only(1)")
+	u.RawQuery = q.Encode()
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+	return db, nil
+}
+
+// KnownImages is what the database says of the images the runner built for exams.
+type KnownImages struct {
+	// Current is the build each exam's containers are made from now, by exam: the latest good build of its image bundle ("" for an exam
+	// with no image of its own). An exam that is not here does not exist.
+	Current map[string]string
+	// Building says that an image is being built, or is waiting to be.
+	Building bool
+}
+
+// KnownExamImages reads which exams there are and which build of each is the current one, changing nothing (as KnownWorkspaceSessions).
+func KnownExamImages(ctx context.Context, path string) (KnownImages, error) {
+	db, err := openReadOnly(path)
+	if err != nil {
+		return KnownImages{}, err
+	}
+	defer db.Close()
+	known := KnownImages{Current: map[string]string{}}
+	rows, err := db.QueryContext(ctx, `SELECT e.exam_id, COALESCE((SELECT b.hash FROM workspace_image_builds b
+			WHERE b.exam_id = e.exam_id AND b.bundle_hash = w.image_hash AND b.state = 'ok' ORDER BY b.build_id DESC LIMIT 1), '')
+		FROM exams e LEFT JOIN workspace_exams w ON w.exam_id = e.exam_id`)
+	if err != nil {
+		return KnownImages{}, fmt.Errorf("read the exams of %s: %w", path, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var exam, hash string
+		if err := rows.Scan(&exam, &hash); err != nil {
+			return KnownImages{}, err
+		}
+		known.Current[exam] = hash
+	}
+	if err := rows.Err(); err != nil {
+		return KnownImages{}, err
+	}
+	err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workspace_image_builds WHERE state IN ('queued', 'running'))`).Scan(&known.Building)
+	return known, err
 }

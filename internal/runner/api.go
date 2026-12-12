@@ -42,6 +42,7 @@ const UpgradeProtocol = "cbe-agent/1"
 //	GET  /v1/containers/{session}/agent            agent.connect      upgrades to a raw connection to the agent
 //	GET  /v1/containers                            container.list     every container and note the runner has, and the memory budget they are counted against
 //	GET  /v1/images?name=                          image.inspect
+//	POST /v1/images/remove                         image.remove       an exam's built image, by name (cbe-exam/EXAM:BUILD); nothing else
 //	POST /v1/grading                               grading.run        multipart: request (JSON), submission (a tar), grading (a tar); answers the run's result
 //	POST /v1/images/build                          image.build        multipart: request (JSON), context (a tar); answers with a stream (below)
 //
@@ -66,6 +67,7 @@ func Handler(svc *Service, secret string, logger *slog.Logger) http.Handler {
 	mux.HandleFunc("GET /v1/containers/{session}/archive", a.archive)
 	mux.HandleFunc("GET /v1/containers/{session}/agent", a.agent)
 	mux.HandleFunc("GET /v1/images", a.imageInspect)
+	mux.HandleFunc("POST /v1/images/remove", a.removeImage)
 	mux.HandleFunc("POST /v1/grading", a.grade)
 	mux.HandleFunc("POST /v1/images/build", a.buildImage)
 	return authenticate(secret, mux, logger)

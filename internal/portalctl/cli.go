@@ -37,6 +37,8 @@ type Env struct {
 	// socket and secret, and the database read as it is, changing nothing). Tests give fakes.
 	Containers Containers
 	Known      KnownSessions
+	// KnownImages is the same for `image prune`.
+	KnownImages KnownImages
 
 	// reader is what is read from Stdin, made once: a second reader on the same input would not have what the first has already taken in.
 	reader *bufio.Reader

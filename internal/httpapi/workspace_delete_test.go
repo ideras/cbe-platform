@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"exam-platform/internal/runner"
 	"exam-platform/internal/workspace"
 )
 
@@ -152,5 +153,49 @@ func TestFilesAreNotRemovedWhileOthersAreBeingStored(t *testing.T) {
 	f.manager.CleanDeleted(ctx)
 	if f.blobs.Has(own) {
 		t.Error("the file is still stored")
+	}
+}
+
+// failingImage is a runner that cannot remove an image just now.
+type failingImage struct{ workspace.RunnerAPI }
+
+func (failingImage) RemoveImage(context.Context, string) error {
+	return errors.New("the image is in use")
+}
+
+func TestDeletingAnExamRemovesTheImagesTheRunnerBuiltForIt(t *testing.T) {
+	f := imageFixture(t)
+	ctx := context.Background()
+	name := runner.BuiltName(f.examID, f.built(t).Build.Hash)
+	if f.runner.Built[name] == "" {
+		t.Fatalf("the runner has no %s: %v", name, f.runner.Built)
+	}
+	f.deleteExam(t, f.examID, 0)
+
+	// The runner cannot just now: the image stays listed, and the exam's other things go on.
+	broken := workspace.NewManager(workspace.Options{Repo: f.repo, Runner: failingImage{f.runner}, Blobs: f.blobs, Logger: f.logger, Now: f.clock.Now,
+		TranscriptDir: filepath.Join(f.dir, "transcripts")})
+	broken.CleanDeleted(ctx)
+	if f.runner.Built[name] == "" {
+		t.Fatal("the image was removed by a runner that could not")
+	}
+	if images, err := f.repo.DeletedImages(ctx); err != nil || len(images) != 1 || images[0] != name {
+		t.Fatalf("the list of images to remove = %v, %v", images, err)
+	}
+
+	f.manager.CleanDeleted(ctx)
+	if f.runner.Built[name] != "" {
+		t.Errorf("the image is still there: %v", f.runner.Built)
+	}
+	if images, _ := f.repo.DeletedImages(ctx); len(images) != 0 {
+		t.Errorf("the image is still listed: %v", images)
+	}
+}
+
+func TestAnExamWithNoImageOfItsOwnHasNoImageToRemove(t *testing.T) {
+	f := newWorkspaceFixture(t, nil)
+	f.deleteExam(t, f.examID, 0)
+	if images, err := f.repo.DeletedImages(context.Background()); err != nil || len(images) != 0 {
+		t.Errorf("images to remove = %v, %v", images, err)
 	}
 }

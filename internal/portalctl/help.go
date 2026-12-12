@@ -165,6 +165,17 @@ Run it as root: it talks to the runner as the exam server does, with the runner'
 
 Exit status 1: an approved image is missing.`,
 		},
+		{
+			Name:    "image prune",
+			Args:    "[--yes]",
+			Summary: "Remove the exam images nothing wants any more",
+			Text: `Remove the images the runner built that nothing wants any more, from the container runtime of the runner's account: an exam's image when the exam was deleted, an older build of an exam's image when a newer one is the one its containers are made from, an image a build left half made, and the images with no name that a rebuild or a replaced course image leaves. Each takes space (a few MB to tens of MB), and they add up over a year.
+
+It never removes a course image (the ones "image list" shows), the current image of an exam, or an image a container uses: the runtime keeps those, and says so. It is refused while an image is being built. Deleting an exam removes its images by itself from this release on; this is for the ones that were left before.
+
+The exam server's database is read, without changing it, to know which exams there are and which build of each is current. It lists what it will remove and asks, unless --yes; with no terminal to ask at, it needs --yes. Run it as root.`,
+			Examples: []string{"sudo cbe-portalctl image prune"},
+		},
 	}},
 	{"Containers of workspace exams", []commandHelp{
 		{
@@ -265,7 +276,7 @@ func printOverview(w io.Writer) {
 	fmt.Fprint(w, "cbe-portalctl sets up and runs a CBE Portal exam server on this Linux machine.\n\nUsage: cbe-portalctl COMMAND [OPTIONS]\n")
 	listCommands(w, "")
 	fmt.Fprint(w, "\n")
-	fill(w, `Run as root (sudo): configure, unconfigure, restart, image install, image test, image list and the container commands. doctor and image check need no root, and neither do configure and unconfigure with --dry-run. status runs as anyone, but only root sees the runner and the student workspaces.`, "", "")
+	fill(w, `Run as root (sudo): configure, unconfigure, restart, image install, image test, image list, image prune and the container commands. doctor and image check need no root, and neither do configure and unconfigure with --dry-run. status runs as anyone, but only root sees the runner and the student workspaces.`, "", "")
 	fmt.Fprint(w, "\n")
 	fill(w, `Exit status: 0 done; 1 it failed, or something is not working; 2 a wrong command, option or configuration.`, "", "")
 	fmt.Fprint(w, "\n")

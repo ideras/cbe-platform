@@ -36,6 +36,8 @@ type RunnerAPI interface {
 	// BuildImage is image.build (Phase 7): the exam's build context, a tar archive, is built on its course image. onLog is given what the build prints
 	// as it prints it.
 	BuildImage(ctx context.Context, req runner.BuildRequest, buildContext io.Reader, onLog func(text string)) (runner.BuildResult, error)
+	// RemoveImage is image.remove: an exam's built image, by its name (cbe-exam/EXAM:BUILD). One that is not there is not an error.
+	RemoveImage(ctx context.Context, name string) error
 }
 
 // ErrImageNotBuilt is returned when a container or a grading run is wanted for an exam whose image has not been built.

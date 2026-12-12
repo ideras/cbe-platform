@@ -29,6 +29,7 @@ var appendixE = []string{
 	"GET /v1/containers/{session}/archive",  // container.archive
 	"GET /v1/containers/{session}/agent",    // agent.connect
 	"GET /v1/images",                        // image.inspect
+	"POST /v1/images/remove",                // image.remove (SLOT-4)
 	"POST /v1/grading",                      // grading.run
 	"POST /v1/images/build",                 // image.build
 }
