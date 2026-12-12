@@ -254,6 +254,18 @@ sudo cbe-portalctl container remove SESSION...       # by name; a student who is
 They ask the runner for its containers first, and then read the exam server's database without changing it, so the server can be running. When the database knows no workspace session at all, `prune` and `remove` refuse
 (it is more likely the wrong database than a server whose exams were all deleted); `--force` goes on. With no terminal to ask at, they need `--yes`. The files students submitted are not in the containers: the server keeps its own copy.
 
+### Exam images left over: `image prune`
+
+Deleting an exam removes the images the runner built for it (SLOT-4). Images left by exams deleted before that, older builds of an exam's image (a rebuild keeps them, since a student already working has a container made from one), images a build
+left half made and images with no name are removed by:
+
+```
+sudo cbe-portalctl image prune          # lists what it will remove, with why, and asks
+```
+
+It never removes a course image (`image list` shows them), the current image of an exam, or an image a container uses (the runtime keeps it and says so). It reads the server's database without changing it, and it is refused while an image is being built.
+With no terminal to ask at, it needs `--yes`.
+
 ## Backups
 
 Copy, with the server stopped or from a snapshot: the database (`DATABASE_FILEPATH`, with its `-wal` and `-shm` files), `SCREENSHOTS_DIR`, `WORKSPACE_DIR`, and `/opt/cbe-portal/etc/cbe-portal.conf`. The students' files are kept in

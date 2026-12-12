@@ -211,8 +211,9 @@ a student who logs in after a rebuild gets the new image.
 
 - **Runner settings** (`/etc/cbe-platform/runner.json`): `build_max_seconds`, `build_memory_mb`. API: `POST /v1/images/build` (`deployment.md`). The built images are in `cbe-runner`'s account:
   `sudo -u cbe-runner env XDG_RUNTIME_DIR=/run/user/$(id -u cbe-runner) podman images` shows them as `localhost/cbe-exam/<exam>:<hash>`.
-- **They are not removed** when an exam is deleted or built again (decision P7-12). Each is the course image plus a layer or two (a few MB to tens of MB), but they add up over a year:
-  `podman rmi localhost/cbe-exam/<exam>:<hash>`, once the exam is over. `podman image prune` takes the layers nothing uses any more.
+- **Deleting an exam removes its images** (decision SLOT-4, which changes P7-12 and P8-7): the server asks the runner for each good build, and tries again until it can. An image a container still
+  uses is kept by the runtime, and the server asks again. **An exam built again** keeps its older builds, since a student already working has a container made from one: `cbe-portalctl image prune` removes the older
+  builds, the images of exams that were deleted before this release, the ones a build left half made and the ones with no name, and keeps every course image and the current image of every exam (`deployment-linux.md`).
 - **A build that was cancelled** (it took too long, or the runner stopped) leaves the builder's working container in this runtime (Podman 4.9); the runner removes it by name after the
   cancellation and when it starts (decision P7-13).
 - **Nothing is built when a student logs in.** A student of an exam whose image was removed from the runtime gets a workspace that fails with that reason; the proctor builds the image again.

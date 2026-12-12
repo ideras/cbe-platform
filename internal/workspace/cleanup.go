@@ -34,6 +34,29 @@ func (m *Manager) CleanDeleted(ctx context.Context) {
 	if err := m.removeDeletedFiles(ctx); err != nil {
 		m.opts.Logger.Error("workspace: removing a deleted exam's files failed; it will be tried again", "error", err)
 	}
+	// The images come after the containers made from them: the runtime keeps an image a container still uses.
+	if err := m.removeDeletedImages(ctx); err != nil {
+		m.opts.Logger.Error("workspace: removing a deleted exam's images failed; it will be tried again", "error", err)
+	}
+}
+
+// removeDeletedImages asks the runner to remove the images built for deleted exams. One it cannot remove stays listed and the others go on.
+func (m *Manager) removeDeletedImages(ctx context.Context) error {
+	images, err := m.opts.Repo.DeletedImages(ctx)
+	if err != nil {
+		return err
+	}
+	var failed []error
+	for _, image := range images {
+		if err := m.opts.Runner.RemoveImage(ctx, image); err != nil {
+			failed = append(failed, fmt.Errorf("%s: %w", image, err))
+			continue
+		}
+		if err := m.opts.Repo.ForgetDeletedImage(ctx, image); err != nil {
+			failed = append(failed, err)
+		}
+	}
+	return errors.Join(failed...)
 }
 
 // removeDeletedSession removes the container, its folder and the transcripts of one session of a deleted exam.

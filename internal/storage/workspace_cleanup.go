@@ -21,6 +21,8 @@ func recordDeletedWorkspace(ctx context.Context, tx *sql.Tx, examID string) erro
 				UNION SELECT image_hash FROM workspace_exams WHERE exam_id = ?1
 				UNION SELECT bundle_hash FROM workspace_image_builds WHERE exam_id = ?1
 			) WHERE hash <> ''`,
+		`INSERT OR IGNORE INTO deleted_workspace_images(image)
+			SELECT DISTINCT 'cbe-exam/' || exam_id || ':' || hash FROM workspace_image_builds WHERE exam_id = ?1 AND state = 'ok' AND hash <> ''`,
 	} {
 		if _, err := tx.ExecContext(ctx, statement, examID); err != nil {
 			return err
@@ -31,20 +33,25 @@ func recordDeletedWorkspace(ctx context.Context, tx *sql.Tx, examID string) erro
 
 // DeletedSessions lists the sessions of deleted exams whose container and transcripts are still to be removed.
 func (w Workspaces) DeletedSessions(ctx context.Context) ([]string, error) {
-	rows, err := w.db.QueryContext(ctx, `SELECT session_id FROM deleted_workspace_sessions ORDER BY session_id`)
+	return w.texts(ctx, `SELECT session_id FROM deleted_workspace_sessions ORDER BY session_id`)
+}
+
+// texts reads the one column of text a query gives.
+func (w Workspaces) texts(ctx context.Context, query string) ([]string, error) {
+	rows, err := w.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var sessions []string
+	var texts []string
 	for rows.Next() {
-		var session string
-		if err := rows.Scan(&session); err != nil {
+		var text string
+		if err := rows.Scan(&text); err != nil {
 			return nil, err
 		}
-		sessions = append(sessions, session)
+		texts = append(texts, text)
 	}
-	return sessions, rows.Err()
+	return texts, rows.Err()
 }
 
 // ForgetDeletedSession takes a session off that list.
@@ -95,4 +102,15 @@ func (w Workspaces) ForgetDeletedBlobs(ctx context.Context, refs []workspace.Blo
 		}
 		return nil
 	})
+}
+
+// DeletedImages lists the images the runner built for deleted exams, which are still to be removed.
+func (w Workspaces) DeletedImages(ctx context.Context) ([]string, error) {
+	return w.texts(ctx, `SELECT image FROM deleted_workspace_images ORDER BY image`)
+}
+
+// ForgetDeletedImage takes an image off that list.
+func (w Workspaces) ForgetDeletedImage(ctx context.Context, image string) error {
+	_, err := w.db.ExecContext(ctx, `DELETE FROM deleted_workspace_images WHERE image = ?`, image)
+	return err
 }

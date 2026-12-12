@@ -49,3 +49,27 @@ func TestADatabaseWithNoWorkspaceTablesIsAnErrorNotAnEmptyList(t *testing.T) {
 		t.Errorf("an empty file was read as a database with %v", known)
 	}
 }
+
+func TestTheCommandThatPrunesImagesKnowsWhichBuildIsCurrent(t *testing.T) {
+	f := imageFixture(t)
+	ctx := context.Background()
+	other := f.importAgain(t)
+	known, err := storage.KnownExamImages(ctx, f.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hash, exists := known.Current[f.examID]; !exists || hash != "" || known.Building {
+		t.Fatalf("before the build: %v, %v", known.Current, known.Building)
+	}
+	if _, exists := known.Current[other]; !exists {
+		t.Error("an exam with no image of its own is not known")
+	}
+	hash := f.built(t).Build.Hash
+	if known, err = storage.KnownExamImages(ctx, f.dbPath); err != nil || known.Current[f.examID] != hash || known.Building {
+		t.Errorf("after the build: %v, %v, %v (want %s)", known.Current, known.Building, err, hash)
+	}
+	f.deleteExam(t, f.examID, 0)
+	if known, _ = storage.KnownExamImages(ctx, f.dbPath); func() bool { _, exists := known.Current[f.examID]; return exists }() {
+		t.Error("a deleted exam is still known")
+	}
+}
