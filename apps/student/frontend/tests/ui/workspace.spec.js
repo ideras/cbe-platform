@@ -1469,3 +1469,94 @@ test('typing exit in a terminal closes its tab, and the keyboard goes to the nex
   await page.getByRole('button', { name: 'Check', exact: true }).click();
   await expect(page.getByRole('status').filter({ hasText: /Check ended with code/ })).toBeVisible();
 });
+
+// Its name carries the TODO progress while the column is away.
+const sidebarButton = page => page.getByRole('button', { name: /^Sidebar(, TODO \d+\/\d+ done)?$/ });
+const column = page => page.getByRole('complementary');
+const editorsWidth = page => page.locator('.editors').evaluate(node => node.getBoundingClientRect().width);
+
+test('Ctrl+B hides the sidebar from the editor and the instructions, gives them its width, and brings it back', async ({ page }) => {
+  const errors = await start(page, { instructions: examText });
+  await expect(sidebarButton(page)).toHaveAttribute('aria-expanded', 'true');
+  const narrow = await editorsWidth(page);
+  await page.getByRole('region', { name: 'Instructions', exact: true }).click();
+  await page.keyboard.press('Control+b');
+  await expect(column(page)).toBeHidden();
+  await expect(page.getByRole('tree', { name: 'Project files' })).toBeHidden();
+  await expect.poll(() => editorsWidth(page)).toBeGreaterThan(narrow + 200);
+  await expect(sidebarButton(page)).toHaveAttribute('aria-expanded', 'false');
+  await expect(sidebarButton(page)).toContainText('0/2');
+  await expect(sidebarButton(page)).toHaveAccessibleName('Sidebar, TODO 0/2 done');
+  await expect(sidebarButton(page)).toHaveAttribute('title', 'Show the sidebar (Ctrl+B) · TODO 0 of 2 done');
+  await expect(page.getByRole('status').filter({ hasText: 'The sidebar is hidden' })).toHaveCount(1);
+  // The yellow button and its count (the toolbar; the panes' own A− and A+ are not this test's).
+  const results = await new AxeBuilder({ page }).include('.actions').analyze();
+  expect(results.violations.filter(violation => ['serious', 'critical'].includes(violation.impact))).toEqual([]);
+  await page.keyboard.press('Control+b');
+  await expect(column(page)).toBeVisible();
+  await expect.poll(() => editorsWidth(page)).toBe(narrow);
+  await expect(sidebarButton(page)).not.toContainText('0/2');
+  expect(errors).toEqual([]);
+});
+
+test('the sidebar button hides and shows it, and leaves the keyboard in the editor, where Ctrl+B works and types nothing', async ({ page }) => {
+  await start(page);
+  const editor = await openSrc(page);
+  const text = await editor.textContent();
+  await sidebarButton(page).click();
+  await expect(column(page)).toBeHidden();
+  await expect(editor).toBeFocused();
+  await page.keyboard.press('Control+b');
+  await expect(column(page)).toBeVisible();
+  await expect(editor).toBeFocused();
+  expect(await editor.textContent()).toBe(text);
+  // Worked with the keys alone, the button keeps the keyboard and answers to Ctrl+B as well.
+  await sidebarButton(page).focus();
+  await page.keyboard.press('Enter');
+  await expect(column(page)).toBeHidden();
+  await expect(sidebarButton(page)).toBeFocused();
+  await page.keyboard.press('Control+b');
+  await expect(column(page)).toBeVisible();
+});
+
+test('Ctrl+B does nothing in the files or in a terminal, where it is the program\'s, and says where it works', async ({ page }) => {
+  await start(page);
+  await page.getByRole('treeitem', { name: 'Makefile' }).focus();
+  await page.keyboard.press('Control+b');
+  await expect(page.getByRole('status').filter({ hasText: 'with the cursor in the editor or the instructions' })).toHaveCount(1);
+  await expect(column(page)).toBeVisible();
+  await openTerminal(page);
+  await expect.poll(() => page.evaluate(() => document.activeElement?.classList.contains('xterm-helper-textarea'))).toBe(true);
+  await page.keyboard.press('Control+b');
+  await page.keyboard.press('Control+b');
+  await expect(page.getByRole('status').filter({ hasText: 'In a terminal, Ctrl+B belongs to the program' })).toHaveCount(1);
+  await expect(column(page)).toBeVisible();
+  // The program got both of them.
+  await expect.poll(async () => (await server(page, 'server.typed.join("")')).split('\x02').length - 1).toBe(2);
+});
+
+test('with the sidebar hidden F6 goes round the editor and the terminal, without stopping at the column', async ({ page }) => {
+  await start(page);
+  const editor = await openSrc(page);
+  await openTerminal(page);
+  await expect.poll(() => page.evaluate(() => document.activeElement?.classList.contains('xterm-helper-textarea'))).toBe(true);
+  await sidebarButton(page).click();
+  await expect(editor).toBeFocused();
+  await page.keyboard.press('F6');
+  await expect.poll(() => page.evaluate(() => document.activeElement?.classList.contains('xterm-helper-textarea'))).toBe(true);
+  // Out of the terminal the next stop would be the TODO list: it is not there, so it is the editor.
+  await page.keyboard.press('F6');
+  await expect(editor).toBeFocused();
+});
+
+test('on a Mac the sidebar is Cmd+B, and Ctrl+B stays the editor\'s', async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' }));
+  await start(page);
+  const editor = await openSrc(page);
+  await editor.click();
+  await expect(sidebarButton(page)).toHaveAttribute('title', 'Hide the sidebar (⌘B)');
+  await page.keyboard.press('Control+b');
+  await expect(column(page)).toBeVisible();
+  await page.keyboard.press('Meta+b');
+  await expect(column(page)).toBeHidden();
+});
