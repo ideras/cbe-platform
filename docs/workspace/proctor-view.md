@@ -29,6 +29,7 @@ before it runs out.
 - **Removing unused containers** (SLOT-6). When some can go, the dialog offers **Remove…**: it lists what goes and what stays, asks for one tick that names the count, removes them one by one and says what was done.
   It removes the left over ones, and those of **failed** workspaces whose student's time is over. A student who had got in has their files saved first: a final snapshot of all of `/work`, and the final submission made of
   it; if the files cannot be copied, the container is kept and the dialog names the command that removes it anyway. A failed workspace whose student can still try again, and every working or finished one, is kept.
+  The server ends a failed workspace by itself once its student's time is over (SLOT-7), so **Remove…** usually has only left over ones, and those it could not copy.
 - **Publishing a workspace exam** says whether its class fits, and warns when it does not. It only warns: not every student may come.
 
 The number is the free memory divided by what one workspace of the exam may use (the published workspace exam's, or 1 GB when none is published). It counts every student of the class who has no container yet and

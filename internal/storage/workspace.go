@@ -175,7 +175,7 @@ func (s Workspaces) SetState(ctx context.Context, sessionID, state, failure stri
 
 // Sessions lists the workspace sessions the supervisor still watches.
 func (s Workspaces) Sessions(ctx context.Context) ([]workspace.SessionInfo, error) {
-	rows, err := s.db.QueryContext(ctx, workspaceSessionSelect+` WHERE w.state IN ('provisioning', 'ready', 'frozen') ORDER BY s.session_id`)
+	rows, err := s.db.QueryContext(ctx, workspaceSessionSelect+` WHERE w.state IN ('provisioning', 'ready', 'frozen', 'failed') ORDER BY s.session_id`)
 	if err != nil {
 		return nil, err
 	}

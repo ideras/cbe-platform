@@ -134,8 +134,10 @@ type Manager struct {
 	// that have a running container.
 	activity  map[string]time.Time
 	recorders map[string]*recorder
-	// retired are the frozen sessions whose containers this server has already had retired, so that it is asked once.
-	retired map[string]bool
+	// retired are the sessions whose containers this server has already had retired, or has nothing left to do with, so that the
+	// runner is asked once. settling says when a failed workspace may be tried again (settle.go).
+	retired  map[string]bool
+	settling map[string]time.Time
 
 	statsMu sync.Mutex
 	stats   map[string]runner.Stats
@@ -145,7 +147,7 @@ type Manager struct {
 // NewManager makes the manager of the exam server's workspace sessions.
 func NewManager(opts Options) *Manager {
 	opts.fill()
-	return &Manager{opts: opts, Snapshots: NewSnapshots(opts.Repo, opts.Blobs, opts.Runner, opts.Limits, opts.Now), locks: map[string]*sync.Mutex{}, relays: map[string]*relay{}, silent: map[string]int{}, activity: map[string]time.Time{}, recorders: map[string]*recorder{}, retired: map[string]bool{}}
+	return &Manager{opts: opts, Snapshots: NewSnapshots(opts.Repo, opts.Blobs, opts.Runner, opts.Limits, opts.Now), locks: map[string]*sync.Mutex{}, relays: map[string]*relay{}, silent: map[string]int{}, activity: map[string]time.Time{}, recorders: map[string]*recorder{}, retired: map[string]bool{}, settling: map[string]time.Time{}}
 }
 
 func (m *Manager) lock(session string) func() {
@@ -239,6 +241,9 @@ func (m *Manager) provision(ctx context.Context, info SessionInfo) (SessionInfo,
 		info.State, info.Failure = StateFailed, err.Error()
 		return info, err
 	}
+	// A container made anew is one the supervisor has to look at again.
+	m.setRetired(info.SessionID, false)
+	m.setSettleAfter(info.SessionID, time.Time{})
 	if err := m.opts.Repo.SetState(ctx, info.SessionID, StateProvisioning, "", m.opts.Now()); err != nil {
 		return info, err
 	}
@@ -406,10 +411,17 @@ func (m *Manager) superviseOne(ctx context.Context, session string) {
 	case StateProvisioning:
 		// A provisioning that nobody is finishing (the server restarted in the middle of it) is taken up again. One that is under way holds
 		// the session's lock, so by the time this round has it, that one is done and the state is no longer provisioning.
-		if !info.Over(now) {
-			if _, err := m.provision(ctx, info); err != nil {
-				log.Error("workspace: provisioning again failed", "error", err)
-			}
+		if info.Over(now) {
+			m.settle(ctx, info, now)
+			return
+		}
+		if _, err := m.provision(ctx, info); err != nil {
+			log.Error("workspace: provisioning again failed", "error", err)
+		}
+	case StateFailed:
+		// While there is time left the student's next connection tries again.
+		if info.Over(now) {
+			m.settle(ctx, info, now)
 		}
 	case StateReady:
 		if info.Over(now) {
