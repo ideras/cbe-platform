@@ -26,6 +26,7 @@ type WorkspaceAPI interface {
 	Admin(ctx context.Context, session string) (workspace.AdminSession, error)
 	SnapshotTar(ctx context.Context, id int64, w io.Writer) error
 	Roster(ctx context.Context, examID string) ([]workspace.RosterEntry, error)
+	Room(ctx context.Context, examID string) (workspace.Room, error)
 	SnapshotTree(ctx context.Context, id int64) ([]workspace.TreeEntry, error)
 	SnapshotFile(ctx context.Context, id int64, path string) (workspace.FileContent, error)
 	SubmissionTree(ctx context.Context, id int64) ([]workspace.TreeEntry, error)
@@ -216,6 +217,28 @@ func workspaceRosterHandler(api WorkspaceAPI, logger *slog.Logger) http.HandlerF
 			Students []workspace.RosterEntry `json:"students"`
 		}{roster})
 	}
+}
+
+// workspaceRoomHandler says how much room there is for workspaces, for ?exam= or the published exam (404 when the exam asked for is
+// not a workspace exam).
+func workspaceRoomHandler(api WorkspaceAPI, logger *slog.Logger) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		query, ok := proctorQuery(w, r, "exam")
+		if !ok {
+			return
+		}
+		room, err := api.Room(r.Context(), query.Get("exam"))
+		workspaceAnswer(w, logger, "room", room, err)
+	}
+}
+
+// workspaceAnswer writes what was asked of the workspaces, or why it could not be had.
+func workspaceAnswer(w http.ResponseWriter, logger *slog.Logger, what string, value any, err error) {
+	if err != nil {
+		workspaceError(w, logger, what, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, value)
 }
 
 // workspaceTreeHandler lists the files of a snapshot or a submission.

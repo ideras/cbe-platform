@@ -26,7 +26,7 @@
   // shown instead), or { path, size, problem, large }. `asText` shows that source; `place` keeps the picture's zoom and scroll meanwhile.
   let picture = $state(null);
   let asText = $state(false);
-  let place = {};
+  let place = $state.raw({});
   // Sharp pixels (PictureView): one choice for every picture of this review, while the window is open.
   const pictureOptions = new SvelteMap([['sharp', false]]);
   const pictureShown = $derived(!!picture?.src && !asText && !fileError);

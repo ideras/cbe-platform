@@ -7,6 +7,7 @@
   import AdmittingBar from './AdmittingBar.svelte';
   import ConnectionDialog from './ConnectionDialog.svelte';
   import CloseDialog from './CloseDialog.svelte';
+  import RoomDialog from './RoomDialog.svelte';
   import Icon from '../../../../shared/theme/Icon.svelte';
 
   // The shell: it polls the native side for the dashboard's state and decides what is on screen. Classes (each with its exams) and
@@ -22,6 +23,10 @@
   let openRequest = $state(null);
   // The dashboard's release, stamped into the binary by the build; it never changes while the app runs.
   let version = $state('');
+  // The room for workspaces, read on its own every few seconds while the server answers: the server asks its runner to count it.
+  let room = $state(null);
+  let roomOpen = $state(false);
+  let readRoom = () => {};
   let alive = true;
 
   const connection = $derived(view.connected ? (view.unreachable ? 'lost' : 'connected') : view.connecting ? 'connecting' : view.connect_error ? 'failed' : 'idle');
@@ -49,6 +54,18 @@
   let wasConnected = false;
   $effect(() => { if (view.connected && !wasConnected) section = 'classes'; wasConnected = view.connected; });
 
+  const answering = $derived(view.connected && !view.unreachable ? view.server : '');
+  $effect(() => {
+    const server = answering;
+    room = null;
+    if (!server) return;
+    let live = true;
+    readRoom = () => api.WorkspaceRoom('').then(value => { if (live) room = value; }).catch(() => {});
+    readRoom();
+    const timer = setInterval(() => readRoom(), 5000);
+    return () => { live = false; clearInterval(timer); readRoom = () => {}; };
+  });
+
   async function reload() { apply(await api.Snapshot()); }
   async function refreshNow() { await api.Refresh(); await reload(); }
   function showClass(classId) { section = 'classes'; openRequest = { classId, n: (openRequest?.n ?? 0) + 1 }; }
@@ -57,7 +74,7 @@
 </script>
 <div class="shell">
   <div class="rail">
-    <Sidebar {section} {connection} {host} {version} onSelect={id => { if (id === 'classes' && section === 'classes') home++; section = id; }} onConnection={() => connectionOpen = true} onQuit={() => closeAsked = true} />
+    <Sidebar {section} {connection} {host} {version} {room} onRoom={() => { roomOpen = true; readRoom(); }} onSelect={id => { if (id === 'classes' && section === 'classes') home++; section = id; }} onConnection={() => connectionOpen = true} onQuit={() => closeAsked = true} />
   </div>
   <main>
     {#if bridgeError && !view.exam_id}<p role="alert">{bridgeError}</p>{/if}
@@ -85,6 +102,7 @@
     {/if}
   </main>
 </div>
+{#if roomOpen && room}<RoomDialog {room} onRefresh={() => readRoom()} onClose={() => roomOpen = false} />{/if}
 {#if closeAsked}<CloseDialog locked={lockedStudents} onCancel={() => closeAsked = false} onConfirm={() => api.Quit()} />{/if}
 {#if connectionOpen}<ConnectionDialog {view} onClose={() => connectionOpen = false} onConnected={connected} onChanged={reload} onDisconnected={disconnected} />{/if}
 

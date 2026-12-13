@@ -25,6 +25,8 @@ type RunnerAPI interface {
 	// Retire stops the container of a session that is over and takes it off the runner's memory budget.
 	Retire(ctx context.Context, session string) (runner.Status, error)
 	Remove(ctx context.Context, session string) error
+	// List is container.list: every container the runner has, and its memory budget.
+	List(ctx context.Context) (runner.Listing, error)
 	Status(ctx context.Context, session string) (runner.Status, error)
 	Stats(ctx context.Context, session string) (runner.Stats, error)
 	ExamStats(ctx context.Context, exam string) ([]runner.Stats, error)

@@ -83,6 +83,9 @@ type Runner struct {
 	CreatedBuilds map[string]string
 	// Now is the clock the agents' heartbeats are stamped with; tests that move the exam server's clock move it too.
 	Now func() time.Time
+	// BudgetMB is the memory budget List tells of (0: there is none), and FailList makes List fail.
+	BudgetMB int
+	FailList error
 }
 
 type session struct {
@@ -97,6 +100,8 @@ type session struct {
 	done   chan struct{}
 	res    runner.Resources
 	starts int
+	// retired says the container holds none of the memory budget, as after Retire.
+	retired bool
 }
 
 // New makes a fake whose containers live under a temporary folder.
@@ -323,9 +328,35 @@ func (r *Runner) Stop(_ context.Context, id string) (runner.Status, error) {
 	return r.halt("stop", id)
 }
 
-// Retire stops the container as Stop does; the fake has no memory budget to take it off.
+// Retire stops the container as Stop does, and takes it off the memory budget.
 func (r *Runner) Retire(_ context.Context, id string) (runner.Status, error) {
-	return r.halt("retire", id)
+	status, err := r.halt("retire", id)
+	if err == nil {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if s := r.sessions[id]; s != nil {
+			s.retired = true
+		}
+	}
+	return status, err
+}
+
+// List lists the containers as the runner does: one that was made, runs or is paused holds its memory, unless it was retired.
+func (r *Runner) List(context.Context) (runner.Listing, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.FailList != nil {
+		return runner.Listing{}, r.FailList
+	}
+	listing := runner.Listing{BudgetMB: r.BudgetMB, Containers: []runner.Container{}}
+	for id, s := range r.sessions {
+		held := s.state == runner.StateRunning || s.state == runner.StatePaused || s.state == runner.StateCreated && !s.retired
+		if held {
+			listing.CommittedMB += s.res.MemoryMB
+		}
+		listing.Containers = append(listing.Containers, runner.Container{Session: id, Exam: s.exam, State: s.state, MemoryMB: s.res.MemoryMB, Counted: held, Retired: s.retired})
+	}
+	return listing, nil
 }
 
 // halt notes the operation and ends the container's agent; a container that was started reads as exited.

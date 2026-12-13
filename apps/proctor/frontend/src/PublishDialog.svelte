@@ -2,10 +2,12 @@
   import { onMount, tick, untrack } from 'svelte';
   import * as api from '$proctor-api';
   import Modal from './Modal.svelte';
+  import RoomDialog from './RoomDialog.svelte';
   import Icon from '../../../../shared/theme/Icon.svelte';
   import { formatTime } from '../../../../shared/exam/timing.js';
   import { parseTime } from './dates.js';
   import { suggestedEndTime, endTimeLabel, endTimeETA } from './end-time.js';
+  import { plural, roomShown } from './room.js';
   // Publishing an exam admits the students of its class. The dialog says who can log in, asks for the optional end time, and
   // unlocks its button only after the proctor ticks that they want this exam published. It stays open afterwards: the result is
   // the PIN to read out to the class and a way to the live roster. The details are what the proctor saw when they asked: the
@@ -77,7 +79,14 @@
   const overridden = $derived(working > 0 && override);
   const ready = $derived(confirmed && (working === 0 || override) && timeOk && stage === 'form');
 
-  function plural(n, noun) { return `${n} ${noun}${n === 1 ? '' : 's'}`; }
+  // A workspace exam says whether its class fits in the room there is for workspaces. It warns only: not every student may come.
+  let room = $state(null);
+  let roomOpen = $state(false);
+  const needed = $derived(room?.exam?.needed ?? 0);
+  function readRoom() {
+    if (exam.kind !== 'workspace') return;
+    api.WorkspaceRoom(exam.exam_id).then(value => room = value).catch(() => {});
+  }
 
   // The end time is resolved by the dashboard, which knows the next occurrence of a clock time and whether this computer and the
   // server agree on the time.
@@ -91,6 +100,7 @@
   onMount(() => {
     const timer = setInterval(() => now = Date.now(), 30000);
     readPin().catch(() => {}); // a failure is reported when the proctor asks for the PIN
+    readRoom();
     return () => { clearInterval(timer); clearTimeout(toastTimer); };
   });
 
@@ -246,6 +256,15 @@
           {:else if current}
             <p class="notice info"><Icon name="info" size={16} /><span>Publishing replaces “{current.title}” ({details.currentClass}), the exam published now. It stops admitting students; nobody is working in it, so no one is affected.</span></p>
           {/if}
+          {#if roomShown(room)}
+            {#if !room.known}
+              <p class="notice warning"><Icon name="warning" size={16} /><span>The server cannot say whether there is room for this class. {room.problem}</span></p>
+            {:else if needed > room.free}
+              <p class="notice warning"><Icon name="warning" size={16} /><span><strong>Not enough room for this class.</strong> {#if room.free}Only <strong>{room.free}</strong> of {needed === students ? 'its' : 'the'} <strong>{needed}</strong> {needed === students ? 'students' : 'students still without a workspace'} could start one; the others{:else}No workspace can start now, and {plural(needed, 'student')} of this class {needed === 1 ? 'needs' : 'need'} one. They{/if} would see “The workspace cannot be prepared”. <button type="button" class="see" onclick={() => { roomOpen = true; readRoom(); }}>See what is using it</button></span></p>
+            {:else if needed > 0}
+              <p class="notice ok"><Icon name="check" size={16} /><span>Room for this class: up to <strong>{needed}</strong> {needed === 1 ? 'workspace' : 'workspaces'} needed, <strong>{room.free}</strong> can start.</span></p>
+            {/if}
+          {/if}
         </div>
 
         <div>
@@ -299,6 +318,7 @@
     <div class="toast" class:show={toast} aria-live="polite">{toast}</div>
   </form>
 </Modal>
+{#if roomOpen && room}<RoomDialog {room} onRefresh={readRoom} onClose={() => roomOpen = false} />{/if}
 <style>
   p { margin: 0; overflow-wrap: anywhere; }
   h3 { margin: 0; }
@@ -351,7 +371,10 @@
   .notice strong { color: inherit; }
   .notice.warning { border-color: var(--warn-border); border-left-color: var(--warn); background: var(--warn-fill); color: var(--warn-text); }
   .notice.problem { border-color: var(--alert-border); border-left-color: var(--alert); background: var(--alert-fill); color: var(--alert-text); }
+  .notice.ok { border-color: var(--ok-border); border-left-color: var(--ok); background: var(--ok-fill); color: var(--ok-text); }
   .content > .notice { margin-top: 0; }
+  .see { min-height: 0; margin: 0; padding: 0; border: 0; background: var(--transparent); color: inherit; font: inherit; font-weight: 700; text-decoration: underline; box-shadow: none; }
+  .see:hover:not(:disabled) { background: var(--transparent); border: 0; color: inherit; }
 
   /* The tick. The real checkbox stays in the label, invisible, so the keyboard and screen readers keep a control; .box is what is drawn. */
   .confirm { position: relative; display: flex; align-items: center; gap: .65rem; margin: 0; padding: .65rem .8rem; border: 1px solid var(--border-subtle); border-left: 4px solid var(--warn); border-radius: 9px; background: var(--bg-primary); font-size: .92rem; font-weight: 600; cursor: pointer; user-select: none; transition: background-color .2s, border-color .2s; }
