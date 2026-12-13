@@ -28,16 +28,37 @@ func TestTheAlertRepeatsUntilTheStudentReturns(t *testing.T) {
 	waitMonitor(t, s, func(MonitoringView) bool { mu.Lock(); defer mu.Unlock(); return len(beeps) >= 3 })
 	ReportNativeFocus(s, true)
 	mu.Lock()
-	heard := len(beeps)
-	if !slices.IsSorted(beeps) || beeps[0] != 1 || slices.Compact(slices.Clone(beeps))[0] != 1 || len(slices.Compact(slices.Clone(beeps))) != len(beeps) {
-		t.Fatalf("beeps = %v", beeps)
-	}
+	sofar := slices.Clone(beeps)
 	mu.Unlock()
+	heard := len(sofar)
+	// A beep's number comes from how long the student has been away, so a busy computer skips some: it need only go up.
+	if !slices.IsSorted(sofar) || sofar[0] < 1 || len(slices.Compact(slices.Clone(sofar))) != heard {
+		t.Fatalf("beeps = %v", sofar)
+	}
 	time.Sleep(80 * time.Millisecond)
 	mu.Lock()
 	defer mu.Unlock()
 	if len(beeps) > heard+1 {
 		t.Fatalf("the alert kept beeping after the student returned: %v", beeps)
+	}
+}
+
+func TestAlertsAreNumberedFromTheThreshold(t *testing.T) {
+	left := time.Now()
+	m := &monitor{known: true, awayFrom: left, incident: &Incident{}, policy: Policy{FocusMillis: 5000, AlertMillis: 2000, CaptureMillis: 1000}}
+	for _, step := range []struct {
+		away  time.Duration
+		alert int // zero means none is due
+	}{{5 * time.Second, 0}, {5100 * time.Millisecond, 1}, {6900 * time.Millisecond, 0}, {7 * time.Second, 2}, {15 * time.Second, 6}} {
+		var actions tickActions
+		m.incidentAlarmLocked(left.Add(step.away), &actions)
+		got := 0
+		if actions.alert != nil {
+			got = actions.alert.Beep
+		}
+		if got != step.alert {
+			t.Fatalf("away %v: beep %d, want %d", step.away, got, step.alert)
+		}
 	}
 }
 
