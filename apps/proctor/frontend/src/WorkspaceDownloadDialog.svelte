@@ -4,7 +4,7 @@
   import Icon from '../../../../shared/theme/Icon.svelte';
   import Modal from './Modal.svelte';
 
-  let { batch, onClose } = $props();
+  let { batch, onClose, onDownloaded } = $props();
   const files = $derived(batch.kind === 'files');
   const title = $derived(files ? 'Download all student files' : 'Download all evaluation reports');
   let busy = $state(false);
@@ -41,6 +41,7 @@
       const value = await api.DownloadWorkspaceBatch(batch.examId, batch.server, kind, !files && overwrite);
       if (value.cancelled) { onClose(); return; }
       result = value;
+      onDownloaded?.(batch.kind, value);
     } catch (err) {
       problem = String(err);
     } finally {
