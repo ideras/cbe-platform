@@ -67,6 +67,9 @@ func (m *Manager) SubmissionManifest(ctx context.Context, id int64) (SubmissionR
 	if err != nil {
 		return SubmissionRecord{}, Manifest{}, err
 	}
+	if record.ManifestHash == "" {
+		return record, Manifest{}, ErrErased
+	}
 	data, err := m.opts.Blobs.Read(record.ManifestHash, 64<<20)
 	if err != nil {
 		return record, Manifest{}, err

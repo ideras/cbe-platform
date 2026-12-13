@@ -35,6 +35,19 @@ before it runs out.
 The number is the free memory divided by what one workspace of the exam may use (the published workspace exam's, or 1 GB when none is published). It counts every student of the class who has no container yet and
 has not finished, absent ones too.
 
+## Erasing student work (SLOT-8)
+
+A workspace exam that students took has an eraser on its card, hidden while the exam is published and off while a student is working. It erases the students' files, saved history,
+terminal recordings and any workspace still on the server, and keeps the grades and test results, the events, the screenshots and the exam. **It cannot be undone**, and no student of the
+exam can be graded again.
+
+The window shows what would go and the room it frees, and warns of students with no grade and of grades not confirmed. Before the button works it offers the students' files and
+evaluation reports to download (each student's latest submission only: saved history and recordings cannot be downloaded), asks for a tick, and for the exam's name, typed by hand
+(case and extra spaces do not count; pasting is off). While the exam is published, a student is working, a grading runs or a workspace is not saved, it only says what is missing.
+
+Afterwards the card says **Work erased**, a student's review says the files were erased where the files and terminals were, and the monitoring window's downloads of files and reports
+and its grading are off. The grade sheet still downloads. Copies made earlier and backups of the server still hold the work.
+
 ## The monitoring table
 
 On a workspace exam the table has one more column, **Workspace**, headed "TODO is self-reported". Per student:
@@ -105,6 +118,8 @@ All need the admin token. `{id}` is a session, snapshot, submission or terminal 
 | `GET /admin/workspace/exam/{exam}/roster` | the table's column; 404 for a question exam |
 | `GET /admin/workspace/room[?exam={exam}]` | the room for workspaces (SLOT-5): the budget and what is counted against it, how many more fit, the exam they are counted for and how many of its class still need one, what holds memory, and in `unused` the failed and left over containers, each with its `kind` (`leftover`, `unstarted`, `worked`, `retryable`; the last is not removable). `known: false` with a `problem` when the runner cannot be asked; 404 for an `exam` that is not a workspace exam |
 | `POST /admin/workspace/room/remove` `{"session": id}` | remove one unused container (SLOT-6): `{outcome: "removed" \| "saved" \| "kept", reason}`. The server asks its rule again, so a container a student may still use is `kept`; `saved` is one removed after its files were saved |
+| `GET /admin/workspace/exam/{exam}/erase` | what erasing the student work would meet (SLOT-8): `published`, `working`, `grading`, `unsaved` (any of them stands in the way), `students`, `files`, `snapshots`, `recordings`, `ungraded`, `unconfirmed`, `bytes`; 404 for an exam that is not a workspace exam |
+| `POST /admin/workspace/exam/{exam}/erase` `{"students": N}` | erase it: `{students, bytes, pending}` (`pending` counts what could not be removed yet; the server keeps trying). 409 while something stands in the way, when `N` is not the number of students with work, or when there is none. Afterwards the exam's `.../submission/{id}/...`, report and grading routes answer 410, and `GET /admin/exams` carries `erased_at` |
 | `GET /admin/workspace/exam/{exam}/grades.csv` | **the grade sheet** (Phase 8): a CSV, UTF-8 with a byte order mark and CR LF line ends, a line for every student of the class (`grading.md`, "The grade sheet"); 404 for a question exam |
 | `POST /admin/class/{class}/workspace-exam` (multipart: `document`, `starter`, and `grading`, `image` when the package has them) | import a package (the proctor application sends it); 400 lists every problem, and the PIN is in the document |
 | `GET /admin/exams` | the exam list; a workspace exam carries `kind: "workspace"`, `todos` and `image` (its state, from the database alone: it does not ask the runner), and a question exam none of the three |

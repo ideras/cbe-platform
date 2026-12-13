@@ -212,6 +212,8 @@ type ExamSummary struct {
 	TotalSessions  int
 	// LockedSessions are the running sessions a proctor has to unlock.
 	LockedSessions int
+	// ErasedAt is when a workspace exam's student work was erased; nil while any of its sessions was not.
+	ErasedAt *time.Time
 }
 
 type Answers map[string]string

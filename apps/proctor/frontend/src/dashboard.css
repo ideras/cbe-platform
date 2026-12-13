@@ -9,3 +9,8 @@
 }
 button { border-radius: var(--radius-control); }
 input:not([type="checkbox"]):not([type="radio"]), select { border-radius: var(--radius-control); }
+
+/* The last button of an irreversible act, filled in the alarm color. */
+button.solid-danger { background: var(--alert-strong); border-color: var(--alert-strong); color: var(--paper); font-weight: 700; }
+button.solid-danger:hover:not(:disabled) { background: var(--alert-deep); border-color: var(--alert-deep); color: var(--paper); }
+button.solid-danger:disabled { background: var(--bg-secondary); border-color: var(--border-subtle); color: var(--muted-dot); }

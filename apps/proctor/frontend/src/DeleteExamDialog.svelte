@@ -158,7 +158,7 @@
         {#if taken}
           <div class="gate">
             <div class="gate-title">Before you continue</div>
-            <DeleteSteps {workspace} {saved} {code} {matches} locked={stage !== 'form'} note={downloadNote}
+            <DeleteSteps {workspace} erased={!!exam.erased_at} {saved} {code} {matches} locked={stage !== 'form'} note={downloadNote}
               bind:downloaded bind:typed onDownload={() => onDownload?.(exam)}
               onBatch={kind => batch = { kind, examId: exam.exam_id, server, title: `${exam.title} · ${className}` }} />
           </div>

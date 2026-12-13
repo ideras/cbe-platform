@@ -6,9 +6,10 @@
   import Tabs from './Tabs.svelte';
   import HistoryTable from './HistoryTable.svelte';
   import WorkspaceFiles from './WorkspaceFiles.svelte';
+  import ErasedNote from './ErasedNote.svelte';
   import WorkspaceTerminals from './WorkspaceTerminals.svelte';
   import WorkspaceGrading from './WorkspaceGrading.svelte';
-  import { localDateTime, localTime, parseTime } from './dates.js';
+  import { localDateTime, localDay, localTime, parseTime } from './dates.js';
   import { gradeLine, workspaceBadge } from './workspace.js';
   import './review.css';
 
@@ -203,7 +204,7 @@
         {/if}
         <dl class="facts">
           <div><dt>Final answer</dt><dd>{#if session.finalization_pending}Finalization pending — no committed final answer confirmed.{:else if final}<span class="mono">Version #{final.final_version_id} · sequence {final.version_seq}</span> · <span class="review-pill alert">{final.reason}</span> {final.operator_reason ?? ''}{:else}None yet{/if}</dd></div>
-          {#if workspace}<div><dt>Submissions</dt><dd>{latestSubmission ? `${workspace.submissions.length} · latest ${latestSubmission.final ? 'is the final one' : 'was saved by the student'} · ${localDateTime(latestSubmission.submitted_at)}` : 'None yet'}</dd></div>{/if}
+          {#if workspace}<div><dt>Submissions</dt><dd>{workspace.erased_at ? `Erased on ${localDay(workspace.erased_at)}` : latestSubmission ? `${workspace.submissions.length} · latest ${latestSubmission.final ? 'is the final one' : 'was saved by the student'} · ${localDateTime(latestSubmission.submitted_at)}` : 'None yet'}</dd></div>{/if}
           <div><dt>Computer</dt><dd class="mono">{session.presence.hostname || 'not reported'} · {session.presence.remote_addr || 'IP not reported'}</dd></div>
           {#if workspace}
             <div><dt>Container</dt><dd><span class="review-pill {workspace.state === 'failed' ? 'alert' : ''}">{workspace.state}</span> {workspace.agent_restarts ? `· restarted ${workspace.agent_restarts} time${workspace.agent_restarts === 1 ? '' : 's'}` : ''} {workspace.state === 'failed' ? workspace.failure ?? '' : ''}</dd></div>
@@ -236,6 +237,7 @@
       <Tabs id="review" label="Review sections" {tabs} bind:selected={tab}>
         {#snippet panel(id)}
           {#if id === 'history'}{@render history()}
+          {:else if workspace.erased_at && (id === 'files' || id === 'terminals')}<ErasedNote at={workspace.erased_at} />
           {:else if id === 'files'}<WorkspaceFiles {workspace} {copy} {saving} onDownload={() => save('zip')} />
           {:else if id === 'grading'}<WorkspaceGrading {sessionId} {workspace} {gradings} {copy} {toast} {saving} onDownload={() => save('report')} onChanged={loadGradings} />
           {:else}<WorkspaceTerminals {workspace} {copy} />{/if}

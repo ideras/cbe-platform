@@ -148,6 +148,8 @@ func (g *Grader) StartExam(ctx context.Context, examID string, sessions []string
 			out.Queued = append(out.Queued, id)
 		case errors.Is(err, ErrNoSubmission):
 			out.Skipped = append(out.Skipped, Skip{SessionID: row.SessionID, Account: row.Account, Reason: "has not submitted anything"})
+		case errors.Is(err, ErrErased):
+			out.Skipped = append(out.Skipped, Skip{SessionID: row.SessionID, Account: row.Account, Reason: "had their files erased"})
 		case errors.Is(err, errBusy):
 			out.Skipped = append(out.Skipped, Skip{SessionID: row.SessionID, Account: row.Account, Reason: "is already waiting to be graded or being graded"})
 		default:
@@ -197,6 +199,9 @@ func (g *Grader) queue(ctx context.Context, session string, submission int64) (i
 	}
 	if chosen == nil {
 		return 0, ErrNoSubmission
+	}
+	if chosen.ManifestHash == "" {
+		return 0, ErrErased
 	}
 	earlier, err := repo.Gradings(ctx, session)
 	if err != nil {

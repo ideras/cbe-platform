@@ -253,6 +253,9 @@ func (s *Snapshots) Manifest(ctx context.Context, id int64) (SnapshotRecord, Man
 	if err != nil {
 		return SnapshotRecord{}, Manifest{}, err
 	}
+	if record.ManifestHash == "" {
+		return record, Manifest{}, ErrErased
+	}
 	data, err := s.blobs.Read(record.ManifestHash, 64<<20)
 	if err != nil {
 		return record, Manifest{}, err

@@ -140,6 +140,8 @@ type SessionInfo struct {
 	FrozenAt       *time.Time
 	LastSnapshotAt *time.Time
 	Failure        string
+	// ErasedAt is when a proctor erased the exam's student work, this session's with it; nil otherwise.
+	ErasedAt *time.Time
 	// LockedAt is when a proctor's lock or the monitoring's lock was put on the session; nil while it is not locked. A locked session
 	// reaches nothing of its workspace, as it is sent no questions (the container goes on running; nobody can use it).
 	LockedAt *time.Time
@@ -299,6 +301,10 @@ type Repository interface {
 	// What the room for workspaces is counted from (see Service.Room): whose each container is, the published exam when it is a
 	// workspace exam, and the students of an exam's class.
 	ContainerOwners(ctx context.Context) (map[string]ContainerOwner, error)
+	// Erasing a finished exam's student work (see Service.EraseWork).
+	EraseState(ctx context.Context, examID string) (EraseState, error)
+	EraseWork(ctx context.Context, examID string, students int, now time.Time) error
+	WorkRefs(ctx context.Context, examID string) (WorkRefs, error)
 	PublishedWorkspaceExam(ctx context.Context) (string, error)
 	ExamSeats(ctx context.Context, examID string) (ExamSeats, error)
 

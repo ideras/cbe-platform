@@ -120,7 +120,7 @@ const final = { final_version_id: 12, version_seq: 3, reason: 'explicit_submit',
 // assert what an action called.
 const nativeCalls = [];
 const record = name => nativeCalls.push(name);
-const calls = { release: [], force: [], purge: [], image: [], timeline: [], select: [], connect: [], windows: [], saved: [], chooseCredential: 0, chooseExam: 0, chosenFor: [], importExam: 0, imported: [], discardImport: 0, deleteExam: [], chooseClassFile: 0, createClass: [], discardClassFile: 0, renameClass: [], deleteClass: [], chooseRosterFile: [], replaceRoster: [], discardRosterFile: 0, disconnect: 0, classRoster: [], publish: [], publishTimed: [], endTimes: [], pin: [], unpublish: [], download: [], prepareDownload: [], chooseDownloadFolder: [], openDownloadFolder: 0, quit: 0 };
+const calls = { release: [], force: [], purge: [], image: [], timeline: [], select: [], connect: [], windows: [], saved: [], chooseCredential: 0, chooseExam: 0, chosenFor: [], importExam: 0, imported: [], discardImport: 0, deleteExam: [], chooseClassFile: 0, createClass: [], discardClassFile: 0, renameClass: [], deleteClass: [], chooseRosterFile: [], replaceRoster: [], discardRosterFile: 0, disconnect: 0, classRoster: [], publish: [], publishTimed: [], endTimes: [], pin: [], unpublish: [], download: [], prepareDownload: [], chooseDownloadFolder: [], openDownloadFolder: 0, quit: 0, erasePreview: [], erase: [] };
 const FAMOUS = ['Ada Lovelace', 'Grace Hopper', 'Alan Turing', 'Edsger Dijkstra'];
 function rosterOf(id) {
   if (rosterOverride[id]) return rosterOverride[id];
@@ -373,6 +373,22 @@ export async function Refresh() {
   if (early.refreshDelay) await new Promise(resolve => setTimeout(resolve, early.refreshDelay));
 }
 let closeListener = () => {};
+// Erasing a workspace exam's student work: what the preview says is made from the exam's sessions, with `eraseState` over it.
+let eraseState = {}, erasePending = 0, eraseRefused = '';
+export async function WorkspaceErasePreview(examId) {
+  calls.erasePreview.push(examId);
+  const entry = exams.find(item => item.exam_id === examId);
+  if (!entry) throw new Error('Requested record or image is unavailable, missing or purged.');
+  const students = entry.erased_at ? 0 : entry.total_sessions;
+  return { published: false, working: 0, grading: 0, unsaved: 0, students, files: students * 14, snapshots: students * 11, recordings: students * 6, ungraded: 0, unconfirmed: 0, bytes: students * 2600000, ...eraseState };
+}
+export async function EraseWorkspaceExam(examId, students, confirmed) {
+  calls.erase.push({ examId, students, confirmed });
+  if (eraseRefused) throw new Error(eraseRefused);
+  const entry = exams.find(item => item.exam_id === examId);
+  exams = exams.map(item => item === entry ? { ...item, erased_at: AT } : item);
+  return { students, bytes: students * 2600000, pending: erasePending };
+}
 export function OnCloseRequested(listener) { closeListener = listener; return () => { closeListener = () => {}; }; }
 // Windows: the fake records what Go would open. Pages for the other windows are loaded directly by the tests.
 export async function OpenMonitoring() { if (!selectedExam) throw new Error('Choose an exam to monitor first.'); calls.windows.push({ name: 'monitoring', url: '/#/monitoring' }); }
@@ -523,6 +539,7 @@ window.ProctorHarness = {
   working(value) { workingStudents = value; }, studentsLogInLate(value) { lateStudents = value; }, examFile(value) { nextImportFile = value ? { format: 'question', preview: { content: sampleContent, ...value } } : null; }, holdImportValidation() { holdValidation = true; }, releaseImportValidation() { holdValidation = false; releaseValidation?.(); }, importFails(value) { importFails = value; }, publishFails(value) { publishFails = value; }, pinFails(value) { pinFails = value; }, examPin(value) { examPin = value; }, examEndsAt(id, value) { exams.find(item => item.exam_id === id).ends_at = value; }, examWindow(id, value) { Object.assign(exams.find(item => item.exam_id === id), value); }, deleteExamFails(value) { deleteExamFails = value; },
   deleteScreenshots(value) { deleteScreenshots = value; }, deleteFilesPending(value) { deleteFilesPending = value; }, holdDelete() { deferDelete = true; }, releaseDelete() { deferDelete = false; releaseDelete?.(); },
   // Students still working in an exam that is not published, and a change in how many submissions an exam has since the page last looked.
+  erase(state, pending = 0, refused = '') { eraseState = state; erasePending = pending; eraseRefused = refused; },
   examWorking(id, value) { workingIn[id] = value; }, examSessions(id, value) { exams.find(item => item.exam_id === id).total_sessions = value; }, catalogDown(value) { catalogDown = value; }, serverVersion(value) { serverVersion = value; }, stale(value) { stale = value; }, imagesMissing(value) { imageMissing = value; },
   failForce(value) { failForce = value; }, holdForce() { deferForce = true; }, releaseForce() { releaseForce?.(); }, originalSubmit() { forceStatus = 'submitted'; }, partialPurge() { partialPurge = true; },
   purgeFails(value) { purgeFails = value; }, purgeDeleted(value) { purgeDeleted = value; }, holdPurge() { deferPurge = true; }, releasePurge() { deferPurge = false; releasePurge?.(); },
@@ -826,6 +843,8 @@ Object.assign(window.ProctorHarness, {
     imageDetail[id] = { builds: builds.map(item => buildOf(item.build_id, item.state, item)) };
     entry.image = { exam_id: id, state, image, own_base, ready, build: imageDetail[id].builds[0] ? { ...imageDetail[id].builds[0], log: '' } : null, builds: [] };
   },
+  // The exam's student work was erased already.
+  erasedWork(id) { examById(id).erased_at = '2035-01-03T12:00:00Z'; },
   // A change to the latest build of an exam (a build that goes on, ends, or fails) and what the catalog then says.
   imageBuild(id, change) {
     const detail = imageDetail[id];

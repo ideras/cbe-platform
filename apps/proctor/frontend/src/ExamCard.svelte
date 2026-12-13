@@ -2,14 +2,16 @@
   import { onDestroy } from 'svelte';
   import Icon from '../../../../shared/theme/Icon.svelte';
   import { formatTime } from '../../../../shared/exam/timing.js';
-  import { localDateTime } from './dates.js';
+  import { localDateTime, localDay } from './dates.js';
   import { imageChip, publishBlock } from './image-build.js';
   let { entry, monitored = false, locked = false, deemphasized = false, monitorable, calculator, logins, admission,
-    onMonitor, onPreview, onPublish, onUnpublish, onDownload, onPurge, onDelete, onImage } = $props();
+    onMonitor, onPreview, onPublish, onUnpublish, onDownload, onPurge, onDelete, onImage, onErase } = $props();
   // A workspace exam (Phase 7) has TODO items where a question exam has exercises, and may have an image of its own, built before it is published.
   const workspace = $derived(entry.kind === 'workspace');
   const chip = $derived(imageChip(entry.image));
   const blocked = $derived(publishBlock(entry));
+  // The students' work of a finished workspace exam can be erased, once.
+  const erasable = $derived(workspace && entry.total_sessions > 0 && !entry.published && !entry.erased_at);
   let copying = $state(false);
   let copied = $state(false);
   let copyError = $state('');
@@ -35,6 +37,7 @@
         {#if entry.published}<span class="tag open">Published</span>{/if}
         {#if workspace}<span class="tag workspace" title="This exam is taken in a workspace: files, a terminal and a project, not question fields">Workspace</span>{/if}
         {#if chip}<span class="tag image-{chip.tone}" title={chip.title}>{chip.text}</span>{/if}
+        {#if entry.erased_at}<span class="tag erased" title="Student files, saved history and recordings were erased on {localDay(entry.erased_at)}"><Icon name="eraser" size={12} />Work erased · {localDay(entry.erased_at, true)}</span>{/if}
         {#if monitored}<span class="tag monitoring">Monitoring</span>{/if}
         {#if entry.navigation === 'forward_only'}<span class="tag forward" title="Students cannot go back to an exercise once they move on">Forward only</span>{/if}
         {#if calculator}<span class="tag calc" title={calculator}><Icon name="calculator" size={12} />{calculator}</span>{/if}
@@ -52,6 +55,7 @@
       {#if entry.published}<button disabled={locked} aria-label="Close admission to {entry.title}…" title="Close admission to {entry.title}…" onclick={() => onUnpublish(entry)}><Icon name="closeAdmission" class="close-admission" size="1.35rem" /></button>{/if}
       {#if entry.total_sessions > 0}<button disabled={locked} aria-label={workspace ? `Download grades of ${entry.title}…` : `Download submissions of ${entry.title}…`} title={workspace ? `Download the grades of ${entry.title} as a spreadsheet file (CSV)…` : `Download submissions of ${entry.title}…`} onclick={() => onDownload(entry)}><Icon name="download" class="download" size="1.35rem" /></button>{/if}
       {#if entry.total_sessions > 0}<button class="purge" disabled={locked || entry.active_sessions > 0} aria-label="Purge screenshots of {entry.title}…" title={entry.active_sessions > 0 ? 'Students are still working in this exam; purge once grades are final' : `Delete the screenshots of ${entry.title} after grading`} onclick={() => onPurge(entry)}><Icon name="purge" size="1.35rem" /></button>{/if}
+      {#if erasable}<button class="purge" disabled={locked || entry.active_sessions > 0} aria-label="Erase student work of {entry.title}…" title={entry.active_sessions > 0 ? 'Students are still working in this exam; erase their work once they have finished' : `Erase the students’ files of ${entry.title}; grades are kept…`} onclick={() => onErase(entry)}><Icon name="eraser" size="1.35rem" /></button>{/if}
       {#if !entry.published}<button class="purge" disabled={locked || entry.active_sessions > 0} aria-label="Delete exam {entry.title}…" title={entry.active_sessions > 0 ? 'Students are still working in this exam; delete it once they have finished' : entry.total_sessions > 0 ? `Delete exam ${entry.title} and its ${entry.total_sessions} submission${entry.total_sessions === 1 ? '' : 's'}…` : `Delete exam ${entry.title}…`} onclick={() => onDelete(entry)}><Icon name="deleteExam" class="delete-exam" size="1.35rem" /></button>{/if}
     </div>
   </div>
@@ -86,6 +90,7 @@
   .image-active { background: var(--selection-fill); color: var(--action-hover); border-color: var(--cyan-border); }
   .image-lock { background: var(--alert-fill); color: var(--alert-text); border-color: var(--alert); }
   .image-neutral { background: var(--bg-secondary); color: var(--text-main); }
+  .erased { background: var(--bg-secondary); color: var(--text-main); border-color: var(--border-subtle); }
   .exam-id { display: inline-flex; align-items: center; max-width: 100%; gap: .35rem; min-height: 0; margin: .45rem 0 0; padding: 0; background: var(--transparent); color: var(--text-muted); border: 0; border-radius: 0; box-shadow: none; font-size: .76rem; font-weight: 400; }
   .exam-id code { min-width: 0; overflow-wrap: anywhere; user-select: text; }
   .exam-id:hover:not(:disabled) { color: var(--action-primary); background: var(--transparent); }

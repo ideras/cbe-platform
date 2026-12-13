@@ -214,6 +214,8 @@ type ExamEntry struct {
 	TotalSessions     int        `json:"total_sessions"`
 	// LockedSessions are the running sessions a proctor has to unlock.
 	LockedSessions int `json:"locked_sessions"`
+	// ErasedAt is when a workspace exam's student work was erased; absent while any of it is left.
+	ErasedAt *time.Time `json:"erased_at,omitempty"`
 	// Tools is the exam's effective tools configuration; omitted when the exam has no calculator.
 	Tools *calc.Tools `json:"tools,omitempty"`
 	// Kind is "workspace" for a workspace exam and empty for a question exam. Todos and Image are only there for a workspace exam: how many TODO

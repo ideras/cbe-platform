@@ -41,6 +41,8 @@
   let missingOpen = $state(true);
 
   const monitored = $derived(view.catalog?.exams?.find(entry => entry.exam_id === view.exam_id));
+  // Its student work was erased: there is nothing to download or grade.
+  const erased = $derived(!!monitored?.erased_at);
   const sessions = $derived(sortRoster(view.roster?.sessions ?? []));
   const visible = $derived(filterRoster(sessions, filter));
   const counts = $derived(rosterCounts(sessions));
@@ -196,16 +198,16 @@
   {#if view.loaded}
     {#if hasWorkspace}
       <div class="timing" role="group" aria-label="Workspace downloads">
-        <span class="tool-note"><strong>Workspace downloads</strong> · Entire exam</span>
+        <span class="tool-note"><strong>Workspace downloads</strong> · {erased ? 'Off because this exam’s student work was erased' : 'Entire exam'}</span>
         <div class="timing-actions">
-          <button type="button" class="outline" disabled={blocked} onclick={() => onDownload('files')}><Icon name="download" size={15} />Download all student files…</button>
-          <button type="button" class="outline" disabled={blocked} onclick={() => onDownload('reports')}><Icon name="download" size={15} />Download all evaluation reports…</button>
+          <button type="button" class="outline" disabled={blocked || erased} onclick={() => onDownload('files')}><Icon name="download" size={15} />Download all student files…</button>
+          <button type="button" class="outline" disabled={blocked || erased} onclick={() => onDownload('reports')}><Icon name="download" size={15} />Download all evaluation reports…</button>
         </div>
       </div>
       <Tabs id="roster" label="Roster sections" {tabs} bind:selected>
         {#snippet panel(id)}
           {#if id === 'monitoring'}{@render monitoring()}
-          {:else}<RosterGrading examId={view.exam_id} server={view.server} exam={monitored?.title ?? view.exam_id} {sessions} {missing} {workspaces} summary={grading} {stale} disabled={blocked} onReview={review} {onRefresh} />{/if}
+          {:else}<RosterGrading examId={view.exam_id} server={view.server} exam={monitored?.title ?? view.exam_id} {sessions} {missing} {workspaces} summary={grading} {stale} {erased} disabled={blocked} onReview={review} {onRefresh} />{/if}
         {/snippet}
       </Tabs>
     {:else}{@render monitoring()}{/if}

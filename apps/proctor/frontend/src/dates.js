@@ -13,6 +13,11 @@ export function localTime(value, fallback = 'not reported') {
   return parseTime(value)?.toLocaleTimeString() ?? fallback;
 }
 
+/** The day of a server timestamp: "13 December 2026", or "13 Dec" with short. */
+export function localDay(value, short = false) {
+  return parseTime(value)?.toLocaleDateString(undefined, short ? { day: 'numeric', month: 'short' } : { day: 'numeric', month: 'long', year: 'numeric' }) ?? '';
+}
+
 /** "10/18/2026, 9:28:25 PM" in the local time zone, or the fallback. */
 export function localDateTime(value, fallback = 'not reported') {
   return parseTime(value)?.toLocaleString() ?? fallback;
