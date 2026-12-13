@@ -25,8 +25,10 @@ before it runs out.
 
 - **The sidebar's card** says how many more workspaces can start. It turns yellow when the published exam's class has more students without a workspace than there is room for, orange when none can start, and
   says *Room unknown* when the server cannot ask its runner. It is not shown for a server that keeps no budget or does not tell of it.
-- **Clicking the card** shows the figures and what holds the memory: each exam's working, failed and finishing containers, and those **left over** from deleted exams, which `sudo cbe-portalctl container prune`
-  on the server removes ([deployment-linux.md](../deployment-linux.md)). Finished students' containers hold none.
+- **Clicking the card** shows the figures and what holds the memory: each exam's working, failed and finishing containers, and those **left over** from deleted exams. Finished students' containers hold none.
+- **Removing unused containers** (SLOT-6). When some can go, the dialog offers **Remove…**: it lists what goes and what stays, asks for one tick that names the count, removes them one by one and says what was done.
+  It removes the left over ones, and those of **failed** workspaces whose student's time is over. A student who had got in has their files saved first: a final snapshot of all of `/work`, and the final submission made of
+  it; if the files cannot be copied, the container is kept and the dialog names the command that removes it anyway. A failed workspace whose student can still try again, and every working or finished one, is kept.
 - **Publishing a workspace exam** says whether its class fits, and warns when it does not. It only warns: not every student may come.
 
 The number is the free memory divided by what one workspace of the exam may use (the published workspace exam's, or 1 GB when none is published). It counts every student of the class who has no container yet and
@@ -100,7 +102,8 @@ All need the admin token. `{id}` is a session, snapshot, submission or terminal 
 | Route | Answers |
 |-------|---------|
 | `GET /admin/workspace/exam/{exam}/roster` | the table's column; 404 for a question exam |
-| `GET /admin/workspace/room[?exam={exam}]` | the room for workspaces (SLOT-5): the budget and what is counted against it, how many more fit, the exam they are counted for and how many of its class still need one, and what holds memory. `known: false` with a `problem` when the runner cannot be asked; 404 for an `exam` that is not a workspace exam |
+| `GET /admin/workspace/room[?exam={exam}]` | the room for workspaces (SLOT-5): the budget and what is counted against it, how many more fit, the exam they are counted for and how many of its class still need one, what holds memory, and in `unused` the failed and left over containers, each with its `kind` (`leftover`, `unstarted`, `worked`, `retryable`; the last is not removable). `known: false` with a `problem` when the runner cannot be asked; 404 for an `exam` that is not a workspace exam |
+| `POST /admin/workspace/room/remove` `{"session": id}` | remove one unused container (SLOT-6): `{outcome: "removed" \| "saved" \| "kept", reason}`. The server asks its rule again, so a container a student may still use is `kept`; `saved` is one removed after its files were saved |
 | `GET /admin/workspace/exam/{exam}/grades.csv` | **the grade sheet** (Phase 8): a CSV, UTF-8 with a byte order mark and CR LF line ends, a line for every student of the class (`grading.md`, "The grade sheet"); 404 for a question exam |
 | `POST /admin/class/{class}/workspace-exam` (multipart: `document`, `starter`, and `grading`, `image` when the package has them) | import a package (the proctor application sends it); 400 lists every problem, and the PIN is in the document |
 | `GET /admin/exams` | the exam list; a workspace exam carries `kind: "workspace"`, `todos` and `image` (its state, from the database alone: it does not ask the runner), and a question exam none of the three |

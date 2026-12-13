@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { barParts, capacity, gigabytes, roomLevel, roomShown, roomWarning, useLine, usedShare } from '../src/room.js';
+import { barParts, capacity, gigabytes, keptRow, removableOf, removalGroups, removalKey, removeContainers, roomAfter, roomLevel, roomShown, roomWarning, useLine, usedShare } from '../src/room.js';
 
 const share = (containers, memory_mb = containers * 1024) => ({ containers, memory_mb });
 const room = (extra = {}) => ({ supported: true, known: true, budget_mb: 45056, committed_mb: 34816, memory_mb: 1024, free: 10, exam: null,
@@ -45,4 +45,41 @@ test('the figures of the card and the bar', () => {
 test('what an exam’s containers are doing', () => {
   assert.equal(useLine({ class_name: 'Compiladores', working: 28, failed: 2, finished: 0 }), 'Compiladores · 28 working · 2 failed');
   assert.equal(useLine({ class_name: '', working: 0, failed: 0, finished: 1 }), '1 finished');
+});
+
+const unused = (session, kind, extra = {}) => ({ session, kind, exam_title: 'Parser lab', account_number: '12021001', student: 'Student One', memory_mb: 1024, ...extra });
+const nobody = { exam_title: '', account_number: '', student: '' };
+const withUnused = () => room({ failed: share(5), leftover: share(6), committed_mb: 39936, free: 5, unused: [
+  unused('a', 'leftover', nobody), unused('b', 'unstarted'), unused('c', 'worked'), unused('d', 'retryable', { exam_title: 'Lexer lab' }),
+] });
+
+test('what may be removed leaves out the students who can still try again', () => {
+  assert.deepEqual(removableOf(withUnused()).map(item => item.session), ['a', 'b', 'c']);
+  assert.deepEqual(removableOf(room()), []);
+  assert.deepEqual(removableOf({ supported: true, known: false }), []);
+  assert.equal(roomAfter(withUnused(), removableOf(withUnused())), 8);
+  assert.notEqual(removalKey([unused('a', 'worked')]), removalKey([unused('a', 'unstarted')]));
+});
+
+test('the confirmation says what goes, what is saved and what stays', () => {
+  assert.deepEqual(removalGroups(withUnused()).map(g => [g.key, g.tone, g.count, g.who]), [
+    ['leftover', 'gone', 1, []], ['unstarted', 'gone', 1, ['12021001 Student One']], ['worked', 'saved', 1, ['12021001 Student One']],
+  ]);
+  assert.match(removalGroups(withUnused())[2].text, /^Parser lab\. .*final submission/);
+  const kept = keptRow(withUnused());
+  assert.equal(kept.count, 36); // 39 hold memory and 3 go
+  assert.equal(kept.text, '28 working, and 1 failed in Lexer lab whose student can still try again.');
+});
+
+test('containers are removed one by one, and a server that stops answering ends the round', async () => {
+  const list = [unused('a', 'leftover', nobody), unused('b', 'worked'), unused('c', 'worked'), unused('d', 'unstarted'), unused('e', 'unstarted')];
+  const answers = { a: { outcome: 'removed' }, b: { outcome: 'saved' }, c: { outcome: 'kept', reason: 'No copy.' } };
+  const steps = [];
+  const result = await removeContainers(list, async session => {
+    if (!answers[session]) throw new Error('The server is away.');
+    return answers[session];
+  }, at => steps.push(at));
+  assert.deepEqual(steps, [1, 2, 3]);
+  assert.deepEqual(result, { removed: 2, saved: 1, untried: 2, problem: 'The server is away.',
+    kept: [{ session: 'c', who: '12021001 Student One', exam: 'Parser lab', reason: 'No copy.' }] });
 });

@@ -1,7 +1,9 @@
 <script>
   import { gigabytes, plural, useLine } from './room.js';
-  // What holds the memory: each exam's containers, and those left over from exams that were deleted, with the command that removes them.
+  // What holds the memory: each exam's containers, and those left over from exams that were deleted. Where the dialog cannot remove the
+  // left over ones (an older server, or a database that knows no workspace), the command that does is named.
   let { room } = $props();
+  const removable = $derived((room.unused ?? []).some(item => item.kind === 'leftover'));
 </script>
 <section aria-label="What is using it">
   <h3>What is using it</h3>
@@ -10,7 +12,7 @@
       <li><div><b>{use.title}</b><small>{useLine(use)}</small></div><span class="size">{gigabytes(use.memory_mb)}</span></li>
     {/each}
     {#if room.leftover.containers}
-      <li class="left"><div><b>Left over from deleted exams</b><small>{plural(room.leftover.containers, 'container')} nothing needs. To free the memory, on the server: <code>sudo cbe-portalctl container prune</code></small></div><span class="size">{gigabytes(room.leftover.memory_mb)}</span></li>
+      <li class="left"><div><b>Left over from deleted exams</b><small>{plural(room.leftover.containers, 'container')} nothing needs{#if !removable}. To free the memory, on the server: <code>sudo cbe-portalctl container prune</code>{/if}</small></div><span class="size">{gigabytes(room.leftover.memory_mb)}</span></li>
     {/if}
     {#if !room.uses.length && !room.leftover.containers}<li class="nothing">Nothing is using it.</li>{/if}
   </ul>
