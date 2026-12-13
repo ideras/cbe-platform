@@ -28,6 +28,8 @@ type WorkspaceAPI interface {
 	SnapshotTar(ctx context.Context, id int64, w io.Writer) error
 	Roster(ctx context.Context, examID string) ([]workspace.RosterEntry, error)
 	Room(ctx context.Context, examID string) (workspace.Room, error)
+	ErasePreview(ctx context.Context, examID string) (workspace.ErasePreview, error)
+	EraseWork(ctx context.Context, examID string, students int) (workspace.Erased, error)
 	RemoveUnused(ctx context.Context, session string) (workspace.Removal, error)
 	SnapshotTree(ctx context.Context, id int64) ([]workspace.TreeEntry, error)
 	SnapshotFile(ctx context.Context, id int64, path string) (workspace.FileContent, error)
@@ -77,6 +79,14 @@ func workspaceError(w http.ResponseWriter, logger *slog.Logger, operation string
 		writeError(w, http.StatusConflict, "this student is already waiting to be graded or being graded")
 	case errors.Is(err, workspace.ErrNotGraded):
 		writeError(w, http.StatusConflict, "only a run that is done can be confirmed")
+	case errors.Is(err, workspace.ErrErased):
+		writeError(w, http.StatusGone, "the student work of this exam was erased")
+	case errors.Is(err, workspace.ErrEraseBlocked):
+		writeError(w, http.StatusConflict, "the exam's student work cannot be erased yet; nothing was changed")
+	case errors.Is(err, workspace.ErrEraseChanged):
+		writeError(w, http.StatusConflict, "the students with work are not the ones you confirmed; nothing was changed")
+	case errors.Is(err, workspace.ErrNothingToErase):
+		writeError(w, http.StatusConflict, "there is no student work to erase")
 	case errors.Is(err, workspace.ErrOver):
 		writeError(w, http.StatusGone, "the exam is over")
 	case errors.Is(err, workspace.ErrLocked):
@@ -188,9 +198,10 @@ func workspaceSnapshotHandler(api WorkspaceAPI, logger *slog.Logger) http.Handle
 		w.Header().Set("Content-Type", "application/x-tar")
 		w.Header().Set("Cache-Control", "no-store")
 		if err := api.SnapshotTar(r.Context(), id, w); err != nil {
-			if errors.Is(err, workspace.ErrNotFound) {
+			// Both are known before anything is written.
+			if errors.Is(err, workspace.ErrNotFound) || errors.Is(err, workspace.ErrErased) {
 				w.Header().Del("Content-Type")
-				writeError(w, http.StatusNotFound, "not found")
+				workspaceError(w, logger, "download", err)
 				return
 			}
 			logger.Error("workspace snapshot download", "error", err)
@@ -249,6 +260,28 @@ func workspaceRemoveHandler(api WorkspaceAPI, logger *slog.Logger) http.HandlerF
 		}
 		removal, err := api.RemoveUnused(r.Context(), input.Session)
 		workspaceAnswer(w, logger, "remove an unused container", removal, err)
+	}
+}
+
+// workspaceErasePreviewHandler says what erasing the exam's student work would do, and what stands in the way.
+func workspaceErasePreviewHandler(api WorkspaceAPI, logger *slog.Logger) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		preview, err := api.ErasePreview(r.Context(), r.PathValue("id"))
+		workspaceAnswer(w, logger, "preview the erasure of student work", preview, err)
+	}
+}
+
+// workspaceEraseHandler erases the exam's student work: {"students": N}, the number the proctor confirmed.
+func workspaceEraseHandler(api WorkspaceAPI, logger *slog.Logger) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		input, ok := decodeBody[struct {
+			Students int `json:"students"`
+		}](w, r, 1<<10)
+		if !ok {
+			return
+		}
+		erased, err := api.EraseWork(r.Context(), r.PathValue("id"), input.Students)
+		workspaceAnswer(w, logger, "erase student work", erased, err)
 	}
 }
 
@@ -360,9 +393,10 @@ func workspaceZipHandler(api WorkspaceAPI, logger *slog.Logger) http.HandlerFunc
 		w.Header().Set("Content-Type", "application/zip")
 		w.Header().Set("Cache-Control", "no-store")
 		if err := api.SubmissionZip(r.Context(), id, w); err != nil {
-			if errors.Is(err, workspace.ErrNotFound) {
+			// Both are known before anything is written.
+			if errors.Is(err, workspace.ErrNotFound) || errors.Is(err, workspace.ErrErased) {
 				w.Header().Del("Content-Type")
-				writeError(w, http.StatusNotFound, "not found")
+				workspaceError(w, logger, "download", err)
 				return
 			}
 			logger.Error("workspace submission download", "error", err)

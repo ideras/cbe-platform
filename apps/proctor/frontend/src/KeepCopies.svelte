@@ -1,9 +1,10 @@
 <script>
   import Icon from '../../../../shared/theme/Icon.svelte';
   // The copies a proctor can keep of a workspace exam before its students' work is destroyed, and what has been written of them.
-  // `saved` holds the result of each download made here, by kind; the grade sheet's note is told by whoever shows this.
+  // `saved` holds the result of each download made here, by kind; the grade sheet's note is told by whoever shows this. Without
+  // onBatch the students' files were already erased, and only the grade sheet is left.
   let { saved = {}, disabled = false, onBatch, onGrades } = $props();
-  const kinds = [['files', 'Student files'], ['reports', 'Evaluation reports']];
+  const kinds = $derived(onBatch ? [['files', 'Student files'], ['reports', 'Evaluation reports']] : []);
   const summary = result => [`${result.written} written`, result.skipped > 0 && `${result.skipped} skipped`, result.failed > 0 && `${result.failed} failed`].filter(Boolean).join(', ');
 </script>
 
@@ -18,7 +19,7 @@
     <p class="saved" class:failed={saved[kind].failed > 0}><Icon name={saved[kind].failed > 0 ? 'warning' : 'check'} size={13} /><span>{label}: {summary(saved[kind])} in {saved[kind].folder}</span></p>
   {/if}
 {/each}
-<p class="limit">Downloads get each student’s latest submission only. Saved history and terminal recordings cannot be downloaded.</p>
+<p class="limit">{onBatch ? 'Downloads get each student’s latest submission only. Saved history and terminal recordings cannot be downloaded.' : 'The students’ files and recordings were already erased; the grades are what is left to download.'}</p>
 
 <style>
   p { margin: 0; overflow-wrap: anywhere; }

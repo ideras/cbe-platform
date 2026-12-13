@@ -7,7 +7,7 @@
   import { gradeLine, gradeSheetNote } from './workspace.js';
   import { batchProgress, gradingRows } from './live-grading.js';
 
-  let { examId, server, exam, sessions, missing, workspaces, summary, stale, disabled, onReview, onRefresh } = $props();
+  let { examId, server, exam, sessions, missing, workspaces, summary, stale, erased, disabled, onReview, onRefresh } = $props();
   let filter = $state('all');
   let preview = $state(false);
   let queueBusy = $state(false);
@@ -34,7 +34,7 @@
   const visible = $derived(rows.filter(row => matches(row, filter)));
   const runStates = $derived(new Map([...workspaces.values()].flatMap(row => row.grade ? [[row.grade.grading, row.grade.state]] : [])));
   const progress = $derived(batch ? batchProgress(batch.queued, runStates, finished) : null);
-  const gradeBlocked = $derived(disabled || queueBusy || !summary.gradable || [...retries.values()].some(request => request.sending));
+  const gradeBlocked = $derived(disabled || erased || queueBusy || !summary.gradable || [...retries.values()].some(request => request.sending));
 
   $effect(() => {
     const ids = batch?.queued;
@@ -81,7 +81,7 @@
     const id = student.session_id;
     const original = workspace.grade.grading;
     const request = retries.get(id);
-    if (disabled || queueBusy || request?.sending || request?.original === original) return;
+    if (disabled || erased || queueBusy || request?.sending || request?.original === original) return;
     setRetry(id, { original, sending: true });
     actionError = ''; outcome = '';
     try {
@@ -113,7 +113,7 @@
     <button class="outline" disabled={disabled || exportBusy || !summary.done} onclick={downloadGrades} title="Save a CSV with separate columns for confirmed and advisory grades">
       <Icon name="download" size={15} />{exportBusy ? 'Saving grades…' : 'Download grades…'}
     </button>
-    <span class="tool-note">A grade is <strong>advisory</strong> until you confirm it in Student Review.</span>
+    <span class="tool-note">{#if erased}Grading is off because this exam’s student work was erased.{:else}A grade is <strong>advisory</strong> until you confirm it in Student Review.{/if}</span>
   </div>
   {#if actionError}<p class="callout warning" role="alert">{actionError}</p>{/if}
   {#if outcome}<p class="callout" role="status">{outcome}</p>{/if}
@@ -179,7 +179,7 @@
                   <span class="mini-bar" aria-hidden="true"><span style:width={`${Math.min(100, 100 * workspace.grade.points / workspace.grade.max_points)}%`}></span></span>
                 {/if}
                 {:else if id === 'failed' && workspace.submissions > 0}
-                  <button class="outline" aria-label="Retry grading {student.account_number}" disabled={disabled || queueBusy || retryPending} onclick={() => retry(item)}>{retryPending ? (request.sending ? 'Queuing…' : 'Retry queued') : 'Retry'}</button>
+                  <button class="outline" aria-label="Retry grading {student.account_number}" disabled={disabled || erased || queueBusy || retryPending} onclick={() => retry(item)}>{retryPending ? (request.sending ? 'Queuing…' : 'Retry queued') : 'Retry'}</button>
                 {:else}<span class="tool-note">—</span>{/if}</td>
               <td>{#if student.session_id}<button class="outline" aria-label="Review {student.account_number}" onclick={() => onReview(student)}><Icon name="preview" size={14} />Review</button>{:else}<span class="tool-note">—</span>{/if}</td>
             </tr>

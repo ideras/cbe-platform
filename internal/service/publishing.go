@@ -85,6 +85,8 @@ type ExamEntry struct {
 	TotalSessions     int               `json:"total_sessions"`
 	// LockedSessions are the running sessions a proctor has to unlock.
 	LockedSessions int `json:"locked_sessions"`
+	// ErasedAt is when a workspace exam's student work was erased; absent while any of it is left.
+	ErasedAt *time.Time `json:"erased_at,omitempty"`
 	// Tools is the exam's effective tools configuration; omitted when the exam has no calculator.
 	Tools *calc.Tools `json:"tools,omitempty"`
 }
@@ -123,7 +125,7 @@ func (p *Publisher) Catalog(ctx context.Context) (ExamCatalog, error) {
 		for _, e := range summaries {
 			entry := ExamEntry{ID: e.ID, ClassID: e.ClassID, ClassName: e.ClassName, Title: e.Title, ExerciseCount: e.ExerciseCount, Navigation: e.Navigation, DurationSeconds: e.DurationSeconds,
 				GraceSeconds: e.GraceSeconds, ExtraGraceSeconds: e.ExtraGraceSeconds, EndsAt: e.EndsAt, MinVolumePercent: e.MinVolumePercent, CreatedAt: e.CreatedAt, OpensAt: e.OpensAt, ClosesAt: e.ClosesAt,
-				Published: e.ID == current, ActiveSessions: e.ActiveSessions, TotalSessions: e.TotalSessions, LockedSessions: e.LockedSessions}
+				Published: e.ID == current, ActiveSessions: e.ActiveSessions, TotalSessions: e.TotalSessions, LockedSessions: e.LockedSessions, ErasedAt: e.ErasedAt}
 			if e.Tools != nil && e.Tools.On() {
 				effective := e.Tools.Effective()
 				entry.Tools = &effective

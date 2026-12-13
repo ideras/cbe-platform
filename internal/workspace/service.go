@@ -86,6 +86,8 @@ type AdminSession struct {
 	Submissions    []AdminSubmission `json:"submissions"`
 	Terminals      []AdminTerminal   `json:"terminals"`
 	Done           map[string]bool   `json:"done"`
+	// ErasedAt is when the files, saved history and recordings were erased; what was erased is in none of the lists above.
+	ErasedAt *time.Time `json:"erased_at,omitempty"`
 }
 
 // AdminSubmission is a row of a student's submission list; Final says it was made at the end of the exam.
@@ -130,7 +132,11 @@ func (s *Service) Admin(ctx context.Context, session string) (AdminSession, erro
 		return AdminSession{}, err
 	}
 	out := AdminSession{SessionID: session, ExamID: info.ExamID, State: info.State, AgentRestarts: info.AgentRestarts, LastSnapshotAt: info.LastSnapshotAt, Failure: info.Failure, Snapshots: []AdminSnap{}, Submissions: []AdminSubmission{}, Terminals: []AdminTerminal{}, Done: map[string]bool{}}
+	out.ErasedAt = info.ErasedAt
 	for _, snap := range snapshots {
+		if snap.ManifestHash == "" {
+			continue
+		}
 		out.Snapshots = append(out.Snapshots, AdminSnap{ID: snap.ID, Reason: snap.Reason, At: snap.TakenAt, Files: snap.Files, Bytes: snap.Bytes, Hash: snap.ManifestHash})
 	}
 	submissions, err := s.Repo.Submissions(ctx, session)
@@ -138,6 +144,9 @@ func (s *Service) Admin(ctx context.Context, session string) (AdminSession, erro
 		return AdminSession{}, err
 	}
 	for _, item := range submissions {
+		if item.ManifestHash == "" {
+			continue
+		}
 		out.Submissions = append(out.Submissions, AdminSubmission{ID: item.ID, SnapshotID: item.SnapshotID, Final: item.Kind == SubmissionFinal, At: item.SubmittedAt, Files: item.Files, Bytes: item.Bytes})
 	}
 	terminals, err := s.Repo.Terminals(ctx, session)

@@ -95,6 +95,8 @@ func workspaceRoutes(mux, admin *http.ServeMux, sessions SessionAPI, logger *slo
 	admin.Handle("GET /admin/workspace/session/{id}", workspaceAdminHandler(workspace, logger))
 	admin.Handle("GET /admin/workspace/snapshot/{id}/tar", workspaceSnapshotHandler(workspace, logger))
 	admin.Handle("GET /admin/workspace/exam/{id}/roster", workspaceRosterHandler(workspace, logger))
+	admin.Handle("GET /admin/workspace/exam/{id}/erase", workspaceErasePreviewHandler(workspace, logger))
+	admin.Handle("POST /admin/workspace/exam/{id}/erase", workspaceEraseHandler(workspace, logger))
 	admin.Handle("GET /admin/workspace/exam/{id}/grades.csv", workspaceGradesHandler(workspace, logger))
 	admin.Handle("GET /admin/workspace/snapshot/{id}/tree", workspaceTreeHandler(workspace, logger, false))
 	admin.Handle("GET /admin/workspace/snapshot/{id}/file", workspaceFileHandler(workspace, logger, false))

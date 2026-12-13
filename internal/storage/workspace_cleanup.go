@@ -12,8 +12,8 @@ func recordDeletedWorkspace(ctx context.Context, tx *sql.Tx, examID string) erro
 	for _, statement := range []string{
 		`INSERT OR IGNORE INTO deleted_workspace_sessions(session_id) SELECT session_id FROM workspace_sessions WHERE exam_id = ?1`,
 		`INSERT OR IGNORE INTO deleted_workspace_blobs(hash, manifest)
-			SELECT manifest_hash, 1 FROM workspace_snapshots WHERE session_id IN (SELECT session_id FROM sessions WHERE exam_id = ?1)
-			UNION SELECT manifest_hash, 1 FROM workspace_submissions WHERE session_id IN (SELECT session_id FROM sessions WHERE exam_id = ?1)`,
+			SELECT manifest_hash, 1 FROM workspace_snapshots WHERE manifest_hash <> '' AND session_id IN (SELECT session_id FROM sessions WHERE exam_id = ?1)
+			UNION SELECT manifest_hash, 1 FROM workspace_submissions WHERE manifest_hash <> '' AND session_id IN (SELECT session_id FROM sessions WHERE exam_id = ?1)`,
 		`INSERT OR IGNORE INTO deleted_workspace_blobs(hash, manifest)
 			SELECT hash, 0 FROM (
 				SELECT starter_hash AS hash FROM workspace_exams WHERE exam_id = ?1
@@ -37,8 +37,8 @@ func (w Workspaces) DeletedSessions(ctx context.Context) ([]string, error) {
 }
 
 // texts reads the one column of text a query gives.
-func (w Workspaces) texts(ctx context.Context, query string) ([]string, error) {
-	rows, err := w.db.QueryContext(ctx, query)
+func (w Workspaces) texts(ctx context.Context, query string, args ...any) ([]string, error) {
+	rows, err := w.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -67,16 +67,16 @@ func (w Workspaces) DeletedBlobs(ctx context.Context) ([]workspace.BlobRef, erro
 
 // LiveBlobs lists the stored files that the exams there are still use.
 func (w Workspaces) LiveBlobs(ctx context.Context) ([]workspace.BlobRef, error) {
-	return w.blobRefs(ctx, `SELECT manifest_hash, 1 FROM workspace_snapshots
-		UNION SELECT manifest_hash, 1 FROM workspace_submissions
+	return w.blobRefs(ctx, `SELECT manifest_hash, 1 FROM workspace_snapshots WHERE manifest_hash <> ''
+		UNION SELECT manifest_hash, 1 FROM workspace_submissions WHERE manifest_hash <> ''
 		UNION SELECT starter_hash, 0 FROM workspace_exams
 		UNION SELECT grading_hash, 0 FROM workspace_exams WHERE grading_hash <> ''
 		UNION SELECT image_hash, 0 FROM workspace_exams WHERE image_hash <> ''
 		UNION SELECT bundle_hash, 0 FROM workspace_image_builds`)
 }
 
-func (w Workspaces) blobRefs(ctx context.Context, query string) ([]workspace.BlobRef, error) {
-	rows, err := w.db.QueryContext(ctx, query)
+func (w Workspaces) blobRefs(ctx context.Context, query string, args ...any) ([]workspace.BlobRef, error) {
+	rows, err := w.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

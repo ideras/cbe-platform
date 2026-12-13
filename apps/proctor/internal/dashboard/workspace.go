@@ -120,6 +120,8 @@ type WorkspaceSession struct {
 	Submissions   []WorkspaceSubmission `json:"submissions"`
 	Terminals     []WorkspaceTerminal   `json:"terminals"`
 	Done          map[string]bool       `json:"done"`
+	// ErasedAt is when the files, saved history and recordings were erased; what was erased is in none of the lists above.
+	ErasedAt *time.Time `json:"erased_at,omitempty"`
 }
 
 // WorkspaceSession reads a student's workspace: the snapshots, the submissions, the transcripts, and the TODO ticks.

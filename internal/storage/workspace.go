@@ -104,15 +104,15 @@ func (s Workspaces) Exam(ctx context.Context, examID string) (workspace.ExamReco
 }
 
 const workspaceSessionSelect = `SELECT s.session_id, s.exam_id, s.account_number, p.canvas_id, s.status, s.deadline_at, s.grace_until, s.ends_at,
-		COALESCE(w.state, 'new'), COALESCE(w.agent_restarts, 0), w.ready_at, w.frozen_at, w.last_snapshot_at, COALESCE(w.failure, ''), s.locked_at
+		COALESCE(w.state, 'new'), COALESCE(w.agent_restarts, 0), w.ready_at, w.frozen_at, w.last_snapshot_at, COALESCE(w.failure, ''), s.locked_at, w.erased_at
 	FROM sessions s JOIN students p ON p.account_number = s.account_number
 	JOIN workspace_exams we ON we.exam_id = s.exam_id LEFT JOIN workspace_sessions w ON w.session_id = s.session_id`
 
 func scanWorkspaceSession(row scanner) (workspace.SessionInfo, error) {
 	var info workspace.SessionInfo
 	var deadline, grace string
-	var ends, ready, frozen, snapshot, locked sql.NullString
-	err := row.Scan(&info.SessionID, &info.ExamID, &info.Account, &info.CanvasID, &info.Status, &deadline, &grace, &ends, &info.State, &info.AgentRestarts, &ready, &frozen, &snapshot, &info.Failure, &locked)
+	var ends, ready, frozen, snapshot, locked, erased sql.NullString
+	err := row.Scan(&info.SessionID, &info.ExamID, &info.Account, &info.CanvasID, &info.Status, &deadline, &grace, &ends, &info.State, &info.AgentRestarts, &ready, &frozen, &snapshot, &info.Failure, &locked, &erased)
 	if errors.Is(err, sql.ErrNoRows) {
 		return info, workspace.ErrNotFound
 	}
@@ -137,7 +137,10 @@ func scanWorkspaceSession(row scanner) (workspace.SessionInfo, error) {
 	if info.LastSnapshotAt, err = nullTime(snapshot); err != nil {
 		return info, err
 	}
-	info.LockedAt, err = nullTime(locked)
+	if info.LockedAt, err = nullTime(locked); err != nil {
+		return info, err
+	}
+	info.ErasedAt, err = nullTime(erased)
 	return info, err
 }
 

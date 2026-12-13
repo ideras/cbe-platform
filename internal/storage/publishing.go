@@ -70,7 +70,8 @@ func (t *publishTransaction) ListExams(ctx context.Context, now time.Time, limit
 			e.min_volume_percent, e.created_at, e.opens_at, e.closes_at, e.tools_json, e.ends_at, e.extra_grace_seconds,
 			(SELECT count(*) FROM sessions s WHERE s.exam_id = e.exam_id AND s.status IN ('active', 'grace') AND s.grace_until > ? AND (s.ends_at IS NULL OR s.ends_at > ?)),
 			(SELECT count(*) FROM sessions s WHERE s.exam_id = e.exam_id),
-			(SELECT count(*) FROM sessions s WHERE s.exam_id = e.exam_id AND s.locked_at IS NOT NULL AND s.status IN ('active', 'grace') AND s.grace_until > ? AND (s.ends_at IS NULL OR s.ends_at > ?))
+			(SELECT count(*) FROM sessions s WHERE s.exam_id = e.exam_id AND s.locked_at IS NOT NULL AND s.status IN ('active', 'grace') AND s.grace_until > ? AND (s.ends_at IS NULL OR s.ends_at > ?)),
+			(SELECT CASE WHEN count(*) > 0 AND count(w.erased_at) = count(*) THEN max(w.erased_at) END FROM workspace_sessions w WHERE w.exam_id = e.exam_id)
 		FROM exams e JOIN classes c ON c.class_id = e.class_id ORDER BY e.created_at DESC, e.exam_id LIMIT ?`, timestamp(now), timestamp(now), timestamp(now), timestamp(now), limit)
 	if err != nil {
 		return nil, err
@@ -80,8 +81,8 @@ func (t *publishTransaction) ListExams(ctx context.Context, now time.Time, limit
 	for rows.Next() {
 		var exam domain.ExamSummary
 		var created string
-		var opens, closes, tools, ends sql.NullString
-		if err := rows.Scan(&exam.ID, &exam.ClassID, &exam.ClassName, &exam.Title, &exam.ExerciseCount, &exam.Navigation, &exam.DurationSeconds, &exam.GraceSeconds, &exam.MinVolumePercent, &created, &opens, &closes, &tools, &ends, &exam.ExtraGraceSeconds, &exam.ActiveSessions, &exam.TotalSessions, &exam.LockedSessions); err != nil {
+		var opens, closes, tools, ends, erased sql.NullString
+		if err := rows.Scan(&exam.ID, &exam.ClassID, &exam.ClassName, &exam.Title, &exam.ExerciseCount, &exam.Navigation, &exam.DurationSeconds, &exam.GraceSeconds, &exam.MinVolumePercent, &created, &opens, &closes, &tools, &ends, &exam.ExtraGraceSeconds, &exam.ActiveSessions, &exam.TotalSessions, &exam.LockedSessions, &erased); err != nil {
 			return nil, err
 		}
 		if tools.Valid && tools.String != "" {
@@ -94,6 +95,9 @@ func (t *publishTransaction) ListExams(ctx context.Context, now time.Time, limit
 			return nil, err
 		}
 		if err := parseExamTimes(opens, closes, ends, &exam.OpensAt, &exam.ClosesAt, &exam.EndsAt); err != nil {
+			return nil, err
+		}
+		if exam.ErasedAt, err = nullTime(erased); err != nil {
 			return nil, err
 		}
 		exams = append(exams, exam)

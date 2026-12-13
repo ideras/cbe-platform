@@ -5,7 +5,7 @@
   import KeepCopies from './KeepCopies.svelte';
   import Icon from '../../../../shared/theme/Icon.svelte';
   // The two acts that unlock deleting an exam students took: the tick that its work was downloaded, and then the exam's code.
-  let { workspace, saved, code, matches, locked, note, downloaded = $bindable(), typed = $bindable(), onDownload, onBatch } = $props();
+  let { workspace, erased, saved, code, matches, locked, note, downloaded = $bindable(), typed = $bindable(), onDownload, onBatch } = $props();
   let codeField = $state(null);
 
   // Unticking the download takes the typed code back, so the two acts always happen in order; ticking moves on to the field.
@@ -20,7 +20,7 @@
 <div class="step" class:done={downloaded}>
   <span class="num">1</span>
   <div class="body">
-    {#if workspace}<KeepCopies {saved} disabled={locked} {onBatch} onGrades={onDownload} />{/if}
+    {#if workspace}<KeepCopies {saved} disabled={locked} onBatch={erased ? undefined : onBatch} onGrades={onDownload} />{/if}
     <ConfirmTick checked={downloaded} disabled={locked} onchange={downloadedChanged}>{workspace ? 'I have downloaded what I want to keep.' : 'I have downloaded the submissions for this exam.'}</ConfirmTick>
     {#if !workspace}<button type="button" class="link-btn" disabled={locked} onclick={onDownload}><Icon name="download" size={13} />Not yet? Download submissions…</button>{/if}
     {#if note}<p class="note"><Icon name="check" size={13} /><span>{note}</span></p>{/if}

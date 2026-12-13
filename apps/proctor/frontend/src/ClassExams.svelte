@@ -10,8 +10,7 @@
   import WorkspaceImport from './WorkspaceImport.svelte';
   import ImageBuildDialog from './ImageBuildDialog.svelte';
   import DownloadDialog from './DownloadDialog.svelte';
-  import PurgeDialog from './PurgeDialog.svelte';
-  import DeleteExamDialog from './DeleteExamDialog.svelte';
+  import ExamRemovals from './ExamRemovals.svelte';
   import PreviewDialog from './PreviewDialog.svelte';
   import { parseTime } from './dates.js';
   import { monitorExam } from './monitor.js';
@@ -43,17 +42,15 @@
   let modalError = $state('');
   // The exam whose submissions are being downloaded, and the folder of the last download for the Open folder button.
   let downloadExam = $state(null);
-  // The exam whose screenshots are being purged.
-  let purgeExam = $state(null);
-  // The exam being deleted, and what the Download submissions dialog opened from there last wrote, which the delete dialog repeats.
-  let deleteExam = $state(null);
+  // What is being asked to be removed for good, { kind, exam } (see ExamRemovals), and what the Download submissions dialog
+  // opened from the delete dialog last wrote, which that dialog repeats.
+  let removal = $state(null);
   let deleteDownload = $state('');
+  const deleteExam = $derived(removal?.kind === 'delete' ? removal.exam : null);
   let previewEntry = $state(null);
   let lastFolder = $state('');
 
   const exams = $derived((view.catalog?.exams ?? []).filter(exam => exam.class_id === klass.class_id));
-  // The exam being deleted as the server reports it now, or null once it is gone. The dialog keeps the exam it was opened for.
-  const deleting = $derived(deleteExam ? (view.catalog?.exams ?? []).find(exam => exam.exam_id === deleteExam.exam_id) ?? null : null);
   // Publishing replaces whatever is published, which may be an exam of another class.
   const current = $derived((view.catalog?.exams ?? []).find(exam => exam.published));
   // The students working in the exam an open dialog is about to replace or close, as the server reports them now. The dialog keeps the
@@ -214,7 +211,7 @@
   // be, which to retry. The exam list is read again to show the exam as it is now.
   async function purged(result) {
     lastFolder = '';
-    status = `Screenshots of “${purgeExam.title}”: ${result.deleted} deleted. ${result.complete ? 'Complete; this exam accepts no more images.' : `PARTIAL: retry for image IDs ${result.failed_screenshot_ids.join(', ')}.`} Delete downloaded copies, exports and backups separately.`;
+    status = `Screenshots of “${removal.exam.title}”: ${result.deleted} deleted. ${result.complete ? 'Complete; this exam accepts no more images.' : `PARTIAL: retry for image IDs ${result.failed_screenshot_ids.join(', ')}.`} Delete downloaded copies, exports and backups separately.`;
     await onRefresh().catch(() => {});
   }
   // A deletion finished: the status line, which stays after the dialog closes, says what went and what did not. The exam list is
@@ -225,6 +222,12 @@
       status = `Exam “${result.title}” deleted with its ${plural(result.sessions, 'submission')} and ${plural(result.screenshots, 'screenshot')}. Copies you downloaded, exports and backups are not touched.`;
       if (result.files_pending) status += ` ${plural(result.files_pending, 'screenshot file')} could not be removed from the server yet; it keeps trying.`;
     } else status = `Exam “${result.title}” deleted.`;
+    await onRefresh().catch(() => {});
+  }
+  // Student work was erased: the status line says so after the dialog closes, and the card is read again.
+  async function erased(result) {
+    lastFolder = '';
+    status = `Student work of “${removal.exam.title}” erased for ${plural(result.students, 'student')}. The grades are still here.`;
     await onRefresh().catch(() => {});
   }
   function ask(kind, exam = null) {
@@ -286,7 +289,7 @@
         <ExamCard {entry} monitored={entry.exam_id === view.exam_id} {locked} deemphasized={!!examPreview?.valid}
           monitorable={monitorable(entry)} calculator={calculatorText(entry.tools?.calculator)} logins={span(entry)} admission={admission(entry)}
           onMonitor={monitor} onPreview={entry => previewEntry = entry} onPublish={entry => ask('publish', entry)} onUnpublish={entry => ask('unpublish', entry)}
-          onImage={entry => imageExam = entry} onDownload={download} onPurge={entry => purgeExam = entry} onDelete={entry => { deleteDownload = ''; deleteExam = entry; }} />
+          onImage={entry => imageExam = entry} onDownload={download} onPurge={entry => removal = { kind: 'purge', exam: entry }} onDelete={entry => { deleteDownload = ''; removal = { kind: 'delete', exam: entry }; }} onErase={entry => removal = { kind: 'erase', exam: entry }} />
       {/each}</div>
     {/if}
   {/if}
@@ -299,8 +302,8 @@
 {#if modal?.kind === 'publish'}<PublishDialog details={modal} working={workingNow} onClose={() => modal = null} onPublished={published} onFailed={() => onRefresh().catch(() => {})} onMonitor={() => monitorExam(view, modal.entry.exam_id, onSelected)} />
 {:else if modal}<CloseAdmissionDialog details={modal} working={workingNow} busy={modalBusy} error={modalError} onCancel={() => modal = null} onConfirm={confirm} />{/if}
 {#if downloadExam}<DownloadDialog exam={downloadExam} onClose={() => downloadExam = null} onDownloaded={downloaded} />{/if}
-{#if purgeExam}<PurgeDialog exam={purgeExam} onClose={() => purgeExam = null} onPurged={purged} onFailed={() => onRefresh().catch(() => {})} />{/if}
-{#if deleteExam}<DeleteExamDialog exam={deleteExam} live={deleting} className={klass.name} server={view.server} downloadNote={deleteDownload} onDownload={download} onClose={() => deleteExam = null} onDeleted={deleted} onFailed={() => onRefresh().catch(() => {})} />{/if}
+<ExamRemovals bind:removal exams={view.catalog?.exams ?? []} className={klass.name} server={view.server} downloadNote={deleteDownload} onDownload={download}
+  onPurged={purged} onDeleted={deleted} onErased={erased} onChanged={() => onRefresh().catch(() => {})} />
 {#if imageExam}<ImageBuildDialog entry={imageExam} {locked} onClose={() => imageExam = null} onChanged={() => onRefresh().catch(() => {})} />{/if}
 {#if previewEntry}<PreviewDialog entry={previewEntry} onClose={() => previewEntry = null} />{/if}
 
