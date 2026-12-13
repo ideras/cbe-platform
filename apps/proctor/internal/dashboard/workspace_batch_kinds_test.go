@@ -24,8 +24,8 @@ func TestWorkspaceBatchRefusesBeforeTheFolderDialog(t *testing.T) {
 	}{
 		{"an unknown kind", examID, server, "pictures", false, "Invalid workspace download selection."},
 		{"overwritten files", examID, server, "files", true, "Only evaluation reports can be overwritten."},
-		{"another exam", otherExam, server, "reports", false, "Load the workspace exam before starting the download."},
-		{"another server", examID, "http://127.0.0.1:1", "reports-json", false, "Load the workspace exam before starting the download."},
+		{"an exam that is not listed", otherExam, server, "reports", false, "That workspace exam is not on the server's list; nothing was downloaded."},
+		{"another server", examID, "http://127.0.0.1:1", "reports-json", false, "That workspace exam is not on the server's list; nothing was downloaded."},
 	}
 	for _, c := range cases {
 		result, err := s.DownloadWorkspaceBatch(c.exam, c.server, c.kind, c.overwrite)
@@ -36,7 +36,7 @@ func TestWorkspaceBatchRefusesBeforeTheFolderDialog(t *testing.T) {
 	s.mu.Lock()
 	s.view.Workspace = nil
 	s.mu.Unlock()
-	if _, err := s.DownloadWorkspaceBatch(examID, server, "reports", false); err == nil || err.Error() != "Load the workspace exam before starting the download." {
+	if _, err := s.DownloadWorkspaceBatch(examID, server, "reports", false); err == nil || err.Error() != "That workspace exam is not on the server's list; nothing was downloaded." {
 		t.Errorf("a question exam: %v", err)
 	}
 	s.mu.Lock()
@@ -44,6 +44,26 @@ func TestWorkspaceBatchRefusesBeforeTheFolderDialog(t *testing.T) {
 	s.mu.Unlock()
 	if picked != 0 || running {
 		t.Fatalf("folder dialogs = %d, running = %t", picked, running)
+	}
+}
+
+// The delete dialog downloads from the exam list, with nothing monitored.
+func TestWorkspaceBatchTakesAListedWorkspaceExamThatIsNotMonitored(t *testing.T) {
+	picked := 0
+	s, _ := batchTestService(t, func(w http.ResponseWriter, req *http.Request) {
+		t.Errorf("unexpected request %s", req.URL)
+		http.NotFound(w, req)
+	}, func(FolderDialog) (string, error) { picked++; return "", nil })
+	s.mu.Lock()
+	s.view.ExamID, s.view.Workspace, s.view.Loaded = "", nil, false
+	s.view.Catalog.Exams = []ExamEntry{{ID: examID, Kind: "workspace"}, {ID: otherExam}}
+	s.mu.Unlock()
+	result, err := s.DownloadWorkspaceBatch(examID, s.view.Server, "files", false)
+	if err != nil || !result.Cancelled || picked != 1 {
+		t.Fatalf("a listed workspace exam: %+v, %v (folder dialogs %d)", result, err, picked)
+	}
+	if _, err := s.DownloadWorkspaceBatch(otherExam, s.view.Server, "files", false); err == nil || picked != 1 {
+		t.Fatalf("a listed question exam: %v (folder dialogs %d)", err, picked)
 	}
 }
 

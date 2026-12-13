@@ -394,3 +394,40 @@ test('in a short window the header and buttons stay in view while the rest scrol
   }
   await expect(codeField(dialog)).toBeInViewport();
 });
+
+test.describe('a workspace exam students took', () => {
+  async function openWorkspace(page) {
+    const exams = await connect(page, `window.ProctorHarness.workspaceExam('${PRACTICE}', { state: 'ready', ready: true })`);
+    await examCard(exams, 'Practice exam').getByRole('button', { name: 'Delete exam Practice exam…' }).click();
+    return dialogOf(page);
+  }
+
+  test('offers the files, the reports and the grades, and says the files go with it', async ({ page }) => {
+    const dialog = await openWorkspace(page);
+    await expect(dialog.getByRole('listitem').first()).toContainText('every student’s files, saved history, terminal recordings, grades');
+    await expect(dialog.getByRole('button', { name: 'Not yet? Download submissions…' })).toHaveCount(0);
+    await expect(dialog).toContainText('latest submission only');
+
+    await page.evaluate(() => window.ProctorHarness.workspaceBatch({ cancelled: false, folder: '/home/proctor/lab', written: 13, skipped: 1, failed: 0, issues: [] }));
+    await dialog.getByRole('button', { name: 'Student files…' }).click();
+    const download = page.getByRole('dialog', { name: 'Download all student files' });
+    await download.getByRole('button', { name: 'Choose folder…' }).click();
+    await download.getByRole('button', { name: 'Done' }).click();
+    await expect(dialog).toContainText('Student files: 13 written, 1 skipped in /home/proctor/lab');
+    expect((await calls(page)).workspace).toContainEqual(expect.objectContaining({ call: 'DownloadWorkspaceBatch', examId: PRACTICE, kind: 'files' }));
+
+    await dialog.getByRole('button', { name: 'Evaluation reports…' }).click();
+    await page.getByRole('dialog', { name: 'Download all evaluation reports' }).getByRole('button', { name: 'Cancel' }).click();
+    await expect(dialog).not.toContainText('Evaluation reports:');
+
+    await dialog.getByRole('button', { name: 'Grades (CSV)…' }).click();
+    await expect(dialog).toContainText('Grades of “Practice exam” saved to');
+
+    // Downloading is not the tick: the proctor still says they kept what they want, and types the code.
+    await expect(deleteButton(dialog)).toBeDisabled();
+    await dialog.getByText('I have downloaded what I want to keep.').click();
+    await codeField(dialog).fill(PRACTICE_CODE);
+    await expect(deleteButton(dialog)).toBeEnabled();
+  });
+});
+

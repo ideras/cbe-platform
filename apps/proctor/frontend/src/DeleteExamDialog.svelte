@@ -1,9 +1,11 @@
 <script>
-  import { onMount, tick, untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import * as api from '$proctor-api';
   import Modal from './Modal.svelte';
   import ConfirmTick from './ConfirmTick.svelte';
-  import ExamCodeField, { codeMatches } from './ExamCodeField.svelte';
+  import { codeMatches } from './ExamCodeField.svelte';
+  import DeleteSteps from './DeleteSteps.svelte';
+  import WorkspaceDownloadDialog from './WorkspaceDownloadDialog.svelte';
   import Icon from '../../../../shared/theme/Icon.svelte';
   // Deleting one exam. It cannot be undone, so the dialog says exactly what goes and what stays, and unlocks its button only
   // after deliberate acts that fit what is lost. An exam nobody took asks for one tick. An exam students took also deletes their
@@ -12,11 +14,13 @@
   // focus, a click on the backdrop nudges the dialog instead of dismissing it, and while the server works nothing can be closed.
   // The dialog stays open after the deletion with what happened, so the result and the reminder about copies are never lost to an
   // automatic close.
+  // A workspace exam's download from the exam list is only its grade sheet, so for one the gate offers the students' files and reports too.
   //
   // `exam` is the exam the dialog was opened for; `live` is the same exam as the dashboard last heard it, or null once it is gone.
   // Only the submission count follows `live`: the proctor confirms the number of submissions they are shown, so a change in it
   // takes the ticks back, and the server refuses a deletion whose number is not the exam's.
-  let { exam, live = null, className = '', downloadNote = '', onDownload, onClose, onDeleted, onFailed } = $props();
+  let { exam, live = null, className = '', server = '', downloadNote = '', onDownload, onClose, onDeleted, onFailed } = $props();
+  const workspace = $derived(exam.kind === 'workspace');
   const code = $derived(exam.exam_id.slice(0, 8));
   const rest = $derived(exam.exam_id.slice(8));
 
@@ -31,7 +35,9 @@
   let result = $state(null);
   let problem = $state('');
   let keep = $state(null);
-  let codeField = $state(null);
+  // The download of a workspace exam's files or reports that is open, and what each one wrote.
+  let batch = $state.raw(null);
+  let saved = $state({});
 
   const busy = $derived(stage === 'deleting');
   const done = $derived(stage === 'done');
@@ -50,14 +56,8 @@
     count = now;
     downloaded = acknowledged = false;
     typed = '';
+    saved = {};
   });
-  // Unticking the download takes the typed code back, so the two acts always happen in order; ticking moves on to the field.
-  async function downloadedChanged(event) {
-    downloaded = event.currentTarget.checked;
-    if (!downloaded) { typed = ''; return; }
-    await tick();
-    codeField?.focus();
-  }
   async function remove() {
     if (!unlocked) return;
     problem = '';
@@ -112,7 +112,7 @@
               <span class="mark"><Icon name="close" size={13} /></span>
               <div>
                 <div class="h">Deleted forever</div>
-                <div class="s">The exam, every student's answers, events and screenshots.</div>
+                <div class="s">{workspace ? 'The exam, every student’s files, saved history, terminal recordings, grades, events and screenshots.' : "The exam, every student's answers, events and screenshots."}</div>
               </div>
               <div class="n">{count.toLocaleString()}<small>{count === 1 ? 'submission' : 'submissions'}</small></div>
             </li>
@@ -158,20 +158,9 @@
         {#if taken}
           <div class="gate">
             <div class="gate-title">Before you continue</div>
-            <div class="step" class:done={downloaded}>
-              <span class="num">1</span>
-              <div class="body">
-                <ConfirmTick checked={downloaded} disabled={stage !== 'form'} onchange={downloadedChanged}>I have downloaded the submissions for this exam.</ConfirmTick>
-                <button type="button" class="link-btn" disabled={stage !== 'form'} onclick={() => onDownload?.(exam)}><Icon name="download" size={13} />Not yet? Download submissions…</button>
-                {#if downloadNote}<p class="note"><Icon name="check" size={13} /><span>{downloadNote}</span></p>{/if}
-              </div>
-            </div>
-            <div class="step" class:locked={!downloaded} class:done={matches}>
-              <span class="num">2</span>
-              <div class="body">
-                <ExamCodeField bind:this={codeField} bind:value={typed} {code} id="delete-code" disabled={!downloaded || stage !== 'form'} />
-              </div>
-            </div>
+            <DeleteSteps {workspace} {saved} {code} {matches} locked={stage !== 'form'} note={downloadNote}
+              bind:downloaded bind:typed onDownload={() => onDownload?.(exam)}
+              onBatch={kind => batch = { kind, examId: exam.exam_id, server, title: `${exam.title} · ${className}` }} />
           </div>
         {:else}
           <div class="gate">
@@ -203,6 +192,7 @@
     </div>
   </form>
 </Modal>
+{#if batch}<WorkspaceDownloadDialog {batch} onClose={() => batch = null} onDownloaded={(kind, value) => saved[kind] = value} />{/if}
 <style>
   p { margin: 0; overflow-wrap: anywhere; }
   h3 { margin: 0; }
@@ -240,16 +230,6 @@
   /* The gate: one tick for an exam nobody took; for one students took, the download and then the code. */
   .gate { display: flex; flex-direction: column; gap: .8rem; padding: .85rem; border: 1px dashed var(--alert-border); border-radius: 12px; background: var(--bg-primary); }
   .gate-title { color: var(--alert-text); font-size: .72rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
-  .step { display: flex; align-items: flex-start; gap: .6rem; }
-  .num { display: grid; place-items: center; flex: none; width: 22px; height: 22px; margin-top: .05rem; border-radius: 50%; background: var(--bg-secondary); color: var(--text-main); font-size: .72rem; font-weight: 700; transition: background-color .15s, color .15s; }
-  .step.done .num { background: var(--alert-strong); color: var(--paper); }
-  .step.locked { opacity: .55; }
-  .body { display: flex; flex: 1; flex-direction: column; gap: .4rem; min-width: 0; }
-  .link-btn { display: inline-flex; align-items: center; gap: .35rem; width: fit-content; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 4px; background: var(--transparent); box-shadow: none; color: var(--action-hover); font-size: .8rem; font-weight: 600; }
-  .link-btn:hover:not(:disabled) { background: var(--transparent); color: var(--action-primary); text-decoration: underline; }
-  .link-btn:disabled { background: var(--transparent); color: var(--muted-dot); }
-  .note { display: flex; align-items: flex-start; gap: .35rem; color: var(--ok-text); font-size: .8rem; }
-  .note :global(svg) { margin-top: .15rem; }
 
   /* Work in flight. The server reports no count, so the bar only shows that it is working. */
   .running { display: flex; flex-direction: column; gap: .4rem; }

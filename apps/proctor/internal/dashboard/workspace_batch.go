@@ -148,7 +148,8 @@ type workspaceBatch struct {
 }
 
 // startWorkspaceBatch captures the exam and the connection of a batch and marks it running. It refuses while another batch
-// runs, or when the exam is not the workspace exam loaded from that server. previous is the folder of the last download, for
+// runs, or when the exam is neither the workspace exam being monitored nor a workspace exam of that server's list (the delete
+// dialog downloads from there, with nothing monitored). previous is the folder of the last download, for
 // the folder dialog.
 func (s *Service) startWorkspaceBatch(examID, server, kind string, overwrite bool) (batch *workspaceBatch, previous string, err error) {
 	s.mu.Lock()
@@ -156,21 +157,30 @@ func (s *Service) startWorkspaceBatch(examID, server, kind string, overwrite boo
 	if s.workspaceBatchRunning {
 		return nil, "", errors.New("A workspace download is already running.")
 	}
-	if !validID(examID) || s.stopped || !s.view.Connected || !s.view.Loaded || s.view.Workspace == nil || s.view.ExamID != examID || s.view.Server != server {
-		return nil, "", errors.New("Load the workspace exam before starting the download.")
+	exam, listed := s.catalogExam(examID)
+	monitored := s.view.Loaded && s.view.Workspace != nil && s.view.ExamID == examID
+	if !validID(examID) || s.stopped || !s.view.Connected || s.view.Server != server || !monitored && (!listed || exam.Kind != "workspace") {
+		return nil, "", errors.New("That workspace exam is not on the server's list; nothing was downloaded.")
 	}
 	artifacts := *s.client
 	artifacts.Timeout = max(artifacts.Timeout, 5*time.Minute)
-	batch = &workspaceBatch{s: s, ctx: s.connection, base: s.view.Server, token: s.token, link: s.link, exam: ExamEntry{ID: examID}, kind: kind, overwrite: overwrite, artifacts: &artifacts}
-	for _, entry := range s.view.Catalog.Exams {
-		if entry.ID == examID {
-			batch.exam = entry
-			break
-		}
+	if !listed {
+		exam = ExamEntry{ID: examID}
 	}
+	batch = &workspaceBatch{s: s, ctx: s.connection, base: s.view.Server, token: s.token, link: s.link, exam: exam, kind: kind, overwrite: overwrite, artifacts: &artifacts}
 	s.workspaceBatchRunning = true
 	s.workspaceBatchProgress = WorkspaceBatchProgress{}
 	return batch, s.downloadParent, nil
+}
+
+// catalogExam is an exam as the server's list has it. The caller holds s.mu.
+func (s *Service) catalogExam(id string) (ExamEntry, bool) {
+	for _, entry := range s.view.Catalog.Exams {
+		if entry.ID == id {
+			return entry, true
+		}
+	}
+	return ExamEntry{}, false
 }
 
 // openBatchFolder opens the chosen folder so that the batch writes only inside it. It refuses a symbolic link, and a folder

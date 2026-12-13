@@ -300,7 +300,7 @@
 {:else if modal}<CloseAdmissionDialog details={modal} working={workingNow} busy={modalBusy} error={modalError} onCancel={() => modal = null} onConfirm={confirm} />{/if}
 {#if downloadExam}<DownloadDialog exam={downloadExam} onClose={() => downloadExam = null} onDownloaded={downloaded} />{/if}
 {#if purgeExam}<PurgeDialog exam={purgeExam} onClose={() => purgeExam = null} onPurged={purged} onFailed={() => onRefresh().catch(() => {})} />{/if}
-{#if deleteExam}<DeleteExamDialog exam={deleteExam} live={deleting} className={klass.name} downloadNote={deleteDownload} onDownload={download} onClose={() => deleteExam = null} onDeleted={deleted} onFailed={() => onRefresh().catch(() => {})} />{/if}
+{#if deleteExam}<DeleteExamDialog exam={deleteExam} live={deleting} className={klass.name} server={view.server} downloadNote={deleteDownload} onDownload={download} onClose={() => deleteExam = null} onDeleted={deleted} onFailed={() => onRefresh().catch(() => {})} />{/if}
 {#if imageExam}<ImageBuildDialog entry={imageExam} {locked} onClose={() => imageExam = null} onChanged={() => onRefresh().catch(() => {})} />{/if}
 {#if previewEntry}<PreviewDialog entry={previewEntry} onClose={() => previewEntry = null} />{/if}
 
