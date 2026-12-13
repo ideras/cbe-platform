@@ -90,6 +90,7 @@ func workspaceRoutes(mux, admin *http.ServeMux, sessions SessionAPI, logger *slo
 	mux.Handle("GET /workspace", StudentAuth(sessions, logger, workspaceViewHandler(workspace, logger)))
 	mux.Handle("GET /workspace/ws", StudentAuth(sessions, logger, workspaceSocketHandler(workspace, logger)))
 	admin.Handle("POST /admin/class/{id}/workspace-exam", importWorkspaceHandler(workspace, logger))
+	admin.Handle("GET /admin/workspace/room", workspaceRoomHandler(workspace, logger))
 	admin.Handle("GET /admin/workspace/session/{id}", workspaceAdminHandler(workspace, logger))
 	admin.Handle("GET /admin/workspace/snapshot/{id}/tar", workspaceSnapshotHandler(workspace, logger))
 	admin.Handle("GET /admin/workspace/exam/{id}/roster", workspaceRosterHandler(workspace, logger))

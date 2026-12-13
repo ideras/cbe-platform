@@ -1,9 +1,12 @@
 <script>
   import Icon from '../../../../shared/theme/Icon.svelte';
+  import RoomCard from './RoomCard.svelte';
+  import { roomShown } from './room.js';
   // The navigation rail. Server connection and Close always work; Classes needs a connection and is really disabled (not just
   // dimmed) while there is none. Exams are reached through the class they belong to. `connection` is idle | connecting |
-  // connected | lost | failed. `version` is the dashboard's release, under the connection status.
-  let { section, connection, host = '', version = '', onSelect, onConnection, onQuit } = $props();
+  // connected | lost | failed. `version` is the dashboard's release, under the connection status. `room` is the room for workspaces,
+  // shown above the connection status when the server tells of it.
+  let { section, connection, host = '', version = '', room = null, onRoom, onSelect, onConnection, onQuit } = $props();
   const connected = $derived(connection === 'connected' || connection === 'lost');
   const status = $derived({
     idle: ['Not connected', 'Open Server connection to begin.'],
@@ -27,6 +30,7 @@
     <button type="button" class="item" onclick={onQuit}><Icon name="power" size={26} /><span class="label">Close</span></button>
   </nav>
   <div class="foot">
+    {#if roomShown(room)}<RoomCard {room} onOpen={onRoom} />{/if}
     <div class="status" role="group" aria-live="polite" aria-label="Connection status">
       <span class="dot {connection}" aria-hidden="true"></span>
       <div><strong>{status[0]}</strong>{#if status[1]}<small>{status[1]}</small>{/if}</div>

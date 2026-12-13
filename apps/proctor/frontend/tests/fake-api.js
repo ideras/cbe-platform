@@ -768,6 +768,11 @@ export async function ImportWorkspaceExam(classId, selectionId, pin) {
   imageDetail[id] = { builds: [] };
   return { exam_id: id };
 }
+// The room for workspaces (SLOT-5). A server that does not tell of it is the default, so that the dashboard shows no card.
+let room = { supported: false, uses: [] };
+export async function WorkspaceRoom() {
+  return structuredClone(room);
+}
 export async function ExamImage(id, withLog, logFrom) {
   calls.workspaceImport.reads.push({ id, withLog, logFrom });
   if (imageReadFails) throw new Error(imageReadFails);
@@ -794,6 +799,7 @@ Object.assign(window.ProctorHarness, {
   importWorkspaceFails(message) { importWorkspaceFails = message; },
   buildFails(message) { buildFailure = message; },
   imageReadFails(message) { imageReadFails = message; },
+  workspaceRoom(value) { room = value; },
   // Makes an exam a workspace exam with an image in a state, and the builds it has (newest first, with their logs).
   workspaceExam(id, { state = 'not_built', ready = false, todos = 2, builds = [], image = 'cbe/cpp20', own_base = false } = {}) {
     const entry = examById(id);

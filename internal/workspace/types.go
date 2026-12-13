@@ -296,6 +296,12 @@ type Repository interface {
 	// Roster lists the students of a workspace exam, the ones who have logged in.
 	Roster(ctx context.Context, examID string) ([]RosterRow, error)
 
+	// What the room for workspaces is counted from (see Service.Room): whose each container is, the published exam when it is a
+	// workspace exam, and the students of an exam's class.
+	ContainerOwners(ctx context.Context) (map[string]ContainerOwner, error)
+	PublishedWorkspaceExam(ctx context.Context) (string, error)
+	ExamSeats(ctx context.Context, examID string) (ExamSeats, error)
+
 	// What deleted exams left outside the database (see CleanDeleted). Deleting an exam lists its sessions and the stored files it used;
 	// each Forget takes what was removed off the list.
 	DeletedSessions(ctx context.Context) ([]string, error)

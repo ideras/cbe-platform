@@ -18,6 +18,20 @@ it). **Preview** is off for a workspace exam (it has no question fields), and **
 Containerfile's warnings, and the log of the latest build or of any earlier one (a list of the exam's builds). While a build goes the dialog reads it every second, **asking only for the log from where the last look ended**, and shows it as it grows with the build's step
 (*Step 4 of 9*, the command, a bar), when it last printed anything, and a *Follow the end of the log* box. A build that is waiting says it is waiting its turn.
 
+## Room for workspaces (SLOT-5)
+
+The server keeps a share of its memory for students' containers, and a workspace that does not fit is not started: the student sees *The workspace cannot be prepared*. The dashboard shows that room
+before it runs out.
+
+- **The sidebar's card** says how many more workspaces can start. It turns yellow when the published exam's class has more students without a workspace than there is room for, orange when none can start, and
+  says *Room unknown* when the server cannot ask its runner. It is not shown for a server that keeps no budget or does not tell of it.
+- **Clicking the card** shows the figures and what holds the memory: each exam's working, failed and finishing containers, and those **left over** from deleted exams, which `sudo cbe-portalctl container prune`
+  on the server removes ([deployment-linux.md](../deployment-linux.md)). Finished students' containers hold none.
+- **Publishing a workspace exam** says whether its class fits, and warns when it does not. It only warns: not every student may come.
+
+The number is the free memory divided by what one workspace of the exam may use (the published workspace exam's, or 1 GB when none is published). It counts every student of the class who has no container yet and
+has not finished, absent ones too.
+
 ## The monitoring table
 
 On a workspace exam the table has one more column, **Workspace**, headed "TODO is self-reported". Per student:
@@ -86,6 +100,7 @@ All need the admin token. `{id}` is a session, snapshot, submission or terminal 
 | Route | Answers |
 |-------|---------|
 | `GET /admin/workspace/exam/{exam}/roster` | the table's column; 404 for a question exam |
+| `GET /admin/workspace/room[?exam={exam}]` | the room for workspaces (SLOT-5): the budget and what is counted against it, how many more fit, the exam they are counted for and how many of its class still need one, and what holds memory. `known: false` with a `problem` when the runner cannot be asked; 404 for an `exam` that is not a workspace exam |
 | `GET /admin/workspace/exam/{exam}/grades.csv` | **the grade sheet** (Phase 8): a CSV, UTF-8 with a byte order mark and CR LF line ends, a line for every student of the class (`grading.md`, "The grade sheet"); 404 for a question exam |
 | `POST /admin/class/{class}/workspace-exam` (multipart: `document`, `starter`, and `grading`, `image` when the package has them) | import a package (the proctor application sends it); 400 lists every problem, and the PIN is in the document |
 | `GET /admin/exams` | the exam list; a workspace exam carries `kind: "workspace"`, `todos` and `image` (its state, from the database alone: it does not ask the runner), and a question exam none of the three |
