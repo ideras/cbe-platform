@@ -96,3 +96,91 @@ test('publishing a workspace exam that fits says so, and a question exam says no
   await examCard(exams, 'Practice exam').getByRole('button', { name: /^Publish/ }).click();
   await expect(publish).toContainText('Room for this class: up to 14 workspaces needed, 40 can start.');
 });
+
+// Removing unused containers (SLOT-6).
+const item = (n, kind, extra = {}) => ({ session: `9999999${n}-9999-4999-8999-999999999999`, kind, exam_title: 'Parser lab', account_number: `1202100${n}`, student: `Student ${n}`, memory_mb: 1024, ...extra });
+const unused = [
+  item(1, 'leftover', { exam_title: '', account_number: '', student: '' }), item(2, 'unstarted'), item(3, 'worked'), item(4, 'worked'),
+  item(5, 'retryable', { exam_title: 'Practice exam' }),
+];
+const removing = () => room({ failed: share(4), leftover: share(1), committed_mb: 33 * 1024, free: 11, unused });
+const confirming = page => page.getByRole('dialog', { name: 'Remove unused containers' });
+const review = async page => {
+  await card(page).click();
+  await dialog(page).getByRole('button', { name: 'Remove…' }).click();
+  return confirming(page);
+};
+const tick = open => open.locator('label.confirm').click();
+
+test('the confirmation lists what goes and what stays, and needs its tick', async ({ page }) => {
+  await start(page, removing());
+  await card(page).click();
+  await expect(dialog(page)).toContainText('4 containers can be removed');
+  await expect(dialog(page)).toContainText('That frees 4 GB.');
+  await expect(dialog(page)).not.toContainText('cbe-portalctl');
+  await dialog(page).getByRole('button', { name: 'Remove…' }).click();
+  const open = confirming(page);
+  await expect(open).toContainText('Room for 11 more');
+  await expect(open).toContainText('Room for 15 more');
+  const rows = open.getByRole('list', { name: 'What happens' }).getByRole('listitem');
+  await expect(rows).toHaveCount(4);
+  await expect(rows.nth(1)).toContainText('12021002 Student 2');
+  await expect(rows.nth(2)).toContainText('saves their files as the final submission');
+  await expect(rows.nth(3)).toContainText('28 working, and 1 failed in Practice exam whose student can still try again.');
+  const go = open.getByRole('button', { name: 'Remove 4 containers' });
+  await expect(go).toBeDisabled();
+  await expect(open.getByRole('checkbox')).toBeFocused();
+  await tick(open);
+  await expect(go).toBeEnabled();
+  // The list changes under the tick: it has to be given again.
+  await give(page, room({ failed: share(4), leftover: share(1), committed_mb: 33 * 1024, free: 11, unused: unused.slice(1) }));
+  await expect(open.getByRole('button', { name: 'Remove 3 containers' })).toBeDisabled({ timeout: 10000 });
+  await expect(open.getByRole('checkbox')).not.toBeChecked();
+  await open.getByRole('button', { name: 'Back' }).click();
+  await expect(dialog(page)).toContainText('3 containers can be removed');
+});
+
+test('removing shows progress, cannot be closed, and then says what was done', async ({ page }) => {
+  await start(page, removing());
+  await page.evaluate(() => window.ProctorHarness.removals({}, 700));
+  const open = await review(page);
+  await tick(open);
+  await open.getByRole('button', { name: 'Remove 4 containers' }).click();
+  await expect(open).toContainText('Removing containers…');
+  await expect(open).toContainText('/ 4');
+  await expect(open.locator('header').getByRole('button', { name: 'Close' })).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(open).toBeVisible();
+  await expect(open).toContainText('4 containers removed', { timeout: 10000 });
+  await expect(open).toContainText('Room for 15 more.');
+  await expect(open).toContainText('2final submissions saved');
+  await expect(open).toContainText('29kept');
+  await expect(open.locator('footer').getByRole('button', { name: 'Close' })).toBeFocused();
+  expect(await page.evaluate(() => window.ProctorHarness.removalsAsked())).toEqual(unused.slice(0, 4).map(c => c.session));
+  await open.getByRole('button', { name: 'Show what is using it' }).click();
+  await expect(dialog(page)).toContainText('29containers holding memory');
+  await expect(dialog(page).getByRole('button', { name: 'Remove…' })).toHaveCount(0);
+});
+
+test('a container the server keeps is named with the command, and a server that goes away is told of', async ({ page }) => {
+  await start(page, removing());
+  await page.evaluate(([kept, away]) => window.ProctorHarness.removals({ [kept]: { reason: 'The server could not copy its files.' }, [away]: { fail: 'The server is not answering.' } }),
+    [unused[2].session, unused[3].session]);
+  const open = await review(page);
+  await tick(open);
+  await open.getByRole('button', { name: 'Remove 4 containers' }).click();
+  await expect(open).toContainText('2 containers removed');
+  await expect(open).toContainText('1 container was kept.');
+  await expect(open).toContainText('12021003 Student 3 · Parser lab: The server could not copy its files.');
+  await expect(open).toContainText(`sudo cbe-portalctl container remove ${unused[2].session}`);
+  await expect(open.getByRole('alert')).toContainText('1 container not tried: The server is not answering.');
+});
+
+test('the removal dialog fits a narrow window', async ({ page }) => {
+  await start(page, removing());
+  await page.setViewportSize({ width: 390, height: 700 });
+  const open = await review(page);
+  await tick(open);
+  await expect(open.getByRole('button', { name: 'Remove 4 containers' })).toBeInViewport();
+  expect(await open.locator('.body').evaluate(body => body.scrollWidth <= body.clientWidth)).toBe(true);
+});

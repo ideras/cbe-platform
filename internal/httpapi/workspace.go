@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"exam-platform/internal/domain"
+	"exam-platform/internal/runner"
 	"exam-platform/internal/workspace"
 )
 
@@ -27,6 +28,7 @@ type WorkspaceAPI interface {
 	SnapshotTar(ctx context.Context, id int64, w io.Writer) error
 	Roster(ctx context.Context, examID string) ([]workspace.RosterEntry, error)
 	Room(ctx context.Context, examID string) (workspace.Room, error)
+	RemoveUnused(ctx context.Context, session string) (workspace.Removal, error)
 	SnapshotTree(ctx context.Context, id int64) ([]workspace.TreeEntry, error)
 	SnapshotFile(ctx context.Context, id int64, path string) (workspace.FileContent, error)
 	SubmissionTree(ctx context.Context, id int64) ([]workspace.TreeEntry, error)
@@ -229,6 +231,24 @@ func workspaceRoomHandler(api WorkspaceAPI, logger *slog.Logger) http.HandlerFun
 		}
 		room, err := api.Room(r.Context(), query.Get("exam"))
 		workspaceAnswer(w, logger, "room", room, err)
+	}
+}
+
+// workspaceRemoveHandler removes one failed or left over container: {"session": ID}. The answer says whether it was removed or kept.
+func workspaceRemoveHandler(api WorkspaceAPI, logger *slog.Logger) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		input, ok := decodeBody[struct {
+			Session string `json:"session"`
+		}](w, r, 1<<10)
+		if !ok {
+			return
+		}
+		if !runner.ValidID(input.Session) {
+			writeError(w, http.StatusBadRequest, "session must be an ID")
+			return
+		}
+		removal, err := api.RemoveUnused(r.Context(), input.Session)
+		workspaceAnswer(w, logger, "remove an unused container", removal, err)
 	}
 }
 

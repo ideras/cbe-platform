@@ -86,6 +86,8 @@ type Runner struct {
 	// BudgetMB is the memory budget List tells of (0: there is none), and FailList makes List fail.
 	BudgetMB int
 	FailList error
+	// FailRemove makes Remove fail.
+	FailRemove error
 }
 
 type session struct {
@@ -379,6 +381,9 @@ func (r *Runner) Remove(_ context.Context, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.note("remove", id)
+	if r.FailRemove != nil {
+		return r.FailRemove
+	}
 	if s := r.sessions[id]; s != nil {
 		r.stopAgent(s)
 		os.RemoveAll(filepath.Dir(s.work))

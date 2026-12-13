@@ -4,7 +4,11 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"time"
 )
+
+// removalWait is how long the server has to answer a removal: it may copy a student's files first.
+const removalWait = 150 * time.Second
 
 // WorkspaceRoom is how much of the memory the server keeps for students' containers is in use, by what, and how many more
 // workspaces fit. Supported is false for a server that does not say (an older release, or one without workspace exams).
@@ -23,6 +27,26 @@ type WorkspaceRoom struct {
 	Finished    RoomShare          `json:"finished"`
 	Leftover    RoomShare          `json:"leftover"`
 	Uses        []RoomUse          `json:"uses"`
+	// Unused is empty for a server that does not remove containers from here.
+	Unused []UnusedContainer `json:"unused"`
+}
+
+// UnusedContainer is a failed or left over container that holds memory. Kind is "leftover", "unstarted" (failed before the student got
+// in), "worked" (failed after: its files are saved before it goes) or "retryable" (the student can still try again: it stays).
+type UnusedContainer struct {
+	Session   string `json:"session"`
+	Kind      string `json:"kind"`
+	ExamTitle string `json:"exam_title"`
+	Account   string `json:"account_number"`
+	Student   string `json:"student"`
+	MemoryMB  int    `json:"memory_mb"`
+}
+
+// WorkspaceRemoval is what became of a container: Outcome is "removed", "saved" (removed after its files were saved) or "kept", and
+// Reason says why it was kept.
+type WorkspaceRemoval struct {
+	Outcome string `json:"outcome"`
+	Reason  string `json:"reason"`
 }
 
 // WorkspaceRoomExam is the exam the room is counted for, and how many students of its class may still want a workspace.
@@ -65,8 +89,55 @@ func validRoom(room *WorkspaceRoom) bool {
 			return false
 		}
 	}
+	if len(room.Unused) > 10000 {
+		return false
+	}
+	for _, unused := range room.Unused {
+		if !validUnused(unused) {
+			return false
+		}
+	}
 	exam := room.Exam
 	return exam == nil || validID(exam.ExamID) && len(exam.Title) <= 1024 && len(exam.ClassName) <= 1024 && exam.Needed >= 0
+}
+
+func validUnused(c UnusedContainer) bool {
+	switch c.Kind {
+	case "leftover", "unstarted", "worked", "retryable":
+	default:
+		return false
+	}
+	return validID(c.Session) && c.MemoryMB >= 0 && len(c.ExamTitle) <= 1024 && len(c.Account) <= 64 && len(c.Student) <= 1024
+}
+
+// RemoveWorkspaceContainer removes one failed or left over container. The server asks its own rule again, so one that a student may
+// still use is kept and said to be.
+func (s *Service) RemoveWorkspaceContainer(session string) (WorkspaceRemoval, error) {
+	ctx, base, token, link, err := s.linkState()
+	if err != nil {
+		return WorkspaceRemoval{}, err
+	}
+	if !validID(session) {
+		return WorkspaceRemoval{}, errors.New("Choose a container.")
+	}
+	patient := *s.client
+	patient.Timeout = max(patient.Timeout, removalWait)
+	var removal WorkspaceRemoval
+	if err := getJSON(ctx, &patient, base, token, http.MethodPost, "/admin/workspace/room/remove", map[string]string{"session": session}, &removal); err != nil {
+		return WorkspaceRemoval{}, err
+	}
+	if err := s.stillLinked(link); err != nil {
+		return WorkspaceRemoval{}, err
+	}
+	switch removal.Outcome {
+	case "removed", "saved", "kept":
+	default:
+		return WorkspaceRemoval{}, errors.New("Invalid workspace removal response.")
+	}
+	if len(removal.Reason) > 1024 {
+		return WorkspaceRemoval{}, errors.New("Invalid workspace removal response.")
+	}
+	return removal, nil
 }
 
 // WorkspaceRoom reads the room for workspaces, for the exam named or, with "", for the published one. The server asks its runner to
@@ -86,7 +157,7 @@ func (s *Service) WorkspaceRoom(examID string) (WorkspaceRoom, error) {
 	var room WorkspaceRoom
 	err = getJSON(ctx, s.client, base, token, http.MethodGet, path, nil, &room)
 	if errors.Is(err, errMissing) {
-		return WorkspaceRoom{Uses: []RoomUse{}}, s.stillLinked(link)
+		return WorkspaceRoom{Uses: []RoomUse{}, Unused: []UnusedContainer{}}, s.stillLinked(link)
 	}
 	if err != nil {
 		return WorkspaceRoom{}, err
@@ -100,6 +171,9 @@ func (s *Service) WorkspaceRoom(examID string) (WorkspaceRoom, error) {
 	room.Supported = true
 	if room.Uses == nil {
 		room.Uses = []RoomUse{}
+	}
+	if room.Unused == nil {
+		room.Unused = []UnusedContainer{}
 	}
 	return room, nil
 }

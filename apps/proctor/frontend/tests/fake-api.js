@@ -773,6 +773,22 @@ let room = { supported: false, uses: [] };
 export async function WorkspaceRoom() {
   return structuredClone(room);
 }
+// A removal takes the container out of the room's list and counts, as the server's next answer would.
+let removal = { outcomes: {}, delay: 0, asked: [] };
+export async function RemoveWorkspaceContainer(session) {
+  removal.asked.push(session);
+  if (removal.delay) await new Promise(resolve => setTimeout(resolve, removal.delay));
+  const gone = room.unused.find(item => item.session === session);
+  const outcome = removal.outcomes[session] ?? (gone?.kind === 'worked' ? 'saved' : 'removed');
+  if (outcome instanceof Object && outcome.fail) throw new Error(outcome.fail);
+  if (outcome instanceof Object) return { outcome: 'kept', reason: outcome.reason };
+  if (gone) {
+    const share = gone.kind === 'leftover' ? room.leftover : room.failed;
+    share.containers--; share.memory_mb -= gone.memory_mb;
+    room = { ...room, committed_mb: room.committed_mb - gone.memory_mb, free: room.free + gone.memory_mb / room.memory_mb, unused: room.unused.filter(item => item !== gone) };
+  }
+  return { outcome, reason: '' };
+}
 export async function ExamImage(id, withLog, logFrom) {
   calls.workspaceImport.reads.push({ id, withLog, logFrom });
   if (imageReadFails) throw new Error(imageReadFails);
@@ -800,6 +816,9 @@ Object.assign(window.ProctorHarness, {
   buildFails(message) { buildFailure = message; },
   imageReadFails(message) { imageReadFails = message; },
   workspaceRoom(value) { room = value; },
+  // How removals go: by session, the outcome the server answers ('removed' unless said), an Error it fails with, or a delay.
+  removals(outcomes = {}, delay = 0) { removal = { outcomes, delay, asked: [] }; },
+  removalsAsked() { return removal.asked; },
   // Makes an exam a workspace exam with an image in a state, and the builds it has (newest first, with their logs).
   workspaceExam(id, { state = 'not_built', ready = false, todos = 2, builds = [], image = 'cbe/cpp20', own_base = false } = {}) {
     const entry = examById(id);

@@ -2,16 +2,55 @@
   import Modal from './Modal.svelte';
   import RoomUses from './RoomUses.svelte';
   import Icon from '../../../../shared/theme/Icon.svelte';
-  import { barParts, gigabyteFigure, gigabytes, inUse } from './room.js';
-  // What is using the memory the server keeps for students' containers. It only reads: removing what is left over is a command on the
-  // server, which the dialog names.
-  let { room, onRefresh, onClose } = $props();
+  import RoomRemoval from './RoomRemoval.svelte';
+  import RoomRemoved from './RoomRemoved.svelte';
+  import { barParts, gigabyteFigure, gigabytes, inUse, megabytesOf, plural, removableOf, removalKey, removeContainers } from './room.js';
+  // What is using the memory the server keeps for students' containers, and the removal of the containers nobody can use any more:
+  // details, then a confirmation, then progress and the result, all in this dialog. `onRemove` removes one container.
+  let { room, onRefresh, onRemove, onClose } = $props();
   const parts = $derived(room.known ? barParts(room) : []);
   const summary = $derived(room.known ? [...parts.map(part => `${part.containers} ${part.label.toLowerCase()}`), `room for ${room.free}`].join(', ') : '');
+  const removable = $derived(removableOf(room));
+
+  let stage = $state('details');
+  // The tick stands for the containers it was given for: it goes away when the list changes.
+  let tickedFor = $state('');
+  const ticked = $derived(tickedFor !== '' && tickedFor === removalKey(removable));
+  let total = $state(0), count = $state(0), size = $state(0);
+  let result = $state.raw(null);
+  const step = $derived(stage === 'confirm' && !removable.length ? 'details' : stage);
+
+  function review() {
+    tickedFor = '';
+    stage = 'confirm';
+  }
+  async function remove() {
+    const list = removable;
+    total = list.length;
+    size = megabytesOf(list);
+    count = 0;
+    result = null;
+    stage = 'working';
+    const done = await removeContainers(list, onRemove, at => { count = at; });
+    await onRefresh();
+    result = done;
+    stage = 'done';
+  }
+  const subtitle = $derived({
+    details: "Memory the server keeps for students' containers",
+    confirm: `${plural(removable.length, 'container')} · ${gigabytes(megabytesOf(removable))}`,
+    working: `${plural(total, 'container')} · ${gigabytes(size)}`,
+    done: 'Finished',
+  }[step]);
+  const focused = node => node.focus({ preventScroll: true });
 </script>
-<Modal title="Room for workspaces" titleId="room-title" subtitle="Memory the server keeps for students' containers" tone="deep" icon="server" width="580px" compact {onClose}>
+<Modal title={step === 'details' ? 'Room for workspaces' : 'Remove unused containers'} titleId="room-title" {subtitle} tone="deep" icon="server" width="580px" compact busy={step === 'working'} {onClose}>
   <div class="content">
-    {#if !room.known}
+    {#if step === 'confirm'}
+      <RoomRemoval {room} {ticked} onTick={on => tickedFor = on ? removalKey(removable) : ''} />
+    {:else if step === 'working' || step === 'done'}
+      <RoomRemoved {room} {total} {count} result={step === 'done' ? result : null} />
+    {:else if !room.known}
       <p class="note warning"><Icon name="warning" size={16} /><span>{room.problem}</span></p>
     {:else}
       <div class="tiles">
@@ -29,13 +68,31 @@
         </ul>
       </div>
       <RoomUses {room} />
-      <p class="note"><Icon name="info" size={16} /><span>{room.finished.containers ? 'Finished students’ containers give their memory back within moments.' : 'Finished students’ containers are not listed: they no longer hold memory.'}</span></p>
+      {#if removable.length}
+        <div class="offer">
+          <div><b>{plural(removable.length, 'container')} can be removed</b><small>That frees {gigabytes(megabytesOf(removable))}. Nobody can use {removable.length === 1 ? 'it' : 'them'} any more.</small></div>
+          <button type="button" class="review" onclick={review}>Remove…</button>
+        </div>
+      {/if}
+      {#if !removable.length}
+        <p class="note"><Icon name="info" size={16} /><span>{room.finished.containers ? 'Finished students’ containers give their memory back within moments.' : 'Finished students’ containers are not listed: they no longer hold memory.'}</span></p>
+      {/if}
     {/if}
   </div>
   {#snippet footer()}
-    <div class="foot">
-      <button type="button" class="refresh" onclick={onRefresh}><Icon name="refresh" size={16} />Refresh</button>
-      <button type="button" class="primary" onclick={onClose}>Close</button>
+    <div class="foot" class:end={step === 'confirm' || step === 'working'}>
+      {#if step === 'confirm'}
+        <button type="button" class="refresh" onclick={() => stage = 'details'}>Back</button>
+        <button type="button" class="primary" disabled={!ticked} onclick={remove}>Remove {plural(removable.length, 'container')}</button>
+      {:else if step === 'working'}
+        <button type="button" class="primary" disabled>Removing…</button>
+      {:else if step === 'done'}
+        <button type="button" class="refresh" onclick={() => stage = 'details'}>Show what is using it</button>
+        <button type="button" class="primary" onclick={onClose} use:focused>Close</button>
+      {:else}
+        <button type="button" class="refresh" onclick={onRefresh}><Icon name="refresh" size={16} />Refresh</button>
+        <button type="button" class="primary" onclick={onClose}>Close</button>
+      {/if}
     </div>
   {/snippet}
 </Modal>
@@ -72,7 +129,12 @@
 
   .foot { display: flex; align-items: center; justify-content: space-between; gap: .6rem; }
   .foot button { display: inline-flex; align-items: center; justify-content: center; gap: .45rem; min-height: 40px; margin: 0; padding: 0 1.1rem; border-radius: 9px; font-weight: 700; }
+  .foot.end { justify-content: flex-end; }
   .refresh { background: var(--transparent); }
+  .offer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem 1rem; padding: .65rem .75rem; border: 1px solid var(--action-border); border-left: 4px solid var(--action-primary); border-radius: 9px; background: var(--hover-fill); }
+  .offer b { display: block; }
+  .offer small { display: block; font-size: .84rem; }
+  .review { min-height: 40px; margin: 0; padding: 0 1.1rem; border-color: var(--action-border); border-radius: 9px; background: var(--bg-raised); color: var(--action-hover); font-weight: 700; }
 
   @media (max-width: 520px) {
     .tiles { grid-template-columns: minmax(0, 1fr); }

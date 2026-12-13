@@ -64,6 +64,7 @@
   .deep .close { flex: none; width: 34px; min-height: 34px; margin-left: auto; border: 1px solid var(--cyan-chip-border); border-radius: 9px; color: var(--side-text); }
   .deep .close:hover:not(:disabled) { background: var(--chip-on-dark); border-color: var(--accent-cyan-soft); color: var(--on-dark); }
   .deep .close:focus-visible { outline-color: var(--accent-cyan-soft); }
+  .deep .close:disabled { opacity: .35; }
   .deep .body { padding: 0; }
   dialog.with-footer[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; overflow: hidden; }
   /* A flexible grid track can make an auto-height native dialog fill its height limit in WebKit. */

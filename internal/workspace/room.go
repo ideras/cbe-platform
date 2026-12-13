@@ -33,6 +33,8 @@ type Room struct {
 	Leftover RoomShare `json:"leftover"`
 	// Uses are the exams whose containers hold memory, the ones that hold the most first.
 	Uses []RoomUse `json:"uses"`
+	// Unused are the failed and the left over containers that hold memory, each with whether the proctor may remove it (SLOT-6).
+	Unused []Unused `json:"unused"`
 }
 
 // RoomExam is the exam the room is counted for.
@@ -66,6 +68,8 @@ type RoomUse struct {
 // ContainerOwner is what the database says of the session a container was made for.
 type ContainerOwner struct {
 	ExamID, ExamTitle, ClassName string
+	// Account and Student say whose session it is ("" for a name the database lacks).
+	Account, Student string
 	// Taking says the student may still be working: their session is open.
 	Taking bool
 	State  string
@@ -102,7 +106,7 @@ func (s *Service) Room(ctx context.Context, examID string) (Room, error) {
 	listing, err := s.Manager.opts.Runner.List(asking)
 	if err != nil {
 		s.Manager.opts.Logger.Debug("the runner did not list its containers", "error", err)
-		return Room{Problem: roomProblem(err), Uses: []RoomUse{}}, nil
+		return Room{Problem: roomProblem(err), Uses: []RoomUse{}, Unused: []Unused{}}, nil
 	}
 	// The database is read after the runner, so that a container made in between is not taken for a leftover.
 	owners, err := s.Repo.ContainerOwners(ctx)
@@ -114,6 +118,9 @@ func (s *Service) Room(ctx context.Context, examID string) (Room, error) {
 		room.Free = max(0, listing.BudgetMB-listing.CommittedMB) / memoryMB
 	}
 	held := room.count(listing.Containers, owners)
+	if room.Unused, err = s.Manager.unused(ctx, listing.Containers, owners); err != nil {
+		return Room{}, err
+	}
 	if exam != "" {
 		if room.Exam, err = s.roomNeed(ctx, exam, held); err != nil {
 			return Room{}, err

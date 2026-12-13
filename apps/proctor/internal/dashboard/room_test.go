@@ -59,6 +59,7 @@ func TestTheRoomForWorkspacesIsReadFromTheServerAndCheckedBeforeItIsShown(t *tes
 		"a negative number": {"known": true, "memory_mb": 1024, "free": -1},
 		"no size":           {"known": true, "free": 1},
 		"a bad exam":        {"known": true, "memory_mb": 1024, "exam": map[string]any{"exam_id": "x"}},
+		"a bad container":   {"known": true, "memory_mb": 1024, "unused": []any{map[string]any{"session": otherExam, "kind": "working"}}},
 	} {
 		say(0, bad)
 		if _, err := f.WorkspaceRoom(""); err == nil {
@@ -73,5 +74,43 @@ func TestTheRoomForWorkspacesIsReadFromTheServerAndCheckedBeforeItIsShown(t *tes
 	say(http.StatusInternalServerError, nil)
 	if _, err := f.WorkspaceRoom(""); err == nil {
 		t.Error("a failing server was taken for an answer")
+	}
+}
+
+func TestAContainerIsRemovedAndWhatTheServerSaysOfItIsChecked(t *testing.T) {
+	f := newPublishFixture(t, "")
+	var answer map[string]any
+	var sent []string
+	var mu sync.Mutex // for what the handler and the test both touch (see adminServer)
+	f.server.setReply(func(w http.ResponseWriter, r *http.Request, body []byte) bool {
+		if r.URL.Path != "/admin/workspace/room/remove" {
+			return false
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		sent = append(sent, r.Method+" "+string(body))
+		reply(w, answer)
+		return true
+	})
+	say := func(body map[string]any) {
+		mu.Lock()
+		defer mu.Unlock()
+		answer = body
+	}
+	say(map[string]any{"outcome": "kept", "reason": "The server could not copy its files."})
+	if removal, err := f.RemoveWorkspaceContainer(otherExam); err != nil || removal.Outcome != "kept" || removal.Reason == "" {
+		t.Fatalf("%+v %v", removal, err)
+	}
+	mu.Lock()
+	if got := strings.Join(sent, " "); got != `POST {"session":"`+otherExam+`"}` {
+		t.Errorf("sent %s", got)
+	}
+	mu.Unlock()
+	say(map[string]any{"outcome": "burned"})
+	if _, err := f.RemoveWorkspaceContainer(otherExam); err == nil {
+		t.Error("an outcome that is none was accepted")
+	}
+	if _, err := f.RemoveWorkspaceContainer("not-a-session"); err == nil {
+		t.Error("an ID that is none was sent")
 	}
 }

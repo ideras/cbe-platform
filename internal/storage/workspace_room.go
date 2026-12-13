@@ -10,11 +10,13 @@ import (
 
 // ContainerOwners says, for every workspace session, what a container made for it belongs to.
 func (s Workspaces) ContainerOwners(ctx context.Context) (map[string]workspace.ContainerOwner, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT w.session_id, w.exam_id, e.title, COALESCE(c.name, ''), w.state, s.status IN ('active', 'grace')
+	rows, err := s.db.QueryContext(ctx, `SELECT w.session_id, w.exam_id, e.title, COALESCE(c.name, ''), s.account_number, COALESCE(st.name, ''),
+			w.state, s.status IN ('active', 'grace')
 		FROM workspace_sessions w
 		JOIN sessions s ON s.session_id = w.session_id
 		JOIN exams e ON e.exam_id = w.exam_id
-		LEFT JOIN classes c ON c.class_id = e.class_id`)
+		LEFT JOIN classes c ON c.class_id = e.class_id
+		LEFT JOIN students st ON st.account_number = s.account_number`)
 	if err != nil {
 		return nil, err
 	}
@@ -23,7 +25,7 @@ func (s Workspaces) ContainerOwners(ctx context.Context) (map[string]workspace.C
 	for rows.Next() {
 		var session string
 		var owner workspace.ContainerOwner
-		if err := rows.Scan(&session, &owner.ExamID, &owner.ExamTitle, &owner.ClassName, &owner.State, &owner.Taking); err != nil {
+		if err := rows.Scan(&session, &owner.ExamID, &owner.ExamTitle, &owner.ClassName, &owner.Account, &owner.Student, &owner.State, &owner.Taking); err != nil {
 			return nil, err
 		}
 		owners[session] = owner

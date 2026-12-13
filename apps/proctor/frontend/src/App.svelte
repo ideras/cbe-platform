@@ -102,7 +102,7 @@
     {/if}
   </main>
 </div>
-{#if roomOpen && room}<RoomDialog {room} onRefresh={() => readRoom()} onClose={() => roomOpen = false} />{/if}
+{#if roomOpen && room}<RoomDialog {room} onRefresh={() => readRoom()} onRemove={session => api.RemoveWorkspaceContainer(session)} onClose={() => roomOpen = false} />{/if}
 {#if closeAsked}<CloseDialog locked={lockedStudents} onCancel={() => closeAsked = false} onConfirm={() => api.Quit()} />{/if}
 {#if connectionOpen}<ConnectionDialog {view} onClose={() => connectionOpen = false} onConnected={connected} onChanged={reload} onDisconnected={disconnected} />{/if}
 
