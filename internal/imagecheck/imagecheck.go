@@ -52,8 +52,8 @@ type Options struct {
 	// Release is the release the agent should be ("v0.19.0") and ReleaseOf whose release that is ("the server installed here"): an agent that says it
 	// is another is a warning. Empty or "dev": no comparison.
 	Release, ReleaseOf string
-	// Epoch is the date the images, and every file in them, are stamped with (podman build --timestamp, and SOURCE_DATE_EPOCH when the Containerfile
-	// declares that ARG), so that a build of the same files gives the same image. 0 is DefaultEpoch.
+	// Epoch is the date the images, and every file in them, are stamped with (a Containerfile that declares ARG SOURCE_DATE_EPOCH is given it too), so
+	// that a build of the same files gives the same image. 0 is DefaultEpoch.
 	Epoch int64
 	// Reproducible builds everything twice from nothing and compares the two images: Result.Irreproducible says how they differ.
 	Reproducible bool
@@ -69,12 +69,17 @@ type Options struct {
 	// localhost/cbe-course/nn-2026. Labels are put on the finished image. Without a Name, nothing is kept unless Keep is set.
 	Name   string
 	Labels map[string]string
-	// Readable makes the folders of the build, and the files in them, readable by other accounts: the runtime that builds is another account's
-	// (the runner's) when the server's administrator installs an image.
-	Readable bool
+	// Builder is the account the runtime builds as, when it is not the one this program runs as: root installs an image, and the runner's account
+	// builds it. The folders of the builds are given to it, with the files in them. nil: this program's own account.
+	Builder *Account
 	// Out is where the progress goes, with what the builds print.
 	Out io.Writer
+	// chown gives a file to an account: os.Lchown, but in a test, which is not root.
+	chown func(path string, uid, gid int) error
 }
+
+// Account is an account of this machine, by its numbers.
+type Account struct{ UID, GID int }
 
 // SelfCheck is one thing the agent's self test looked at.
 type SelfCheck struct {
@@ -125,8 +130,11 @@ func Check(ctx context.Context, o Options) (Result, error) {
 	if problem := k.decisions(); problem != "" {
 		return fail(k.result, problem), nil
 	}
-	// 3. The agent, which goes in the image last: looked at before anything is built.
+	// 3. The agent, which goes in the image last: looked at before anything is built. And the container runtime, which builds it.
 	if err := k.readAgent(); err != nil {
+		return Result{}, err
+	}
+	if err := k.askRuntime(); err != nil {
 		return Result{}, err
 	}
 
@@ -136,12 +144,15 @@ func Check(ctx context.Context, o Options) (Result, error) {
 		return Result{}, err
 	}
 	defer os.RemoveAll(work)
-	if err := k.nameImages(work); err != nil {
+	if err := k.nameImages(); err != nil {
 		return Result{}, err
 	}
 	defer k.cleanUp()
 	if err := k.contexts(work, folder); err != nil {
 		return Result{}, err
+	}
+	if err := k.giveToBuilder(work); err != nil {
+		return Result{}, fmt.Errorf("giving the folders of the build to the account that builds: %w", err)
 	}
 	k.buildArgs()
 	if problem := k.buildBoth(o.Rebuild || o.Reproducible, o.Reproducible); problem != "" {
@@ -166,6 +177,8 @@ type checker struct {
 	// context1 and context2 are the folders of the author's build and of the runner's, and authorBuild and finishing their arguments.
 	context1, context2     string
 	authorBuild, finishing []string
+	// clampsDates says the runtime's builder dates an image with --source-date-epoch and --rewrite-timestamp (askRuntime).
+	clampsDates bool
 }
 
 func (k *checker) say(format string, args ...any) { fmt.Fprintf(k.out, format+"\n", args...) }
@@ -211,7 +224,7 @@ func (k *checker) decisions() string {
 	return ""
 }
 
-// readAgent reads the agent (step 3), and asks the container runtime whether it answers.
+// readAgent reads the agent (step 3), and says what it is.
 func (k *checker) readAgent() error {
 	agent, err := ReadAgent(k.ctx, k.o.Agent, runtime.GOARCH)
 	if err != nil {
@@ -232,6 +245,12 @@ func (k *checker) readAgent() error {
 	if agent.Version != "" && k.o.Release != "" && k.o.Release != "dev" && agent.Version != k.o.Release {
 		k.warn("the agent is %s and %s is %s: a runner talks to the agents of its own release", agent.Version, k.o.ReleaseOf, k.o.Release)
 	}
+	return nil
+}
+
+// askRuntime asks the container runtime whether it answers, and which options its builder has to date an image. The options are looked for in its
+// help, and not worked out from a version: they are the builder's (buildah 1.41, in Podman 5.6), and a distribution may have its own.
+func (k *checker) askRuntime() error {
 	if k.o.Podman == nil {
 		k.o.Podman = Command("podman")
 	}
@@ -239,16 +258,16 @@ func (k *checker) readAgent() error {
 	if err := k.o.Podman(k.ctx, []string{"version", "--format", "{{.Client.Version}}"}, &version, &version); err != nil {
 		return fmt.Errorf("the container runtime does not answer (is podman installed, and does `podman info` work for this user?): %v %s", err, strings.TrimSpace(version.String()))
 	}
+	var help bytes.Buffer
+	if err := k.o.Podman(k.ctx, []string{"build", "--help"}, &help, &help); err != nil {
+		return fmt.Errorf("the container runtime does not say which options it builds with: %v %s", err, strings.TrimSpace(help.String()))
+	}
+	k.clampsDates = strings.Contains(help.String(), "--source-date-epoch") && strings.Contains(help.String(), "--rewrite-timestamp")
 	return nil
 }
 
-// nameImages names the check's two images, and makes the folder of the builds readable when it must be.
-func (k *checker) nameImages(work string) error {
-	if k.o.Readable {
-		if err := os.Chmod(work, 0o755); err != nil {
-			return err
-		}
-	}
+// nameImages names the check's two images.
+func (k *checker) nameImages() error {
 	id := make([]byte, 5)
 	if _, err := rand.Read(id); err != nil {
 		return err
@@ -277,7 +296,8 @@ func (k *checker) cleanUp() {
 // finishes the image.
 func (k *checker) contexts(work, folder string) error {
 	k.context1 = filepath.Join(work, "author")
-	if err := copyTree(folder, k.context1, k.o.Readable); err != nil {
+	// The files an administrator keeps private are root's in the image too: the student has to be able to read them there.
+	if err := copyTree(folder, k.context1, k.o.Builder != nil); err != nil {
 		return err
 	}
 	if k.o.CABundle != "" {
@@ -300,6 +320,46 @@ func (k *checker) contexts(work, folder string) error {
 	return nil
 }
 
+// giveToBuilder gives the folder of the builds, and everything in it, to the account that builds. To read them is not enough: Podman opens a file that
+// a RUN --mount=type=bind names for writing, though it is mounted read only (buildah 1.39, and the security updates of older ones), and an account
+// cannot open root's. The files are given before the folders they are in, and the folder of them all, which only root can enter until then, last:
+// the account finds nothing it could change under the hands of root.
+func (k *checker) giveToBuilder(work string) error {
+	if k.o.Builder == nil {
+		return nil
+	}
+	chown := k.o.chown
+	if chown == nil {
+		chown = os.Lchown
+	}
+	var paths []string
+	if err := filepath.WalkDir(work, func(path string, _ fs.DirEntry, err error) error {
+		paths = append(paths, path)
+		return err
+	}); err != nil {
+		return err
+	}
+	slices.Reverse(paths) // a folder comes before what is in it
+	for _, path := range paths {
+		if err := chown(path, k.o.Builder.UID, k.o.Builder.GID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dates are the options that date the image of a build, and every file in it. declared says the Containerfile has ARG SOURCE_DATE_EPOCH, to be given
+// the date as well. A builder that has --source-date-epoch gives it by itself, and refuses that ARG together with --timestamp.
+func (k *checker) dates(stamp string, declared bool) []string {
+	switch {
+	case k.clampsDates:
+		return []string{"--source-date-epoch", stamp, "--rewrite-timestamp"}
+	case declared:
+		return []string{"--timestamp", stamp, "--build-arg", "SOURCE_DATE_EPOCH=" + stamp}
+	}
+	return []string{"--timestamp", stamp}
+}
+
 // buildArgs are the arguments of the two builds. Every file of both builds, and the images themselves, have the same date, so that the same
 // files give the same image.
 func (k *checker) buildArgs() {
@@ -308,11 +368,8 @@ func (k *checker) buildArgs() {
 		epoch = DefaultEpoch
 	}
 	stamp := strconv.FormatInt(epoch, 10)
-	k.authorBuild = []string{"build", "--format", "docker", "--timestamp", stamp}
-	if declares(k.text, "SOURCE_DATE_EPOCH") {
-		k.authorBuild = append(k.authorBuild, "--build-arg", "SOURCE_DATE_EPOCH="+stamp)
-	}
-	k.finishing = []string{"build", "--format", "docker", "--timestamp", stamp}
+	k.authorBuild = append([]string{"build", "--format", "docker"}, k.dates(stamp, declares(k.text, "SOURCE_DATE_EPOCH"))...)
+	k.finishing = append([]string{"build", "--format", "docker"}, k.dates(stamp, false)...)
 	labels := map[string]string{}
 	if k.agent.Version != "" {
 		labels[LabelAgentVersion] = k.agent.Version

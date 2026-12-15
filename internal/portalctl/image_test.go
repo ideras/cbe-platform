@@ -108,7 +108,6 @@ type fakeRuntime struct {
 	inspects  int
 	selftest  string
 	installed map[string]string // image reference -> "id label" for `image inspect --format`
-	workModes []os.FileMode     // the mode of the folder that holds each build's context, when the build is made
 }
 
 func (f *fakeRuntime) run(_ context.Context, args []string, stdout, _ io.Writer) error {
@@ -116,10 +115,6 @@ func (f *fakeRuntime) run(_ context.Context, args []string, stdout, _ io.Writer)
 	switch args[0] {
 	case "version":
 		io.WriteString(stdout, "4.9.3")
-	case "build":
-		if info, err := os.Stat(filepath.Dir(args[len(args)-1])); err == nil {
-			f.workModes = append(f.workModes, info.Mode().Perm())
-		}
 	case "image":
 		if len(args) > 2 && args[2] == "--format" { // image list: image inspect --format F REFERENCE
 			if answer, ok := f.installed[args[4]]; ok {
@@ -149,7 +144,7 @@ func (f *fakeRuntime) run(_ context.Context, args []string, stdout, _ io.Writer)
 func (f *fakeRuntime) called(name string) [][]string {
 	var found [][]string
 	for _, c := range f.calls {
-		if c[0] == name {
+		if c[0] == name && (len(c) < 2 || c[1] != "--help") { // (build --help asks for the options of a build)
 			found = append(found, c)
 		}
 	}
@@ -232,12 +227,6 @@ func TestInstallingAClassImageBuildsItOnceAndApprovesItsName(t *testing.T) {
 	}
 	if builds := c.runtime.called("build"); len(builds) != 2 || !strings.Contains(strings.Join(builds[1], " "), "--label io.cbe.course=nn-2026") {
 		t.Errorf("the builds: %v", builds)
-	}
-	// The runtime is the runner account's, not the one that made the folders of the build: they must be readable by it.
-	if runtime.GOOS != "windows" {
-		if len(c.runtime.workModes) != 2 || c.runtime.workModes[0]&0o055 != 0o055 || c.runtime.workModes[1]&0o055 != 0o055 {
-			t.Errorf("the folders of the build, as the runner account finds them: %v", c.runtime.workModes)
-		}
 	}
 	for _, want := range []string{"Installed nn-2026: localhost/cbe-course/nn-2026:latest", "run `cbe-portalctl restart` when no class is working", "`image: nn-2026`"} {
 		if !strings.Contains(out, want) {

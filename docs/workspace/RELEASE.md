@@ -51,4 +51,5 @@ and sets the limits of the containers' control group (`limits.sh`). It is the ma
 - **A class image is installed by the administrator** (`cbe-portalctl image install`, D-CB-7): an instructor who is not the server's administrator brings the image in each exam's package. A library of images in the proctor application (import, build, list and pin to an exam) is recorded and deferred (D-CB-8).
 - **An exam's image is the proctor's own code** (it builds with network, as root in the build container, P7-12), and images are removed by hand (P8-7).
 - **One host**: no second runtime, no several exam servers; the container host is the exam server's machine.
+- **Podman 4.9 and 5.7 are the releases it is tried with** (D-CB-11); `cbe-portalctl doctor` warns of an older or a newer one. `image check --reproducible` can only say yes with 5.6 or later.
 - **macOS** was never run with the IDE (deferred by the owner).

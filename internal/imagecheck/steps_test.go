@@ -69,6 +69,16 @@ func TestAnImageThatCannotBeReadOrNamedStopsTheCheck(t *testing.T) {
 	}
 }
 
+// A runtime that does not say which options it builds with stops the check before anything is built: a guess would fail in the middle of a build, or
+// give an image that another build of the same files does not.
+func TestARuntimeThatDoesNotSayItsBuildOptionsStopsTheCheck(t *testing.T) {
+	r := newRig(t, pythonFile)
+	r.options.Podman = failing(r, "build --help", 1, errors.New("exit status 125"))
+	if _, err := Check(context.Background(), r.options); err == nil || !strings.HasPrefix(err.Error(), "the container runtime does not say which options it builds with: exit status 125") || r.fake.builds != 0 {
+		t.Errorf("%v, %d builds", err, r.fake.builds)
+	}
+}
+
 // With nowhere to say it, the check still does it all.
 func TestACheckWithNoOutputStillChecks(t *testing.T) {
 	r := newRig(t, pythonFile)

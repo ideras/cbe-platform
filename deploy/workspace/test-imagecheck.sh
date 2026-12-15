@@ -28,7 +28,8 @@ mkdir -p "$work/bin"
 package() { # NAME CONTAINERFILE
   mkdir -p "$work/$1/image"; printf '%b' "$2" > "$work/$1/image/Containerfile"; echo "the starter" > "$work/$1/image/hello.txt"
 }
-package alpine 'FROM docker.io/library/alpine:3.20\nCOPY hello.txt /srv/hello.txt\n'
+# (It mounts the certificates that are lent to the build, and takes the date of the image, as images/cpp20 does.)
+package alpine 'FROM docker.io/library/alpine:3.20\nARG SOURCE_DATE_EPOCH=1\nCOPY hello.txt /srv/hello.txt\nRUN --mount=type=bind,source=ca.crt,target=/run/host-ca.crt,ro test -s /run/host-ca.crt\n'
 package volume 'FROM docker.io/library/alpine:3.20\nVOLUME /data\n'
 package redis 'FROM docker.io/library/redis:7-alpine\n'
 echo '{}' > "$work/any.json"

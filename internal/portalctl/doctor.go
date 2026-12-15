@@ -109,13 +109,7 @@ func (k *checkup) agent() {
 // runtime is what the containers need: podman, the uid maps, control groups v2 with their controllers, and lingering.
 func (k *checkup) runtime() {
 	c := k.c
-	if out, err := c.Sys.Run("podman", "--version"); err != nil {
-		k.add(Fail, "podman", "it is not installed: the container runtime of the workspaces (apt install podman uidmap)")
-	} else if major := podmanMajor(out); major != 0 && major < 4 {
-		k.add(Fail, "podman", "version "+strings.TrimSpace(out)+" is too old: 4 or later")
-	} else {
-		k.add(OK, "podman", strings.TrimSpace(out))
-	}
+	k.podman()
 	for _, tool := range []string{"newuidmap", "newgidmap"} {
 		if _, found := c.Sys.LookPath(tool); !found {
 			k.add(Fail, "program "+tool, "rootless containers need it (package uidmap)")
@@ -133,6 +127,50 @@ func (k *checkup) runtime() {
 	if _, found := c.Sys.LookPath("loginctl"); !found {
 		k.add(Fail, "program loginctl", "it is needed to let the runner's services outlive a login")
 	}
+}
+
+// The releases of Podman this program is tried with (CI builds and installs an image with each): the oldest and the newest. doctor warns of one
+// that is older or newer, and docs/deployment-linux.md names them.
+var oldestTried, newestTried = release{4, 9}, release{5, 7}
+
+// podman is the container runtime: there, not too old, and of a release this program was tried with. It says which podman it is (one put before the
+// system's on PATH is what the image commands run, and not what the runner's service does), and its builder when the runner's runtime is there to say.
+func (k *checkup) podman() {
+	out, err := k.c.Sys.Run("podman", "--version")
+	if err != nil {
+		k.add(Fail, "podman", "it is not installed: the container runtime of the workspaces (apt install podman uidmap)")
+		return
+	}
+	said, known := strings.TrimSpace(out), podmanRelease(out)
+	if known != (release{}) && known.major < 4 {
+		k.add(Fail, "podman", "version "+said+" is too old: 4 or later")
+		return
+	}
+	if where, found := k.c.Sys.LookPath("podman"); found {
+		said += " (" + where + ")"
+	}
+	if builder := k.builderVersion(); builder != "" {
+		said += ", buildah " + builder
+	}
+	if known != (release{}) && (known.before(oldestTried) || newestTried.before(known)) {
+		k.add(Warn, "podman", fmt.Sprintf("%s: this release of cbe-portalctl was tried with Podman %s to %s; try an image with image install --test before a class uses it", said, oldestTried, newestTried))
+		return
+	}
+	k.add(OK, "podman", said)
+}
+
+// builderVersion is the version of buildah, which builds the images inside podman, or "" when it is not known: only the runner's own runtime is
+// asked, once it has been set up, because podman makes its storage for whoever asks it, and this check changes nothing.
+func (k *checkup) builderVersion() string {
+	u, ok := k.c.Sys.Lookup(k.l.RunnerUser)
+	if !ok || !k.c.Sys.IsRoot() || !k.c.Sys.Stat(fmt.Sprintf("/run/user/%d/podman/podman.sock", u.UID)).Exists {
+		return ""
+	}
+	out, err := k.c.Sys.RunAs(k.l.RunnerUser, k.c.userEnv(u.UID, u.Home), "podman", "info", "--format", "{{.Host.BuildahVersion}}")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
 }
 
 // volume is the students' volume: mounted already, or what making it needs.
@@ -196,14 +234,31 @@ func parseGiB(size string) (int64, error) {
 	return 0, fmt.Errorf("bad size")
 }
 
-func podmanMajor(version string) int {
+// release is the first two numbers of a version: 4.9 of "podman version 4.9.3".
+type release struct{ major, minor int }
+
+func (r release) before(other release) bool {
+	return r.major < other.major || r.major == other.major && r.minor < other.minor
+}
+
+func (r release) String() string { return fmt.Sprintf("%d.%d", r.major, r.minor) }
+
+// podmanRelease reads the release from what `podman --version` says, or 0.0 when it does not say one.
+func podmanRelease(version string) release {
 	fields := strings.Fields(version)
 	if len(fields) == 0 {
-		return 0
+		return release{}
 	}
-	major, _, _ := strings.Cut(fields[len(fields)-1], ".")
-	n, _ := strconv.Atoi(major)
-	return n
+	numbers := strings.SplitN(fields[len(fields)-1], ".", 3)
+	if len(numbers) < 2 {
+		return release{}
+	}
+	major, errMajor := strconv.Atoi(numbers[0])
+	minor, errMinor := strconv.Atoi(numbers[1])
+	if errMajor != nil || errMinor != nil {
+		return release{}
+	}
+	return release{major, minor}
 }
 
 // Failed says whether any finding stops the configuration.

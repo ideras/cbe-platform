@@ -142,6 +142,7 @@ installed runner has one of. They use `sudo` without a password.
 | Script | Does |
 |---|---|
 | `sudo cbe-portalctl image test cbe/cpp20 images/cpp20` | An installed image in a workspace the runner makes, through its agent: the checks every image passes and the course's own (`images/cpp20/checks`). |
+| `scripts/ci/test_image_build.sh` | `image check` and `image install` with the Podman of the machine and no server installed: CI runs it with each release the platform is tried with. Only in a virtual machine: it makes an account. |
 | `deploy/workspace/test-imagecheck.sh` | `cbe-portalctl image check` against the runner account's Podman: a good package, the Containerfile's rules, the server's decisions (`CBE_IMAGECHECK_NET=1` adds a Redis base, refused for its volume). |
 | `deploy/workspace/test-imageinstall.sh` | `image install` and `image list` into a scratch installation, then the course-image path in a real container, and `image test` of the class image (an Alpine base) against a private runner. |
 | `deploy/workspace/test-ownbase.sh` | Exams with a base image of their own (`images.md`): real builds, the finishing layer, the self test, real containers (`CBE_OWNBASE_NET=1` adds Python and Redis). |

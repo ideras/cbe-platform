@@ -439,6 +439,9 @@ func (f *Fake) podman(args []string) string {
 		f.Containers = ""
 		return ""
 	}
+	if len(args) > 0 && args[0] == "info" { // --format {{.Host.BuildahVersion}}
+		return "1.33.7\n"
+	}
 	return "podman version 4.9.3\n"
 }
 
