@@ -68,8 +68,10 @@ sudo -n useradd --create-home --shell /bin/bash "$account"
 sudo -n loginctl enable-linger "$account"
 uid=$(id -u "$account")
 for _ in $(seq 1 30); do [ -S "/run/user/$uid/bus" ] && break; sleep 1; done
+# (CI's machines set XDG_CONFIG_HOME for every account, root's too, to a folder that only the account of the job can enter: podman looks there.)
+as_root() { sudo -n env -u XDG_CONFIG_HOME "$@"; }
 as_account() {
-  (cd / && sudo -n runuser -u "$account" -- env HOME="/home/$account" XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" "$@")
+  (cd / && as_root runuser -u "$account" -- env HOME="/home/$account" XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" "$@")
 }
 in_image() { as_account podman run --rm --network none --entrypoint /bin/sh "$image" -c "$1"; }
 
@@ -84,7 +86,7 @@ fi
 # From here on the files are as an administrator may have them: private.
 chmod 0600 "$package/image/private.txt" "$package/image/support/word"
 echo "== root installs it in the account's storage"
-sudo -n "$inst/bin/cbe-portalctl" image install "$name" "$package" 2>&1 | tee "$work/install.log"
+as_root "$inst/bin/cbe-portalctl" image install "$name" "$package" 2>&1 | tee "$work/install.log"
 grep -q "^Installed $name: $image" "$work/install.log" || fail "it was not installed"
 first=$(as_account podman image inspect --format '{{.Id}}' "$image")
 
@@ -100,7 +102,7 @@ left=$(sudo -n find /tmp -maxdepth 1 -name 'cbe-image-check-*')
 echo "ok"
 
 echo "== the same files again give the same image"
-sudo -n "$inst/bin/cbe-portalctl" image install "$name" "$package" --replace > "$work/again.log" 2>&1 || { cat "$work/again.log"; fail "the second install"; }
+as_root "$inst/bin/cbe-portalctl" image install "$name" "$package" --replace > "$work/again.log" 2>&1 || { cat "$work/again.log"; fail "the second install"; }
 [ "$(as_account podman image inspect --format '{{.Id}}' "$image")" = "$first" ] || fail "the second install gave another image"
 echo "ok"
 echo "PASSED with $(podman --version)"
