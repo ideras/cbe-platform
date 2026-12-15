@@ -45,7 +45,7 @@ func TestEveryContainerHasTheSameHardening(t *testing.T) {
 			"exactly two mounts":           len(spec.Binds) == 2 && spec.Binds[0].Target == "/work" && spec.Binds[1].Target == "/run/cbe",
 			"/tmp is a tmpfs without exec": len(spec.Tmpfs) == 1 && strings.Contains(spec.Tmpfs["/tmp"], "noexec") && strings.Contains(spec.Tmpfs["/tmp"], "nosuid") && strings.Contains(spec.Tmpfs["/tmp"], "size=64m"),
 			"labelled":                     spec.Labels[LabelManaged] == "1" && spec.Labels[LabelExam] == "e1" && spec.Labels[LabelSession] != "",
-			"an approved image":            spec.Image == "localhost/cbe/cpp20:latest",
+			"an approved image":            spec.Image == "localhost/cbe-course/cbe/cpp20:latest",
 			"mounts are this session's":    strings.HasSuffix(filepath.ToSlash(spec.Binds[0].Source), "/work/"+spec.Labels[LabelSession]) && strings.HasSuffix(filepath.ToSlash(spec.Binds[1].Source), "/run/"+spec.Labels[LabelSession]),
 		}
 		for what, ok := range checks {
@@ -75,7 +75,7 @@ func TestRequestsAreChecked(t *testing.T) {
 		"long exam":        {CreateRequest{Session: "s", Exam: strings.Repeat("e", 65), Image: "cbe/cpp20"}, ErrBadRequest},
 		"unapproved image": {CreateRequest{Session: "s", Exam: "e", Image: "library/ubuntu"}, ErrNotApproved},
 		"a tag":            {CreateRequest{Session: "s", Exam: "e", Image: "cbe/cpp20:latest"}, ErrNotApproved},
-		"a reference":      {CreateRequest{Session: "s", Exam: "e", Image: "localhost/cbe/cpp20:latest"}, ErrNotApproved},
+		"a reference":      {CreateRequest{Session: "s", Exam: "e", Image: "localhost/cbe-course/cbe/cpp20:latest"}, ErrNotApproved},
 		"no image":         {CreateRequest{Session: "s", Exam: "e"}, ErrNotApproved},
 		"too much cpu":     {CreateRequest{Session: "s", Exam: "e", Image: "cbe/cpp20", Resources: Resources{CPU: 2.5}}, ErrBadRequest},
 		"too little cpu":   {CreateRequest{Session: "s", Exam: "e", Image: "cbe/cpp20", Resources: Resources{CPU: -1}}, ErrBadRequest},

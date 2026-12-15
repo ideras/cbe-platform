@@ -53,7 +53,7 @@ type fakeRuntime struct {
 var theAgent = strings.Repeat("a", 64)
 
 func baseImage() ImageInfo {
-	return ImageInfo{ID: "sha256:image", RepoDigests: []string{"localhost/cbe/cpp20@sha256:" + strings.Repeat("b", 64)}, Labels: map[string]string{LabelAgent: theAgent, "io.cbe.course": "cpp20"},
+	return ImageInfo{ID: "sha256:image", RepoDigests: []string{"localhost/cbe-course/cbe/cpp20@sha256:" + strings.Repeat("b", 64)}, Labels: map[string]string{LabelAgent: theAgent, "io.cbe.course": "cpp20"},
 		User: "1000:1000", Entrypoint: []string{AgentPath}, Cmd: []string{}, WorkDir: "/work", Layers: []string{"sha256:layer1", "sha256:layer2"}}
 }
 
@@ -68,8 +68,8 @@ type fakeContainer struct {
 }
 
 func newFakeRuntime() *fakeRuntime {
-	return &fakeRuntime{containers: map[string]*fakeContainer{}, images: map[string]bool{"localhost/cbe/cpp20:latest": true},
-		infos: map[string]ImageInfo{"localhost/cbe/cpp20:latest": baseImage()}, agentSums: map[string]string{}, selfTests: map[string]string{}}
+	return &fakeRuntime{containers: map[string]*fakeContainer{}, images: map[string]bool{"localhost/cbe-course/cbe/cpp20:latest": true},
+		infos: map[string]ImageInfo{"localhost/cbe-course/cbe/cpp20:latest": baseImage()}, agentSums: map[string]string{}, selfTests: map[string]string{}}
 }
 
 func (f *fakeRuntime) note(call string) { f.calls = append(f.calls, call) }
@@ -339,7 +339,7 @@ func (f *fakeRuntime) ImageBuild(ctx context.Context, spec ImageBuildSpec, build
 	if hook != nil {
 		return hook(ctx, spec, data, log)
 	}
-	fmt.Fprintf(log, "STEP 1/2: FROM localhost/cbe/cpp20\nSTEP 2/2: RUN true\nSuccessfully tagged %s\n", spec.Tag)
+	fmt.Fprintf(log, "STEP 1/2: FROM localhost/cbe-course/cbe/cpp20\nSTEP 2/2: RUN true\nSuccessfully tagged %s\n", spec.Tag)
 	f.addImage(spec.Tag, f.builtOn(baseImage(), spec))
 	return nil
 }

@@ -192,6 +192,8 @@ says **`image: nn-2026`** in its `workspace.md` and needs no `image/` folder. A 
 - **A new name needs a restart** of the runner (`cbe-portalctl restart`, which refuses while students are working; or `--restart` on the same command). The students' containers survive it.
 - **Installing the same name again needs `--replace`, and no restart**: `:latest` moves to the new image (the old one stays under its id until `podman rmi`), and the workspaces created from then on use it; students already
   working keep the container they have. Use it to rebuild a class image, for example to update a package.
+- **`cbe/cpp20` is approved on a new server before it has the image** (`image list` says `MISSING`): its first install needs neither `--replace` nor a restart. A server set up by v0.34.0 or earlier approves it as
+  `localhost/cbe/cpp20:latest`, which nothing builds any more: `image install cbe/cpp20 images/cpp20 --restart` puts that right.
 - **`base_registries` applies; `custom_base` does not**: that setting is about what an exam brings, and this is the administrator's own act. A failed check installs nothing and changes no setting.
 - It needs the server configured for workspace exams, and root. The agent is the server's own (`agent_binary` in `runner.json`), unless `--agent FILE` names another; it is checked before anything is built, as
   `image check` checks it (below), and the image is labelled with its hash and its version. It does not remove images: `podman rmi` (as `cbe-runner`) and the line in `runner.json` do.
