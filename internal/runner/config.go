@@ -71,7 +71,7 @@ func DefaultConfig() Config {
 		Socket: "/data/cbe-platform/ipc/runner.sock", SocketGroup: "cbe-ipc", SecretFile: "/data/cbe-platform/ipc/runner.secret",
 		RuntimeSocket: podmanSocket(os.Getuid()), QuotaSocket: "/run/cbe-quota/helper.sock",
 		WorkRoot: "/data/cbe-platform/work", RunRoot: "/data/cbe-platform/run", StateRoot: "/data/cbe-platform/runner",
-		Images:  map[string]string{"cbe/cpp20": "localhost/cbe/cpp20:latest"},
+		Images:  map[string]string{"cbe/cpp20": "localhost/cbe-course/cbe/cpp20:latest"}, // as cbe-portalctl image install names it
 		Max:     Resources{CPU: 2, MemoryMB: 2048, DiskMB: 500},
 		Default: Resources{CPU: 1, MemoryMB: 1024, DiskMB: 100},
 		Pids:    256, Inodes: 20000, TmpMB: 64, StopSeconds: 5,

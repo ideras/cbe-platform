@@ -105,7 +105,7 @@ func TestAnImageIsBuiltPinnedVerifiedAndTagged(t *testing.T) {
 		t.Errorf("the base: %q %q", result.BaseName, result.BaseDigest)
 	}
 	// The log records the base's digest (the plan's acceptance), the warning about the unpinned install and the verification.
-	for _, want := range []string{"Base image: cbe/cpp20 is localhost/cbe/cpp20:latest", "digest " + baseDigestOfTheFake, "pinned by this build",
+	for _, want := range []string{"Base image: cbe/cpp20 is localhost/cbe-course/cbe/cpp20:latest", "digest " + baseDigestOfTheFake, "pinned by this build",
 		"warning: Containerfile line 3: apt-get installs libfoo-dev without a version", "STEP 2/2: RUN true", "Verified: made from cbe/cpp20", "Tagged " + result.Tag} {
 		if !strings.Contains(result.Log, want) {
 			t.Errorf("the log does not say %q:\n%s", want, result.Log)
@@ -119,7 +119,7 @@ func TestAnImageIsBuiltPinnedVerifiedAndTagged(t *testing.T) {
 		t.Fatalf("%d builds", r.rt.builds)
 	}
 	files := contextOf(t, r.rt.buildContexts[0])
-	if !strings.HasPrefix(files["Containerfile"], "FROM localhost/cbe/cpp20@"+baseDigestOfTheFake+"\n") || !strings.Contains(files["Containerfile"], "USER 1000:1000") {
+	if !strings.HasPrefix(files["Containerfile"], "FROM localhost/cbe-course/cbe/cpp20@"+baseDigestOfTheFake+"\n") || !strings.Contains(files["Containerfile"], "USER 1000:1000") {
 		t.Errorf("the Containerfile of the build:\n%s", files["Containerfile"])
 	}
 	if files["ca.crt"] != "THE HOST'S CERTIFICATES" || files["lib/foo.txt"] != "a library" {
@@ -182,8 +182,8 @@ func TestTheSameFilesOnTheSameBaseAreACacheHit(t *testing.T) {
 		t.Errorf("other files, the same hash: %+v", other)
 	}
 	info := baseImage()
-	info.RepoDigests = []string{"localhost/cbe/cpp20@sha256:" + strings.Repeat("c", 64)}
-	r.rt.addImage("localhost/cbe/cpp20:latest", info)
+	info.RepoDigests = []string{"localhost/cbe-course/cbe/cpp20@sha256:" + strings.Repeat("c", 64)}
+	r.rt.addImage("localhost/cbe-course/cbe/cpp20:latest", info)
 	newBase, _ := r.build(t, plainContainerfile, nil)
 	if newBase.Hash == first.Hash || newBase.BaseDigest != "sha256:"+strings.Repeat("c", 64) || newBase.Cached {
 		t.Errorf("another base, the same hash: %+v", newBase)
@@ -203,7 +203,7 @@ func TestTheDigestOfTheBaseIsCheckedOrPinned(t *testing.T) {
 	if err != nil || !pinned.OK || !strings.Contains(pinned.Log, "pinned by the Containerfile") {
 		t.Fatalf("%+v %v", pinned, err)
 	}
-	if files := contextOf(t, r.rt.buildContexts[0]); !strings.HasPrefix(files["Containerfile"], "FROM localhost/cbe/cpp20@"+baseDigestOfTheFake) {
+	if files := contextOf(t, r.rt.buildContexts[0]); !strings.HasPrefix(files["Containerfile"], "FROM localhost/cbe-course/cbe/cpp20@"+baseDigestOfTheFake) {
 		t.Errorf("the pinned Containerfile:\n%s", files["Containerfile"])
 	}
 	// Another one fails the build, saying both digests, and nothing is built.
@@ -213,7 +213,7 @@ func TestTheDigestOfTheBaseIsCheckedOrPinned(t *testing.T) {
 		t.Fatalf("a digest that is not the server's: %+v %v", result, err)
 	}
 	// A server with no such course image says so.
-	delete(r.rt.images, "localhost/cbe/cpp20:latest")
+	delete(r.rt.images, "localhost/cbe-course/cbe/cpp20:latest")
 	missing, err := r.build(t, plainContainerfile, nil)
 	if err != nil || missing.OK || missing.Failure != FailBase || !strings.Contains(missing.Message, "does not have the course image cbe/cpp20") {
 		t.Errorf("no course image: %+v %v", missing, err)

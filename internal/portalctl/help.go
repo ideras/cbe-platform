@@ -135,7 +135,7 @@ Exit status 0: the server will accept the image. 1: it will not (the line NOT AC
 
 NAME is lower-case words joined by / . _ or - (cbe/cpp20, nn-2026), with no tag. DIR is a folder with the image's Containerfile, or the Containerfile, as for image check. The agent is the server's (agent_binary in its runner settings) unless --agent names another, and it is checked as image check checks it.
 
-A new NAME is used once the runner restarts: run cbe-portalctl restart, or add --restart, which does it now unless students are working. Installing a NAME again needs --replace and no restart: the workspaces created from then on use the new image.
+A new NAME is used once the runner restarts: run cbe-portalctl restart, or add --restart, which does it now unless students are working. Installing a NAME again, when its image is there, needs --replace and no restart: the workspaces created from then on use the new image. A new server approves cbe/cpp20 before it has the image: its first install needs neither.
 
 --test tries the image once it is installed, as image test does, with the checks file of DIR. A new NAME needs --restart with it: the runner makes workspaces only of the names it read when it started.
 

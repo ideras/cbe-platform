@@ -240,6 +240,7 @@ func TestInstallingTheSameNameAgainNeedsReplaceAndNoRestart(t *testing.T) {
 	if code, out, errs := c.install("nn-2026", c.dir); code != 0 {
 		t.Fatalf("%d\n%s\n%s", code, out, errs)
 	}
+	c.runtime.installed = map[string]string{"localhost/cbe-course/nn-2026:latest": "sha256:abc123def456789 nn-2026\n"}
 	written := c.f.Text("/opt/cbe-portal/etc/runner.json")
 	builds := len(c.runtime.called("build"))
 	code, _, errs := c.install("nn-2026", c.dir)
@@ -254,9 +255,54 @@ func TestInstallingTheSameNameAgainNeedsReplaceAndNoRestart(t *testing.T) {
 		t.Errorf("a name that is approved already is not written again, and needs no restart:\n%s", out)
 	}
 	// An approved image of another kind (a course image built by hand) is replaced only when it is asked for, and the output says what it was.
+	c.approve(t, "cbe/cpp20", "localhost/cbe/cpp20:latest")
+	c.runtime.installed["localhost/cbe/cpp20:latest"] = "sha256:feed00112233 \n"
+	if code, _, errs := c.install("cbe/cpp20", c.dir); code != 1 || !strings.Contains(errs, "cbe/cpp20 is approved already (localhost/cbe/cpp20:latest): --replace") {
+		t.Errorf("an image built by hand, without --replace: exit %d\n%s", code, errs)
+	}
 	code, out, _ = c.install("cbe/cpp20", c.dir, "--replace")
 	if code != 0 || !strings.Contains(out, "It was localhost/cbe/cpp20:latest before.") || c.settings(t)["images"].(map[string]any)["cbe/cpp20"] != "localhost/cbe-course/cbe/cpp20:latest" {
 		t.Errorf("replacing a course image: exit %d\n%s", code, out)
+	}
+}
+
+// approve writes a name in the runner's settings, as an administrator or an older release did.
+func (c *classImage) approve(t *testing.T, name, reference string) {
+	t.Helper()
+	settings := c.settings(t)
+	settings["images"].(map[string]any)[name] = reference
+	data, _ := json.Marshal(settings)
+	c.f.Install("/opt/cbe-portal/etc/runner.json", string(data), 0o644)
+}
+
+// A new server approves cbe/cpp20 before anybody has built it: under the name image install gives it, so that the first install needs neither
+// --replace nor a restart.
+func TestAnApprovedNameWithNoImageIsInstalledWithoutReplace(t *testing.T) {
+	c := newClassImage(t, pythonFile)
+	if reference := c.settings(t)["images"].(map[string]any)["cbe/cpp20"]; reference != courseRepository+"cbe/cpp20:latest" {
+		t.Errorf("a new server approves cbe/cpp20 as %v, which image install does not make", reference)
+	}
+	written := c.f.Text("/opt/cbe-portal/etc/runner.json")
+	code, out, errs := c.install("cbe/cpp20", c.dir)
+	if code != 0 || !strings.Contains(out, "Installed cbe/cpp20: localhost/cbe-course/cbe/cpp20:latest") || !strings.Contains(out, "no restart is needed") || c.f.Text("/opt/cbe-portal/etc/runner.json") != written {
+		t.Errorf("the first install: exit %d\n%s\n%s", code, out, errs)
+	}
+
+	// A server of an older release approves the name of an image nothing builds any more: the install puts it right, and the runner has to read it.
+	c = newClassImage(t, pythonFile)
+	c.approve(t, "cbe/cpp20", "localhost/cbe/cpp20:latest")
+	code, out, errs = c.install("cbe/cpp20", c.dir)
+	if code != 0 || !strings.Contains(out, "It was localhost/cbe/cpp20:latest before.") || !strings.Contains(out, "run `cbe-portalctl restart`") || c.settings(t)["images"].(map[string]any)["cbe/cpp20"] != "localhost/cbe-course/cbe/cpp20:latest" {
+		t.Errorf("the old name: exit %d\n%s\n%s", code, out, errs)
+	}
+
+	// A runtime that does not answer does not say whether the image is there: nothing is built, and nothing is approved.
+	c = newClassImage(t, pythonFile)
+	c.approve(t, "cbe/cpp20", "localhost/cbe/cpp20:latest")
+	written = c.f.Text("/opt/cbe-portal/etc/runner.json")
+	silent := func(context.Context, []string, io.Writer, io.Writer) error { return os.ErrDeadlineExceeded }
+	if code, _, errs := c.runWith(silent, "image", "install", "cbe/cpp20", c.dir, "--agent", c.agent); code != 1 || !strings.Contains(errs, "the container runtime does not answer") || c.f.Text("/opt/cbe-portal/etc/runner.json") != written {
+		t.Errorf("a runtime that does not answer: exit %d\n%s", code, errs)
 	}
 }
 
@@ -346,12 +392,12 @@ func TestImageListSaysWhatTheRunnerApprovesAndWhatTheRuntimeHas(t *testing.T) {
 	if code, out, errs := c.install("nn-2026", c.dir); code != 0 {
 		t.Fatalf("%d\n%s\n%s", code, out, errs)
 	}
-	c.runtime.installed = map[string]string{"localhost/cbe-course/nn-2026:latest": "sha256:abc123def456789 nn-2026\n", "localhost/cbe/cpp20:latest": "sha256:feed00112233 \n"}
+	c.runtime.installed = map[string]string{"localhost/cbe-course/nn-2026:latest": "sha256:abc123def456789 nn-2026\n", "localhost/cbe-course/cbe/cpp20:latest": "sha256:feed00112233 \n"}
 	code, out, errs := c.run("image", "list")
 	if code != 0 {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errs)
 	}
-	for _, want := range []string{"cbe/cpp20  localhost/cbe/cpp20:latest  present (feed00112233)", "nn-2026    localhost/cbe-course/nn-2026:latest  present, installed by image install (abc123def456)"} {
+	for _, want := range []string{"cbe/cpp20  localhost/cbe-course/cbe/cpp20:latest  present (feed00112233)", "nn-2026    localhost/cbe-course/nn-2026:latest  present, installed by image install (abc123def456)"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the list lacks %q:\n%s", want, out)
 		}

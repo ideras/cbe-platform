@@ -160,7 +160,15 @@ func newCourseInstall(env Env, name string, replace, test, restart bool) (*cours
 	}
 	in.previous, in.installed = in.images[name].(string)
 	if in.installed && !replace {
-		return nil, fmt.Errorf("%s is approved already (%s): --replace builds it again, and the workspaces created from then on use the new image", name, in.previous)
+		podman, err := runnerPodman(env, c.L)
+		if err != nil {
+			return nil, err
+		}
+		// An approved name whose image is not there (cbe/cpp20 on a new server) has nothing to replace. A runtime that does not answer looks the
+		// same here, and stops the check before anything is built.
+		if _, present := imageState(podman, name, in.previous); present {
+			return nil, fmt.Errorf("%s is approved already (%s): --replace builds it again, and the workspaces created from then on use the new image", name, in.previous)
+		}
 	}
 	in.changed = !in.installed || in.previous != in.reference
 	if test && in.changed && !restart {
