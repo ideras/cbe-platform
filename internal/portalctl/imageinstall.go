@@ -21,6 +21,16 @@ const courseRepository = "localhost/cbe-course/"
 // courseLabel is the label an installed image carries: the name it was installed as.
 const courseLabel = "io.cbe.course"
 
+// builderAccount is the account the runner's container runtime builds as, which is given the folders of a build that root writes. A runtime that is
+// given (a test's) is this program's own account's: nil.
+func builderAccount(env Env, l Layout) *imagecheck.Account {
+	u, ok := env.Sys.Lookup(l.RunnerUser)
+	if env.Podman != nil || !ok {
+		return nil
+	}
+	return &imagecheck.Account{UID: u.UID, GID: u.GID}
+}
+
 // runnerPodman is the container runtime of the runner account, which is where the server's images are kept.
 func runnerPodman(env Env, l Layout) (imagecheck.Podman, error) {
 	if env.Podman != nil {
@@ -184,7 +194,7 @@ func (in *courseInstall) options(dir, agent string, test bool) (imagecheck.Optio
 		return imagecheck.Options{}, nil, err
 	}
 	options := imagecheck.Options{
-		Dir: dir, Agent: file, AgentFrom: from, Config: &in.cfg, Podman: podman, Out: in.env.Stdout, Readable: true, Epoch: epochFromEnvironment(),
+		Dir: dir, Agent: file, AgentFrom: from, Config: &in.cfg, Podman: podman, Builder: builderAccount(in.env, l), Out: in.env.Stdout, Epoch: epochFromEnvironment(),
 		Name: courseRepository + in.name, Labels: map[string]string{courseLabel: in.name},
 	}
 	options.Release, options.ReleaseOf = releaseHere(in.env, l.Install)

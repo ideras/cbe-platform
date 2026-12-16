@@ -45,7 +45,9 @@ seccomp profile of Podman allows it). Without `openat2` it still works, and foll
 ## Adding a course image
 
 1. **Copy `cpp20/`** to `images/<course>/` (the name is the course: `python-nn`). The folder holds the `Containerfile` and anything it
-   `COPY`s (`ca.crt`, the host's certificates, is lent to the build by `cbe-portalctl`, as the server lends it).
+   `COPY`s (`ca.crt`, the host's certificates, is lent to the build by `cbe-portalctl`, as the server lends it). A step can also use a file or a
+   folder of it without putting it in the image: `RUN --mount=type=bind,source=NAME,target=/mnt/NAME,ro ...`. (Building by hand with `podman build`,
+   the files have to be yours: newer builders open a mounted file for writing, even with `ro`, and say `permission denied` for another account's.)
 2. **Change what is course-specific:** the packages in step 1 of the Containerfile and the labels. Keep the `FROM` pinned by digest (find it
    with `podman pull ubuntu:24.04 && podman image inspect --format '{{.Digest}}' ubuntu:24.04`) and keep the dated snapshot. For tools that do
    not come from the archive (pip packages, models), download them in the build with the version and checksum written in the file.
@@ -54,7 +56,7 @@ seccomp profile of Podman allows it). Without `openat2` it still works, and foll
 4. **Write its checks**, `images/<course>/checks`: the commands that show the course's tools work (cpp20's compile and run C++20, build with make
    and cmake, run gdb, flex and bison). A check starts with a line `# check: what it checks`; its lines run in a terminal in `/work` with
    `sh -e`, and it passes when they end with status 0.
-5. **Check it** on any computer with Podman: `cbe-portalctl image check images/<course>`, and once `--reproducible`.
+5. **Check it** on any computer with Podman: `cbe-portalctl image check images/<course>`, and once `--reproducible` (Podman 5.6 or later).
 6. **Install it** on the server, which builds it in the runner's storage, approves it and tries it: `sudo cbe-portalctl image install
    cbe/<course> images/<course> --restart --test` (`docs/deployment-linux.md`, "An image for a whole class").
 

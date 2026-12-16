@@ -37,6 +37,8 @@ grants. The workflow needs no repository secrets.
   suites drive a real server over loopback, including the synthetic manual-exam bootstrap and the regression
   output under the runner's temporary directory.
 - Server smoke test on every platform with synthetic data and a generated credential: `/healthz` over loopback.
+- The image commands with a real Podman, on `ubuntu-24.04` (Podman 4.9) and `ubuntu-26.04` (5.7):
+  `scripts/ci/test_image_build.sh` checks an image, installs it as root in another account's storage and looks into it.
 - Windows private-input policy: a restricted temporary directory, plus checks that a private file is accepted and a
   file readable by `Everyone` is refused.
 - Frontend unit suites per platform; both Playwright suites with Chromium on Linux x64 (73 student and 125 proctor

@@ -33,6 +33,16 @@ Only the systemd units are outside: `/etc/systemd/system/cbe-server.service` and
 
 On Debian and Ubuntu: `sudo apt install podman uidmap xfsprogs`. `cbe-portalctl doctor` says what is missing.
 
+**The releases of Podman it is tried with.** CI builds and installs an image with the oldest and the newest of these for every change; `doctor` warns, and goes on, when the machine's is older or newer.
+
+| Podman | buildah (it builds the images) | Where |
+|---|---|---|
+| 4.9 | 1.33 | Ubuntu 24.04 |
+| 5.7 | 1.42 | Ubuntu 26.04 |
+
+`podman --version` and `podman info --format '{{.Host.BuildahVersion}}'` say what a machine has. After an upgrade of the system that brings another Podman, try the class images again before a class uses them:
+`sudo cbe-portalctl image install NAME DIR --replace --test`.
+
 ## Installing
 
 Download the installer for your machine from the release page, check it, and run it as root:
@@ -238,6 +248,9 @@ run as root) and an agent of another release than the server's is a warning.
 **Reproducible images.** Every image, and every file in it, is dated with `SOURCE_DATE_EPOCH` (from the environment; 2000-01-01 by default), and a Containerfile that declares `ARG SOURCE_DATE_EPOCH` gets it too.
 `--reproducible` builds everything twice from nothing (no cache) and compares the two images: the same image ID means every layer is the same, so the same files built next year give the same image. When they differ
 it names the layers that do and the step of the Containerfile that made each (a date, a log, a download that is not pinned), and ends `NOT REPRODUCIBLE`, with exit status 1. It takes twice as long as a check.
+**It needs Podman 5.6 or later to say yes**: an older one writes the random name of the build's container in every image, so two builds never have the same ID. There, `the same layers and different
+configurations` is the best answer there is, and it means that every file is the same. How the date is given depends on the builder too: `--source-date-epoch` and `--rewrite-timestamp` when its
+`podman build --help` has them, else `--timestamp` (the newer builder refuses `--timestamp` for a Containerfile that is given `SOURCE_DATE_EPOCH`).
 
 ## Containers of workspace exams
 
@@ -275,7 +288,8 @@ the workspace snapshots under `WORKSPACE_DIR`; the volume file is a disk image o
 
 | | |
 |---|---|
-| `cbe-portalctl doctor` | Checks the machine for the configuration without changing anything: systemd, the programs, Podman and its version, `newuidmap`, cgroup v2, room for the volume. |
+| `cbe-portalctl doctor` | Checks the machine for the configuration without changing anything: systemd, the programs, Podman (its version, which program it is, and on a configured server its buildah), `newuidmap`, cgroup v2, room for the volume. |
+| `image install` says `timestamp and source-date-epoch would be ambiguous`, or `sanitizing bind subdirectory ... permission denied` | The machine has a newer Podman than release v0.34.0 and the ones before it can build with. Install a later release. If `podman` was wrapped to get around it (`doctor` says where the one it uses is), remove the wrapper after the upgrade. |
 | `... belongs to 1000:1000, not to cbe-server` | A folder that is there was not made by this configuration and is left alone: give it to the account (`chown`) or choose another folder. |
 | `... has no range for cbe-runner` | The runner's account has no subordinate user ids (`/etc/subuid`, `/etc/subgid`), which rootless containers need: `usermod --add-subuids 200000-265535 --add-subgids 200000-265535 cbe-runner` with a free range. |
 | `... the user manager has to be restarted to hold the limits` | The limits could not be applied without stopping the containers that run: restart the user manager (or reboot) when no class is working, and run `configure` again. |

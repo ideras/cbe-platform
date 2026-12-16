@@ -2,6 +2,7 @@ package portalctl
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 
@@ -30,7 +31,7 @@ func TestDoctorSaysWhatItLooksAtInOrder(t *testing.T) {
   ok    program cbe-agent
   ok    room for the data: 1024 GiB free where /data/cbe-platform is
   ok    the agent: static, linux/amd64, sha256 ` + agent.Sum[:12] + `
-  ok    podman: podman version 4.9.3
+  ok    podman: podman version 4.9.3 (/usr/bin/podman)
   ok    room for the volume file: 32G (sparse: it takes disk as it is used)
 `
 	if got := findingsOf(t, f, workspaceConfig); got != want {
@@ -113,7 +114,17 @@ func TestDoctorOnTheRuntimeTheVolumeAndTheImages(t *testing.T) {
 		{"an old podman", workspaceConfig, func(f *sys.Fake) sys.System { return podmanSays(f, "podman version 3.4.4\n") },
 			"  FAIL  podman: version podman version 3.4.4 is too old: 4 or later\n", ""},
 		{"a podman that does not say its version", workspaceConfig, func(f *sys.Fake) sys.System { return podmanSays(f, "podman\n") },
-			"  ok    podman: podman\n", ""},
+			"  ok    podman: podman (/usr/bin/podman)\n", ""},
+		{"a podman with one number for a version", workspaceConfig, func(f *sys.Fake) sys.System { return podmanSays(f, "podman version 5\n") },
+			"  ok    podman: podman version 5 (/usr/bin/podman)\n", ""},
+		{"the newest podman it was tried with", workspaceConfig, func(f *sys.Fake) sys.System { return podmanSays(f, "podman version 5.7.1\n") },
+			"  ok    podman: podman version 5.7.1 (/usr/bin/podman)\n", ""},
+		{"a newer podman", workspaceConfig, func(f *sys.Fake) sys.System { return podmanSays(f, "podman version 5.10.0\n") },
+			"  warn  podman: podman version 5.10.0 (/usr/bin/podman): this release of cbe-portalctl was tried with Podman 4.9 to 5.7; try an image with image install --test before a class uses it\n", ""},
+		{"a podman of another major version", workspaceConfig, func(f *sys.Fake) sys.System { return podmanSays(f, "podman version 6.0.0-rc1\n") },
+			"  warn  podman: podman version 6.0.0-rc1 (/usr/bin/podman): ", ""},
+		{"an older podman that may do", workspaceConfig, func(f *sys.Fake) sys.System { return podmanSays(f, "podman version 4.3.1\n") },
+			"  warn  podman: podman version 4.3.1 (/usr/bin/podman): ", ""},
 		{"no memory controller", workspaceConfig, func(f *sys.Fake) sys.System {
 			f.Install("/sys/fs/cgroup/cgroup.controllers", "cpuset cpu io pids\n", 0o444)
 			return f
@@ -132,7 +143,7 @@ func TestDoctorOnTheRuntimeTheVolumeAndTheImages(t *testing.T) {
 		{"a device that is not there", device, func(f *sys.Fake) sys.System { return f },
 			"  FAIL  XFS device: /dev/sdb1 does not exist\n", "program touch"},
 		{"a device that is there", device, func(f *sys.Fake) sys.System { f.Install("/dev/sdb1", "", 0o660); f.Missing["touch"] = true; return f },
-			"  ok    podman: podman version 4.9.3\n", "XFS device"},
+			"  ok    podman: podman version 4.9.3 (/usr/bin/podman)\n", "XFS device"},
 		{"little room for the images", workspaceConfig + "CONTAINER_STORAGE_DIR=/srv/images\n", func(f *sys.Fake) sys.System {
 			f.Free["/srv"] = 8 << 30
 			return f
@@ -144,5 +155,37 @@ func TestDoctorOnTheRuntimeTheVolumeAndTheImages(t *testing.T) {
 		if !strings.Contains(got, test.want) || test.not != "" && strings.Contains(got, test.not) {
 			t.Errorf("%s:\n%s", test.name, got)
 		}
+	}
+}
+
+// On a server that is configured, the runner's own runtime says which buildah it builds with. It is asked of that account only, and only once its
+// runtime is there: podman makes a storage for whoever asks it, and doctor changes nothing.
+func TestDoctorSaysTheBuilderOfAServerThatIsConfigured(t *testing.T) {
+	f := withConfig(workspaceConfig)
+	f.Calls = nil
+	findingsOf(t, f, workspaceConfig)
+	if calls := strings.Join(f.Calls, "\n"); strings.Contains(calls, "podman info") {
+		t.Errorf("podman was asked before the server was configured:\n%s", calls)
+	}
+	if code, s := command(f, "", false, "configure", "--config", "/root/cbe.conf", "--yes"); code != 0 {
+		t.Fatalf("%s\n%s", s.out.String(), s.err.String())
+	}
+	f.Calls = nil
+	const with = "  ok    podman: podman version 4.9.3 (/usr/bin/podman), buildah 1.33.7\n"
+	if got := findingsOf(t, f, workspaceConfig); !strings.Contains(got, with) {
+		t.Errorf("the builder is not said:\n%s", got)
+	}
+	if calls := strings.Join(f.Calls, "\n"); !strings.Contains(calls, "[cbe-runner] podman info --format {{.Host.BuildahVersion}}") {
+		t.Errorf("the runner's account was not asked:\n%s", calls)
+	}
+	const without = "  ok    podman: podman version 4.9.3 (/usr/bin/podman)\n"
+	f.Failures["podman info"] = errors.New("exit status 125")
+	if got := findingsOf(t, f, workspaceConfig); !strings.Contains(got, without) {
+		t.Errorf("a runtime that does not answer:\n%s", got)
+	}
+	delete(f.Failures, "podman info")
+	f.Root = false
+	if got := findingsOf(t, f, workspaceConfig); !strings.Contains(got, without) {
+		t.Errorf("somebody who is not root cannot ask the runner's account:\n%s", got)
 	}
 }

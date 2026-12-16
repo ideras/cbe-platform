@@ -118,7 +118,7 @@ DIR is the exam package's folder, its image/ folder, or the Containerfile. It ne
 
 The agent is the file named with --agent; else, when a server is installed here, the one its runner uses (agent_binary in INSTALL_DIR/etc/runner.json); else the cbe-agent next to this program (make agent puts one beside build/cbe-portalctl). PATH is not searched. Before anything is built, it must be a static Linux program for this machine, and cbe-agent itself. The Containerfile does not copy it: the runner adds it after the last line.
 
-Every image, and every file in it, is dated SOURCE_DATE_EPOCH (from the environment; default 2000-01-01), so that the same files give the same image. --reproducible proves it: it builds everything twice from nothing and compares the two images, which takes twice as long.
+Every image, and every file in it, is dated SOURCE_DATE_EPOCH (from the environment; default 2000-01-01), so that the same files give the same image. --reproducible proves it: it builds everything twice from nothing and compares the two images, which takes twice as long. It needs Podman 5.6 or later: an older one puts a random name in every image it builds, so two are never the same.
 
 Exit status 0: the server will accept the image. 1: it will not (the line NOT ACCEPTED says why), the two builds of --reproducible differ (NOT REPRODUCIBLE), or the check could not be made.`,
 			Examples: []string{

@@ -31,6 +31,7 @@ type fakePodman struct {
 	selftest  string // what the agent prints
 	runErr    error
 	noPodman  bool
+	newer     bool // its builder has --source-date-epoch, as Podman 5.6 and later
 	agentSum  string
 	modes     map[string]os.FileMode // the mode of each build context's folder and of its files, by "context/file" ("context" for the folder, "work" for its parent)
 }
@@ -44,6 +45,17 @@ func (f *fakePodman) run(_ context.Context, args []string, stdout, stderr io.Wri
 		}
 		fmt.Fprint(stdout, "4.9.3")
 	case "build":
+		if args[1] == "--help" {
+			fmt.Fprint(stdout, "  --tag name    tagged name to apply to the built image\n  --timestamp seconds    set new timestamps\n")
+			if f.newer {
+				fmt.Fprint(stdout, "  --rewrite-timestamp    set timestamps in layers\n  --source-date-epoch seconds    set new timestamps\n")
+			}
+			return nil
+		}
+		if problem := f.refuses(args); problem != "" {
+			fmt.Fprintln(stderr, "Error: "+problem)
+			return errors.New("exit status 125")
+		}
 		f.builds++
 		dir := args[len(args)-1]
 		files := map[string]string{}
@@ -95,10 +107,25 @@ func (f *fakePodman) run(_ context.Context, args []string, stdout, stderr io.Wri
 	return nil
 }
 
+// refuses is why the builder would not take the options of a build: the older one has no --source-date-epoch, and the newer one does not take
+// SOURCE_DATE_EPOCH, in a --build-arg or as its own option, together with --timestamp.
+func (f *fakePodman) refuses(args []string) string {
+	line := strings.Join(args, " ")
+	epoch, timestamp := strings.Contains(line, "--source-date-epoch "), strings.Contains(line, "--timestamp ")
+	switch {
+	case !f.newer && (epoch || strings.Contains(line, "--rewrite-timestamp")):
+		return "unknown flag: --source-date-epoch"
+	case f.newer && timestamp && (epoch || strings.Contains(line, "SOURCE_DATE_EPOCH=")):
+		return "timestamp and source-date-epoch would be ambiguous if allowed together"
+	}
+	return ""
+}
+
+// called is every call of a command. The question of which options a build has (build --help) is not a build.
 func (f *fakePodman) called(name string) [][]string {
 	var found [][]string
 	for _, c := range f.calls {
-		if c[0] == name {
+		if c[0] == name && (len(c) < 2 || c[1] != "--help") {
 			found = append(found, c)
 		}
 	}
@@ -401,7 +428,7 @@ func TestAnImageThatFailsIsNotNamedAndIsRemoved(t *testing.T) {
 	}
 }
 
-func TestTheFoldersOfTheBuildCanBeReadByAnotherAccountWhenAskedFor(t *testing.T) {
+func TestTheFoldersOfTheBuildAreGivenToTheAccountThatBuilds(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("file modes are not what they are elsewhere")
 	}
@@ -411,21 +438,56 @@ func TestTheFoldersOfTheBuildCanBeReadByAnotherAccountWhenAskedFor(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	r.options.Readable = true
+	r.options.Builder = &Account{UID: 1002, GID: 1003}
+	var given []string
+	r.options.chown = func(path string, uid, gid int) error {
+		if uid != 1002 || gid != 1003 || len(r.fake.called("build")) != 0 {
+			t.Errorf("%s was given to %d:%d after %d builds", path, uid, gid, len(r.fake.called("build")))
+		}
+		given = append(given, path)
+		return nil
+	}
 	if result := r.check(t); !result.OK {
 		t.Fatalf("%+v", result)
 	}
-	if r.fake.modes["work"]&0o055 != 0o055 {
-		t.Errorf("the folder of the build is %v: another account cannot enter it", r.fake.modes["work"])
+	// Everything the builds read is the builder's, each file before the folder it is in and the folder of them all last: until then only root enters it.
+	var order []string
+	for _, path := range given {
+		rel, err := filepath.Rel(given[len(given)-1], path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		order = append(order, filepath.ToSlash(rel))
+	}
+	if got, want := strings.Join(order, " "), "finish/cbe-finalize.sh finish/cbe-agent finish/Containerfile finish "+
+		"author/data/train.csv author/data author/ca.crt author/Containerfile author ."; got != want {
+		t.Errorf("what was given to the builder: %s\nwant: %s", got, want)
+	}
+	if builds := r.fake.called("build"); len(builds) != 2 || builds[0][len(builds[0])-1] != filepath.Join(given[len(given)-1], "author") || builds[1][len(builds[1])-1] != filepath.Join(given[len(given)-1], "finish") {
+		t.Errorf("the folders that were given are not those of the builds: %v", builds)
+	}
+	// Nobody else enters it, and the student can read what the administrator kept private: in the image it is root's.
+	if mode := r.fake.modes["work"]; mode != 0o700 {
+		t.Errorf("the folder of the builds is %v: other accounts can look into it", mode)
 	}
 	if mode := r.fake.modes["author/Containerfile"]; mode&0o044 != 0o044 {
-		t.Errorf("the Containerfile is %v: another account cannot read it", mode)
+		t.Errorf("the Containerfile is %v: a file of that mode cannot be read by the student", mode)
 	}
 	if mode := r.fake.modes["finish/cbe-agent"]; mode&0o055 != 0o055 {
 		t.Errorf("the agent is %v", mode)
 	}
-	// Without it the author's files keep their modes.
+
+	// Files that cannot be given stop the check: nothing is built.
 	r = newRig(t, pythonFile)
+	r.options.Builder = &Account{UID: 1002, GID: 1003}
+	r.options.chown = func(string, int, int) error { return errors.New("operation not permitted") }
+	if _, err := Check(context.Background(), r.options); err == nil || err.Error() != "giving the folders of the build to the account that builds: operation not permitted" || len(r.fake.called("build")) != 0 {
+		t.Errorf("files that cannot be given: %v %v", err, r.fake.calls)
+	}
+
+	// When the runtime is this program's own account's, nothing is given and the author's files keep their modes.
+	r = newRig(t, pythonFile)
+	r.options.chown = func(path string, _, _ int) error { t.Errorf("%s was given away", path); return nil }
 	if err := os.Chmod(filepath.Join(r.dir, "image", "Containerfile"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -547,6 +609,30 @@ func TestEveryImageIsStampedWithTheSameDate(t *testing.T) {
 	}
 }
 
+// The builder of Podman 5.6 and later has options of its own for the dates, which give the date to the Containerfile as well, and refuses the older
+// ones when the Containerfile declares SOURCE_DATE_EPOCH (podman 5.7: "timestamp and source-date-epoch would be ambiguous if allowed together").
+func TestANewerBuilderIsAskedForTheDateInItsOwnWay(t *testing.T) {
+	for name, text := range map[string]string{"the Containerfile declares the date": "ARG SOURCE_DATE_EPOCH=0\n" + pythonFile, "it does not": pythonFile} {
+		r := newRig(t, text)
+		r.fake.newer = true
+		r.options.Epoch = 1700000000
+		r.options.Reproducible = true
+		if result := r.check(t); !result.OK || result.Irreproducible != "" {
+			t.Fatalf("%s: %+v\n%s", name, result, r.out)
+		}
+		built := r.fake.called("build")
+		if len(built) != 4 {
+			t.Fatalf("%s: the builds: %v", name, built)
+		}
+		for _, b := range built {
+			if line := strings.Join(b, " "); !strings.HasPrefix(line, "build --format docker --source-date-epoch 1700000000 --rewrite-timestamp --") ||
+				strings.Contains(line, "--timestamp") || strings.Contains(line, "SOURCE_DATE_EPOCH") {
+				t.Errorf("%s: a build: %s", name, line)
+			}
+		}
+	}
+}
+
 // inspectedLayers is `podman image inspect` of a finished image with its layers and the history that made them.
 func inspectedLayers(agentSum, id string, layers ...string) string {
 	history := []map[string]any{{"created_by": "/bin/sh -c #(nop) ARG V", "empty_layer": true}}
@@ -575,12 +661,12 @@ func TestReproducibleBuildsEverythingTwiceFromNothingAndComparesTheImages(t *tes
 			t.Errorf("a build that is not from nothing: %v", b)
 		}
 	}
-	// The first images are removed before the second build, which gets the same names; the self test runs once.
+	// The first images are removed before the second build, which gets the same names; the self test runs once. (The first build is build --help.)
 	var order []string
 	for _, c := range r.fake.calls {
 		order = append(order, c[0])
 	}
-	if got := strings.Join(order, " "); got != "version build build image run rmi build build image rmi" {
+	if got := strings.Join(order, " "); got != "version build build build image run rmi build build image rmi" {
 		t.Errorf("the calls: %s", got)
 	}
 

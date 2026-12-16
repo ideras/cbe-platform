@@ -127,6 +127,29 @@ func TestImageInstallAndListSayWhatTheyLack(t *testing.T) {
 	}
 }
 
+// The runtime an image is installed with is the runner account's, and root writes the folders it builds from: they are given to that account. With a
+// runtime of a test's own, which is the account the test runs as, there is nobody to give them to.
+func TestImageInstallGivesTheFoldersOfTheBuildToTheRunnersAccount(t *testing.T) {
+	c := newClassImage(t, pythonFile)
+	u, ok := c.f.Lookup("cbe-runner")
+	if !ok || u.UID == 0 {
+		t.Fatalf("the runner's account: %+v", u)
+	}
+	env := Env{Sys: c.f, Stdout: io.Discard, Stderr: io.Discard, Exe: "/opt/cbe-portal/bin/cbe-portalctl"}
+	in, err := newCourseInstall(env, "nn-2026", false, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options, _, err := in.options(c.dir, c.agent, false)
+	if err != nil || options.Builder == nil || *options.Builder != (imagecheck.Account{UID: u.UID, GID: u.GID}) {
+		t.Errorf("the builder: %+v, and the runner's account is %+v (%v)", options.Builder, u, err)
+	}
+	in.env.Podman = c.runtime.run
+	if options, _, err := in.options(c.dir, c.agent, false); err != nil || options.Builder != nil {
+		t.Errorf("with a runtime of the test's own: %+v (%v)", options.Builder, err)
+	}
+}
+
 // Settings that approve no image say so in the list; settings with no list of images get one with the first install.
 func TestImagesWhenTheRunnerApprovesNone(t *testing.T) {
 	c := newClassImage(t, pythonFile)

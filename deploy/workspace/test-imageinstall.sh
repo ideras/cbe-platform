@@ -48,7 +48,8 @@ ctl() { sudo -n "$inst/bin/cbe-portalctl" "$@" 2>&1; }
 
 pkg="$work/class"
 mkdir -p "$pkg/image"
-printf 'FROM docker.io/library/alpine:3.20\nCOPY from-the-class-image.txt /srv/from-the-class-image.txt\n' > "$pkg/image/Containerfile"
+# It mounts the certificates that are lent to the build, as images/cpp20 does: root writes them, and the runner's account has to be able to open them.
+printf 'FROM docker.io/library/alpine:3.20\nARG SOURCE_DATE_EPOCH=1\nCOPY from-the-class-image.txt /srv/from-the-class-image.txt\nRUN --mount=type=bind,source=ca.crt,target=/run/host-ca.crt,ro test -s /run/host-ca.crt\n' > "$pkg/image/Containerfile"
 echo "in the class image" > "$pkg/image/from-the-class-image.txt"
 bad="$work/bad"
 mkdir -p "$bad/image"
