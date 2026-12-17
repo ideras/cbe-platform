@@ -215,6 +215,9 @@ Points say how much; `details` should say **what happened and where to look**. L
 
 Do not give the solution, the source of a hidden test, or what is in `grading/`. Write in the language of the exam.
 
+**The image must have Python** for the two helpers below. The course image `cbe/cpp20` does not: give the exam an `image/Containerfile` that starts `FROM cbe/cpp20` and installs `python3` ([images.md](workspace/images.md)), or write `grade` in shell or C++
+and print the same blocks.
+
 **Python.** `details(checks)` of [`details.py`](../testdata/workspace/lab-pila/grading/details.py) does most of this table from what each check printed.
 
 **C and C++.** g++ can give its errors as data (GCC 9 or later), so nothing has to be read out of its text. Beside `details.py` in `grading/`:
@@ -352,7 +355,7 @@ exam's image does not have: the image is not replaced. Say in your delivery whic
 - [ ] `title` and `duration` are set, and so is the image: a course image the server has (`image:`), or an `image/Containerfile` with a base of its own (no `image:`).
 - [ ] Every TODO item has an ID the grading script uses, and its points add up.
 - [ ] `project/` holds what every student should start with and nothing else: no solution, no build output.
-- [ ] `grading/grade` runs on the course image (or on the exam's own image) and prints the JSON above.
+- [ ] `grading/grade` runs on the course image (or on the exam's own image), which has the interpreter its first line names, and prints the JSON above.
 - [ ] `grade` was tried on the solution, the starter, a file that does not compile, a wrong answer, a crash and a program that never ends.
 - [ ] Every result has `details` that say what happened and where to look, with nothing of `grading/` and no solution in them.
 - [ ] If the package has `image/`: `build/examc lab/` says its warnings (a package installed without a version), and the image has been built before publishing.
