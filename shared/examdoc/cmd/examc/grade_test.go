@@ -4,8 +4,11 @@ package main
 
 import (
 	"os"
+	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -96,28 +99,19 @@ func TestGradeSaysWhatTheServerWouldNotTake(t *testing.T) {
 	}
 }
 
-// grade is stopped with the programs it started, at its time and when it leaves one running.
-func TestGradeIsStoppedWithWhatItStarted(t *testing.T) {
-	alive := filepath.Join(t.TempDir(), "alive")
-	loop := `(while :; do echo x >> "` + alive + `"; sleep 0.05; done) `
-	lab := gradedPackage(t, loop+"\n")
-	exam, bundles, err := examdoc.CompileWorkspaceDir(lab)
-	if err != nil {
-		t.Fatal(err)
+// loop is a program that grade starts, which writes to the file alive until it is ended. On Linux it is under GNU timeout, which makes a process
+// group of its own, as graders do.
+func loop(alive string) string {
+	command := `sh -c 'while :; do echo x >> "$1"; sleep 0.05; done' loop "` + alive + `"`
+	if runtime.GOOS == "linux" {
+		return "timeout 60 " + command
 	}
-	start := time.Now()
-	captureStdout(t, func() { err = tryGrade(exam, bundles, filepath.Join(lab, "project"), 200*time.Millisecond) })
-	if err == nil || !strings.Contains(err.Error(), "the run fails (timeout): grade did not finish within 200ms") || time.Since(start) > 15*time.Second {
-		t.Errorf("%v after %s", err, time.Since(start))
-	}
-	left := gradedPackage(t, loop+`>/dev/null 2>&1 &
-sleep 0.2; echo '{"t1": {"passed": true, "details": []}, "t2": {"passed": true, "details": []}}'
-`)
-	captureStdout(t, func() {
-		if code := runGrade(left, filepath.Join(left, "project")); code != 0 {
-			t.Errorf("a grade that leaves a program running: code %d", code)
-		}
-	})
+	return command
+}
+
+// isEnded says whether the program that writes to alive has stopped writing.
+func isEnded(t *testing.T, alive string) bool {
+	t.Helper()
 	size := func() int64 {
 		info, err := os.Stat(alive)
 		if err != nil {
@@ -127,8 +121,82 @@ sleep 0.2; echo '{"t1": {"passed": true, "details": []}, "t2": {"passed": true, 
 	}
 	before := size()
 	time.Sleep(300 * time.Millisecond)
-	if after := size(); after != before {
-		t.Errorf("a program that grade started is still running: %d bytes, then %d", before, after)
+	return size() == before
+}
+
+// grade is stopped with the programs it started: at its time, and when it ends and leaves one running.
+func TestGradeIsStoppedWithWhatItStarted(t *testing.T) {
+	alive := filepath.Join(t.TempDir(), "alive")
+	lab := gradedPackage(t, loop(alive)+" &\nwait\n")
+	exam, bundles, err := examdoc.CompileWorkspaceDir(lab)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	captureStdout(t, func() { err = tryGrade(exam, bundles, filepath.Join(lab, "project"), 300*time.Millisecond) })
+	if err == nil || !strings.Contains(err.Error(), "the run fails (timeout): grade did not finish within 300ms") || time.Since(start) > 15*time.Second {
+		t.Errorf("%v after %s", err, time.Since(start))
+	}
+	if !isEnded(t, alive) {
+		t.Error("at grade's time: a program that grade started is still running")
+	}
+
+	alive = filepath.Join(t.TempDir(), "alive")
+	left := gradedPackage(t, loop(alive)+` >/dev/null 2>&1 &
+sleep 0.2; echo '{"t1": {"passed": true, "details": []}, "t2": {"passed": true, "details": []}}'
+`)
+	captureStdout(t, func() {
+		if code := runGrade(left, filepath.Join(left, "project")); code != 0 {
+			t.Errorf("a grade that leaves a program running: code %d", code)
+		}
+	})
+	if !isEnded(t, alive) {
+		t.Error("after grade: a program that grade started is still running")
+	}
+}
+
+// Ctrl+C stops grade and what it started, and the temporary folder is removed.
+func TestGradeIsStoppedByCtrlC(t *testing.T) {
+	caught := make(chan os.Signal, 1)
+	signal.Notify(caught, os.Interrupt) // so that the test's own Ctrl+C does not end the test
+	defer signal.Stop(caught)
+	alive := filepath.Join(t.TempDir(), "alive")
+	lab := gradedPackage(t, loop(alive)+" &\nwait\n")
+	exam, bundles, err := examdoc.CompileWorkspaceDir(lab)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _ := filepath.Glob(filepath.Join(os.TempDir(), "examc-grade-*"))
+	stopped := make(chan error)
+	go func() {
+		var err error
+		captureStdout(t, func() { err = tryGrade(exam, bundles, filepath.Join(lab, "project"), time.Minute) })
+		stopped <- err
+	}()
+	for start := time.Now(); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(alive); err == nil {
+			break
+		}
+		if time.Since(start) > 10*time.Second {
+			t.Fatal("grade did not start")
+		}
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-stopped:
+		if err == nil || err.Error() != "interrupted" {
+			t.Errorf("%v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Ctrl+C did not stop grade")
+	}
+	if !isEnded(t, alive) {
+		t.Error("a program that grade started is still running")
+	}
+	if after, _ := filepath.Glob(filepath.Join(os.TempDir(), "examc-grade-*")); len(after) > len(before) {
+		t.Errorf("a temporary folder is left: %v", after)
 	}
 }
 

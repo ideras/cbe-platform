@@ -294,6 +294,7 @@ Try **at least these six**. Each must give the points you expect, and `details` 
 - **`-grade` runs the code on your computer, not in a container.** Use it with your own solution and mistakes, **never with the files of a student**: those are graded by the server.
 - `grade` starts in the folder of the submission, with `HOME` and `WORK` set to it, `CBE_GRADING=1`, and `grading/` beside it. On the server those folders are `/work` and `/grading`, and `WORK` is not set. A `grade` that writes `/work` or `/grading` by hand
   works only on the server: take the first from `WORK`, or from the folder it starts in, and the second from where `grade` is, as `lab-listas` and `lab-pila` do.
+- When `grade` ends, reaches its time or is stopped with Ctrl+C, so do the programs it started (on macOS, a program under GNU `timeout` ends at its own time).
 - It needs Linux or macOS and the tools of the exam. They may be other versions than the image's, so try it once more on the server, in a test class, before the exam.
 
 ### Bundles

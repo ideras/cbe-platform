@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"exam-platform/shared/examdoc"
@@ -113,7 +114,7 @@ func tryGrade(exam examdoc.WorkspaceExam, bundles examdoc.WorkspaceBundles, subm
 
 // execGrade runs grade as the server does, and returns its standard output. What it writes to standard error is shown as it comes.
 func execGrade(folder, work string, timeout time.Duration) (string, error) {
-	interrupted, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	interrupted, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx, cancel := context.WithTimeout(interrupted, timeout)
 	defer cancel()
@@ -123,7 +124,7 @@ func execGrade(folder, work string, timeout time.Duration) (string, error) {
 	var out bytes.Buffer
 	command.Stdout, command.Stderr = &out, os.Stderr
 	command.WaitDelay = 2 * time.Second // a program that grade left running may hold its output open
-	defer ownGroup(command)()
+	defer ownSession(command)()
 	err := command.Run()
 	var exit *exec.ExitError
 	switch {
