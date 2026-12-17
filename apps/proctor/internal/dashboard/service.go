@@ -141,6 +141,8 @@ type Service struct {
 	// notWorkspace remembers the exams the server said are not workspace exams, so their roster is not asked for again.
 	notWorkspace map[string]bool
 	examImport   *examImportDraft
+	// grader is the package chosen to replace an exam's grader with.
+	grader       *graderDraft
 	pendingClass *pendingFile
 	// pendingRoster is the file previewed as the new roster of the existing class pendingRosterClass.
 	pendingRoster      *pendingFile
@@ -200,7 +202,7 @@ func (s *Service) ServiceShutdown() {
 	}
 	s.token, s.credentialFile, s.pendingCredential = "", "", nil
 	s.opts.Token = ""
-	s.examImport, s.pendingClass, s.pendingRoster, s.pendingRosterClass = nil, nil, nil, ""
+	s.examImport, s.grader, s.pendingClass, s.pendingRoster, s.pendingRosterClass = nil, nil, nil, nil, ""
 	s.downloadParent, s.downloadFolder = "", ""
 	s.downloadProgress = DownloadProgress{}
 	s.view.Connected = false
@@ -340,7 +342,7 @@ func (s *Service) connectedLocked(attempt connectAttempt, catalog Catalog) {
 		s.pendingCredential = nil
 	}
 	s.tokenNote = ""
-	s.examImport, s.pendingClass, s.pendingRoster, s.pendingRosterClass = nil, nil, nil, ""
+	s.examImport, s.grader, s.pendingClass, s.pendingRoster, s.pendingRosterClass = nil, nil, nil, nil, ""
 	s.autoSelect = s.opts.ExamID == ""
 	observation := s.view.Observation
 	s.view = View{Observation: observation, Server: attempt.server, ExamID: s.opts.ExamID, CredentialAvailable: true, Connected: true, Loading: true, Stale: true, Catalog: catalog, CatalogLoaded: true}
@@ -389,7 +391,7 @@ func (s *Service) Disconnect() (View, error) {
 	s.epoch++
 	s.link++
 	s.autoSelect = false
-	s.examImport, s.pendingClass, s.pendingRoster, s.pendingRosterClass = nil, nil, nil, ""
+	s.examImport, s.grader, s.pendingClass, s.pendingRoster, s.pendingRosterClass = nil, nil, nil, nil, ""
 	observation := s.view.Observation
 	s.view = View{Observation: observation, Server: s.view.Server, ExamID: s.opts.ExamID, CredentialAvailable: s.token != "" || s.opts.Token != "", Stale: true}
 	s.mu.Unlock()

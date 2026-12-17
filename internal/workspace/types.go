@@ -351,6 +351,10 @@ type Repository interface {
 	// without what they printed.
 	Grading(ctx context.Context, id int64) (GradingRecord, error)
 	Gradings(ctx context.Context, session string) ([]GradingRecord, error)
+	// GraderUse reads what replacing the exam's grader would meet, and ReplaceGrader replaces it: hash is the new grading bundle and document
+	// the exam's, which names it. ErrGraderBusy while a run of the exam is waiting or going, and then nothing is changed.
+	GraderUse(ctx context.Context, examID string) (GraderUse, error)
+	ReplaceGrader(ctx context.Context, examID, hash string, document Document) (GraderUse, error)
 }
 
 // Grading states and the codes of why a grading failed (Phase 6).
@@ -413,7 +417,9 @@ type GradingRecord struct {
 	Points          *float64
 	Max             *float64
 	ConfirmedAt     *time.Time
-	Results         []GradingResult
+	// GradingHash is the grading bundle the run was queued with. The exam has another one now if its grader was replaced since.
+	GradingHash string
+	Results     []GradingResult
 }
 
 // GradeSummary is what the roster says of a student's grade: the confirmed grading if there is one, else the latest.
@@ -424,7 +430,9 @@ type GradeSummary struct {
 	Points    *float64
 	Max       *float64
 	Confirmed bool
-	At        time.Time
+	// Earlier says that the grader was replaced since the run was made.
+	Earlier bool
+	At      time.Time
 }
 
 // Image build states, and the codes of why a build failed (Phase 7): the runner's (containerfile, base, build, timeout, verify, policy), and the

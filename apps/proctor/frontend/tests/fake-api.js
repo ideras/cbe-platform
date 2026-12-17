@@ -120,7 +120,7 @@ const final = { final_version_id: 12, version_seq: 3, reason: 'explicit_submit',
 // assert what an action called.
 const nativeCalls = [];
 const record = name => nativeCalls.push(name);
-const calls = { release: [], force: [], purge: [], image: [], timeline: [], select: [], connect: [], windows: [], saved: [], chooseCredential: 0, chooseExam: 0, chosenFor: [], importExam: 0, imported: [], discardImport: 0, deleteExam: [], chooseClassFile: 0, createClass: [], discardClassFile: 0, renameClass: [], deleteClass: [], chooseRosterFile: [], replaceRoster: [], discardRosterFile: 0, disconnect: 0, classRoster: [], publish: [], publishTimed: [], endTimes: [], pin: [], unpublish: [], download: [], prepareDownload: [], chooseDownloadFolder: [], openDownloadFolder: 0, quit: 0, erasePreview: [], erase: [] };
+const calls = { release: [], force: [], purge: [], image: [], timeline: [], select: [], connect: [], windows: [], saved: [], chooseCredential: 0, chooseExam: 0, chosenFor: [], importExam: 0, imported: [], discardImport: 0, deleteExam: [], chooseClassFile: 0, createClass: [], discardClassFile: 0, renameClass: [], deleteClass: [], chooseRosterFile: [], replaceRoster: [], discardRosterFile: 0, disconnect: 0, classRoster: [], publish: [], publishTimed: [], endTimes: [], pin: [], unpublish: [], download: [], prepareDownload: [], chooseDownloadFolder: [], openDownloadFolder: 0, quit: 0, erasePreview: [], erase: [], grader: [] };
 const FAMOUS = ['Ada Lovelace', 'Grace Hopper', 'Alan Turing', 'Edsger Dijkstra'];
 function rosterOf(id) {
   if (rosterOverride[id]) return rosterOverride[id];
@@ -389,6 +389,22 @@ export async function EraseWorkspaceExam(examId, students, confirmed) {
   exams = exams.map(item => item === entry ? { ...item, erased_at: AT } : item);
   return { students, bytes: students * 2600000, pending: erasePending };
 }
+// Replacing an exam's grader: `graderChoice` is what the server says of the package the proctor chooses (null: they cancel the picker).
+let graderChoice = null, graderRefused = '', graderDelay = 0;
+export async function ChooseGrader(examId) {
+  calls.grader.push({ call: 'choose', examId });
+  if (!graderChoice) return { cancelled: true, id: '', problems: [] };
+  if (graderChoice.fails) throw new Error(graderChoice.fails);
+  const choice = { cancelled: false, folder: 'exam-2', title: 'Practice exam', files: 4, has_grader: true, same: false, running: 0, graded: 8, confirmed: 5, problems: [], ...structuredClone(graderChoice) };
+  return { ...choice, id: choice.problems.length || choice.same ? '' : `grader-${calls.grader.length}` };
+}
+export async function ReplaceGrader(examId, selectionId, confirmed) {
+  calls.grader.push({ call: 'replace', examId, selectionId, confirmed });
+  if (graderDelay) await new Promise(resolve => setTimeout(resolve, graderDelay));
+  if (graderRefused) throw new Error(graderRefused);
+  return { running: 0, graded: graderChoice.graded ?? 8, confirmed: graderChoice.confirmed ?? 5 };
+}
+export async function DiscardGrader(selectionId) { calls.grader.push({ call: 'discard', selectionId }); }
 export function OnCloseRequested(listener) { closeListener = listener; return () => { closeListener = () => {}; }; }
 // Windows: the fake records what Go would open. Pages for the other windows are loaded directly by the tests.
 export async function OpenMonitoring() { if (!selectedExam) throw new Error('Choose an exam to monitor first.'); calls.windows.push({ name: 'monitoring', url: '/#/monitoring' }); }
@@ -539,6 +555,7 @@ window.ProctorHarness = {
   working(value) { workingStudents = value; }, studentsLogInLate(value) { lateStudents = value; }, examFile(value) { nextImportFile = value ? { format: 'question', preview: { content: sampleContent, ...value } } : null; }, holdImportValidation() { holdValidation = true; }, releaseImportValidation() { holdValidation = false; releaseValidation?.(); }, importFails(value) { importFails = value; }, publishFails(value) { publishFails = value; }, pinFails(value) { pinFails = value; }, examPin(value) { examPin = value; }, examEndsAt(id, value) { exams.find(item => item.exam_id === id).ends_at = value; }, examWindow(id, value) { Object.assign(exams.find(item => item.exam_id === id), value); }, deleteExamFails(value) { deleteExamFails = value; },
   deleteScreenshots(value) { deleteScreenshots = value; }, deleteFilesPending(value) { deleteFilesPending = value; }, holdDelete() { deferDelete = true; }, releaseDelete() { deferDelete = false; releaseDelete?.(); },
   // Students still working in an exam that is not published, and a change in how many submissions an exam has since the page last looked.
+  grader(choice, { refused = '', delay = 0 } = {}) { graderChoice = choice; graderRefused = refused; graderDelay = delay; },
   erase(state, pending = 0, refused = '') { eraseState = state; erasePending = pending; eraseRefused = refused; },
   examWorking(id, value) { workingIn[id] = value; }, examSessions(id, value) { exams.find(item => item.exam_id === id).total_sessions = value; }, catalogDown(value) { catalogDown = value; }, serverVersion(value) { serverVersion = value; }, stale(value) { stale = value; }, imagesMissing(value) { imageMissing = value; },
   failForce(value) { failForce = value; }, holdForce() { deferForce = true; }, releaseForce() { releaseForce?.(); }, originalSubmit() { forceStatus = 'submitted'; }, partialPurge() { partialPurge = true; },

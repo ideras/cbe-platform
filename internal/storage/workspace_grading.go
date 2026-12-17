@@ -14,7 +14,8 @@ import (
 func (s Workspaces) CreateGrading(ctx context.Context, session string, submission int64, now time.Time) (int64, error) {
 	var id int64
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, `INSERT INTO workspace_gradings(session_id, submission_id, state, queued_at) VALUES (?, ?, 'queued', ?)`, session, submission, timestamp(now))
+		result, err := tx.ExecContext(ctx, `INSERT INTO workspace_gradings(session_id, submission_id, state, queued_at, grading_hash) VALUES (?1, ?2, 'queued', ?3,
+			COALESCE((SELECT w.grading_hash FROM workspace_exams w JOIN sessions s ON s.exam_id = w.exam_id WHERE s.session_id = ?1), ''))`, session, submission, timestamp(now))
 		if err != nil {
 			return err
 		}
@@ -136,7 +137,7 @@ func (s Workspaces) failUnfinished(ctx context.Context, update string, args ...a
 }
 
 const gradingColumns = `grading_id, session_id, submission_id, state, failure, failure_text, queued_at, started_at, finished_at, exit_code, timed_out, duration_ms,
-	stdout_truncated, stderr_truncated, skipped, points, max_points, confirmed_at`
+	stdout_truncated, stderr_truncated, skipped, points, max_points, confirmed_at, grading_hash`
 
 // scanGrading reads a row of gradingColumns, and then the two output columns when withOutput.
 func scanGrading(row scanner, withOutput bool) (workspace.GradingRecord, error) {
@@ -146,7 +147,7 @@ func scanGrading(row scanner, withOutput bool) (workspace.GradingRecord, error) 
 	var code sql.NullInt64
 	var points, max sql.NullFloat64
 	dest := []any{&g.ID, &g.SessionID, &g.SubmissionID, &g.State, &g.Failure, &g.FailureText, &queued, &started, &finished, &code, &g.TimedOut, &g.DurationMS,
-		&g.StdoutTruncated, &g.StderrTruncated, &skipped, &points, &max, &confirmed}
+		&g.StdoutTruncated, &g.StderrTruncated, &skipped, &points, &max, &confirmed, &g.GradingHash}
 	if withOutput {
 		dest = append(dest, &g.Stdout, &g.Stderr)
 	}
@@ -303,9 +304,10 @@ func (s Workspaces) GradeSheet(ctx context.Context, examID string) ([]workspace.
 }
 
 func (s Workspaces) gradesOf(ctx context.Context, examID string) (map[string]*workspace.GradeSummary, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT session_id, grading_id, state, failure, points, max_points, confirmed_at, COALESCE(finished_at, started_at, queued_at) FROM (
-			SELECT g.*, ROW_NUMBER() OVER (PARTITION BY g.session_id ORDER BY (g.confirmed_at IS NOT NULL) DESC, g.grading_id DESC) AS rank
-			FROM workspace_gradings g JOIN sessions s ON s.session_id = g.session_id WHERE s.exam_id = ?) WHERE rank = 1`, examID)
+	rows, err := s.db.QueryContext(ctx, `SELECT session_id, grading_id, state, failure, points, max_points, confirmed_at, earlier, COALESCE(finished_at, started_at, queued_at) FROM (
+			SELECT g.*, g.grading_hash <> w.grading_hash AS earlier, ROW_NUMBER() OVER (PARTITION BY g.session_id ORDER BY (g.confirmed_at IS NOT NULL) DESC, g.grading_id DESC) AS rank
+			FROM workspace_gradings g JOIN sessions s ON s.session_id = g.session_id JOIN workspace_exams w ON w.exam_id = s.exam_id
+			WHERE s.exam_id = ?) WHERE rank = 1`, examID)
 	if err != nil {
 		return nil, err
 	}
@@ -316,7 +318,7 @@ func (s Workspaces) gradesOf(ctx context.Context, examID string) (map[string]*wo
 		var grade workspace.GradeSummary
 		var points, max sql.NullFloat64
 		var confirmed sql.NullString
-		if err := rows.Scan(&session, &grade.GradingID, &grade.State, &grade.Failure, &points, &max, &confirmed, &at); err != nil {
+		if err := rows.Scan(&session, &grade.GradingID, &grade.State, &grade.Failure, &points, &max, &confirmed, &grade.Earlier, &at); err != nil {
 			return nil, err
 		}
 		if points.Valid {

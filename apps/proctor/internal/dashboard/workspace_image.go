@@ -351,6 +351,11 @@ func workspaceImportForm(pending *pendingWorkspace, pin string) ([]byte, string,
 	if pending.bundles.Image != nil {
 		parts = append(parts, formPart{"image", pending.bundles.Image.Data})
 	}
+	return multipartForm(parts)
+}
+
+// multipartForm is a multipart form with these fields, and its content type.
+func multipartForm(parts []formPart) ([]byte, string, error) {
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
 	for _, part := range parts {

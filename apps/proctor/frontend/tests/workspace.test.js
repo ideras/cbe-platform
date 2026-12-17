@@ -103,6 +103,7 @@ test('a grade says in words where it stands, and is advisory until it is confirm
   assert.deepEqual(gradeLine({ state: 'running' }), { text: 'Being graded…', note: '', tone: 'active' });
   assert.deepEqual(gradeLine({ state: 'done', points: 16, max_points: 40, confirmed: false }), { text: '16 of 40 points', note: gradeNote, tone: 'neutral' });
   assert.deepEqual(gradeLine({ state: 'done', points: 16, max_points: 40, confirmed: true }), { text: '16 of 40 points', note: 'confirmed', tone: 'ok' });
+  assert.equal(gradeLine({ state: 'done', points: 16, max_points: 40, confirmed: true, earlier_grader: true }).note, 'confirmed, from an earlier grader');
   assert.equal(gradeLine({ state: 'failed', failure: 'timeout' }).text, 'Grading failed: it did not end in time');
   assert.equal(gradeLine({ state: 'failed', failure: 'timeout' }).tone, 'lock');
   assert.equal(failureLabel('something new'), 'it failed');

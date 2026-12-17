@@ -48,6 +48,8 @@ type WorkspaceAPI interface {
 	Grading(ctx context.Context, id int64) (workspace.AdminGrading, error)
 	ConfirmGrading(ctx context.Context, id int64) error
 	UnconfirmGrading(ctx context.Context, id int64) error
+	CheckGrader(ctx context.Context, examID string, document []byte) (workspace.GraderCheck, error)
+	ReplaceGrader(ctx context.Context, examID string, document, grading []byte) (workspace.GraderUse, error)
 	// Images (Phase 7): a proctor builds an exam's own image before publishing, and reads the build and its log.
 	StartImageBuild(ctx context.Context, examID string, rebuild bool) (workspace.ImageView, error)
 	ImageView(ctx context.Context, examID string, withLog bool, logFrom int64) (workspace.ImageView, error)
@@ -77,6 +79,10 @@ func workspaceError(w http.ResponseWriter, logger *slog.Logger, operation string
 		writeError(w, http.StatusConflict, "this student has not submitted anything")
 	case errors.Is(err, workspace.ErrBusy):
 		writeError(w, http.StatusConflict, "this student is already waiting to be graded or being graded")
+	case errors.Is(err, workspace.ErrGraderBusy):
+		writeError(w, http.StatusConflict, "a grading of this exam is waiting or running, so its grader cannot be replaced now; nothing was changed")
+	case errors.Is(err, workspace.ErrSameGrader):
+		writeError(w, http.StatusConflict, "the exam already has this grader; nothing was changed")
 	case errors.Is(err, workspace.ErrNotGraded):
 		writeError(w, http.StatusConflict, "only a run that is done can be confirmed")
 	case errors.Is(err, workspace.ErrErased):
@@ -97,46 +103,55 @@ func workspaceError(w http.ResponseWriter, logger *slog.Logger, operation string
 	}
 }
 
+// packageParts reads the parts of a workspace package out of multipart form data: each name in limits, with the most bytes it may have. What
+// it cannot read it answers, and returns nil.
+func packageParts(w http.ResponseWriter, r *http.Request, limits map[string]int64, names string) map[string][]byte {
+	// A package can be 40 MiB, which the server's usual limits of seconds for a request are too short for on a slow link.
+	controller := http.NewResponseController(w)
+	_ = controller.SetReadDeadline(time.Now().Add(5 * time.Minute))
+	_ = controller.SetWriteDeadline(time.Now().Add(5 * time.Minute))
+	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "multipart/form-data" || params["boundary"] == "" {
+		writeError(w, http.StatusUnsupportedMediaType, "Content-Type must be multipart/form-data")
+		return nil
+	}
+	reader := multipart.NewReader(http.MaxBytesReader(w, r.Body, maxImportBytes), params["boundary"])
+	parts := map[string][]byte{}
+	for {
+		part, err := reader.NextPart()
+		if errors.Is(err, io.EOF) {
+			return parts
+		}
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "the form could not be read")
+			return nil
+		}
+		limit, known := limits[part.FormName()]
+		if !known {
+			writeError(w, http.StatusBadRequest, "unknown part "+strconv.Quote(part.FormName())+"; the parts are "+names)
+			return nil
+		}
+		if _, again := parts[part.FormName()]; again {
+			writeError(w, http.StatusBadRequest, "the part "+part.FormName()+" is there twice")
+			return nil
+		}
+		data, err := io.ReadAll(io.LimitReader(part, limit+1))
+		if err != nil || int64(len(data)) > limit {
+			writeError(w, http.StatusRequestEntityTooLarge, "the part "+part.FormName()+" is too large")
+			return nil
+		}
+		parts[part.FormName()] = data
+	}
+}
+
 // importWorkspaceHandler takes a workspace package: multipart form data with the compiled document (document), the starter bundle
 // (starter) and, when the package has them, the grading bundle (grading) and the build context of the exam's own image (image).
 func importWorkspaceHandler(api WorkspaceAPI, logger *slog.Logger) http.HandlerFunc {
+	limits := map[string]int64{"document": workspace.MaxDocumentBytes, "starter": workspace.MaxBundleBytes, "grading": workspace.MaxBundleBytes, "image": workspace.MaxBundleBytes}
 	return func(w http.ResponseWriter, r *http.Request) {
-		// A package can be 40 MiB, which the server's usual limits of seconds for a request are too short for on a slow link.
-		controller := http.NewResponseController(w)
-		_ = controller.SetReadDeadline(time.Now().Add(5 * time.Minute))
-		_ = controller.SetWriteDeadline(time.Now().Add(5 * time.Minute))
-		mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if err != nil || mediaType != "multipart/form-data" || params["boundary"] == "" {
-			writeError(w, http.StatusUnsupportedMediaType, "Content-Type must be multipart/form-data")
+		parts := packageParts(w, r, limits, "document, starter, grading and image")
+		if parts == nil {
 			return
-		}
-		reader := multipart.NewReader(http.MaxBytesReader(w, r.Body, maxImportBytes), params["boundary"])
-		parts := map[string][]byte{}
-		limits := map[string]int64{"document": workspace.MaxDocumentBytes, "starter": workspace.MaxBundleBytes, "grading": workspace.MaxBundleBytes, "image": workspace.MaxBundleBytes}
-		for {
-			part, err := reader.NextPart()
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			if err != nil {
-				writeError(w, http.StatusBadRequest, "the form could not be read")
-				return
-			}
-			limit, known := limits[part.FormName()]
-			if !known {
-				writeError(w, http.StatusBadRequest, "unknown part "+strconv.Quote(part.FormName())+"; the parts are document, starter, grading and image")
-				return
-			}
-			if _, again := parts[part.FormName()]; again {
-				writeError(w, http.StatusBadRequest, "the part "+part.FormName()+" is there twice")
-				return
-			}
-			data, err := io.ReadAll(io.LimitReader(part, limit+1))
-			if err != nil || int64(len(data)) > limit {
-				writeError(w, http.StatusRequestEntityTooLarge, "the part "+part.FormName()+" is too large")
-				return
-			}
-			parts[part.FormName()] = data
 		}
 		id, err := api.Import(r.Context(), r.PathValue("id"), parts["document"], parts["starter"], parts["grading"], parts["image"])
 		if err != nil {
@@ -146,6 +161,33 @@ func importWorkspaceHandler(api WorkspaceAPI, logger *slog.Logger) http.HandlerF
 		writeJSON(w, http.StatusCreated, struct {
 			ID string `json:"exam_id"`
 		}{id})
+	}
+}
+
+// workspaceGraderCheckHandler says what replacing the exam's grader with a package's would meet. The body is the package's compiled document.
+func workspaceGraderCheckHandler(api WorkspaceAPI, logger *slog.Logger) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		document, err := io.ReadAll(http.MaxBytesReader(w, r.Body, workspace.MaxDocumentBytes))
+		if err != nil {
+			writeError(w, http.StatusRequestEntityTooLarge, "the document is too large")
+			return
+		}
+		check, err := api.CheckGrader(r.Context(), r.PathValue("id"), document)
+		workspaceAnswer(w, logger, "check a grader", check, err)
+	}
+}
+
+// workspaceGraderHandler replaces the exam's grader: multipart form data with a package's compiled document (document) and its grading bundle
+// (grading).
+func workspaceGraderHandler(api WorkspaceAPI, logger *slog.Logger) http.HandlerFunc {
+	limits := map[string]int64{"document": workspace.MaxDocumentBytes, "grading": workspace.MaxBundleBytes}
+	return func(w http.ResponseWriter, r *http.Request) {
+		parts := packageParts(w, r, limits, "document and grading")
+		if parts == nil {
+			return
+		}
+		use, err := api.ReplaceGrader(r.Context(), r.PathValue("id"), parts["document"], parts["grading"])
+		workspaceAnswer(w, logger, "replace a grader", use, err)
 	}
 }
 

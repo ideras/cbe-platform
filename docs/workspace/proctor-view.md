@@ -35,6 +35,12 @@ before it runs out.
 The number is the free memory divided by what one workspace of the exam may use (the published workspace exam's, or 1 GB when none is published). It counts every student of the class who has no container yet and
 has not finished, absent ones too.
 
+## Replacing the grader (GRADE-1)
+
+A workspace exam whose students' work was not erased has **Replace grader…** on its card. The window asks for the corrected package's `workspace.md`, shows the package, how many students were
+graded and how many grades are confirmed, and asks for a tick. A package that cannot grade the exam lists why; one whose grading folder is the exam's already says so; another title
+and a run that is going are warnings, and the server decides. Afterwards the window says to grade again, and opens the monitoring window. What is replaced and what stays: [grading.md](grading.md).
+
 ## Erasing student work (SLOT-8)
 
 A workspace exam that students took has an eraser on its card, hidden while the exam is published and off while a student is working. It erases the students' files, saved history,
@@ -98,7 +104,7 @@ window's whole width: a wider window gives the history, the files, the grading a
   for each TODO of the exam, *Passed* or *Not passed*, the points of what it is worth, and the log of the grade program; a key of the output that is not a TODO
   is shown and said not to count; a TODO the output does not mention says so. *What the run printed* has standard output and standard error as text. A failed run
   says why and shows the same. **Confirm this grade** makes the run the student's grade (and takes the confirmation from another run of theirs); **Take the
-  confirmation back** makes it advisory again. A run that is going shows its end without a click. The summary above the tabs has a *Grade* row: the confirmed run's
+  confirmation back** makes it advisory again. A run made before the exam's grader was replaced says **Earlier grader**, here and in the roster. A run that is going shows its end without a click. The summary above the tabs has a *Grade* row: the confirmed run's
   grade, or the latest's.
 - **Terminals:** a grid with a row for each terminal the student had (what it was, when it started, how it ended, how much it printed). **Choosing a row**
   (click, or Enter or Space; the arrow keys, Home and End move between rows) shows its replay under the grid and scrolls the window to it, so that it is
@@ -135,6 +141,8 @@ All need the admin token. `{id}` is a session, snapshot, submission or terminal 
 | `GET /admin/workspace/terminal/{id}/cast` | the asciinema v2 transcript |
 | `POST /admin/workspace/exam/{exam}/grade` `{"sessions": [...]}` | queue the latest submission of the exam's students, or of those named (none named is all): `202 {queued: [run…], skipped: [{session_id, account_number, reason}]}`; 409 when the exam has no grading folder |
 | `POST /admin/workspace/session/{session}/grade` `{"submission": id}` | queue one student's latest submission (or the one named): `202 {grading: run}`; 409 with nothing submitted, or a run already waiting or going |
+| `POST /admin/workspace/exam/{exam}/grader/check` (a package's compiled document) | what replacing the exam's grader with the package's would meet: `{running, graded, confirmed, has_grader, same, problems: [...]}`. It changes nothing |
+| `PUT /admin/workspace/exam/{exam}/grader` (multipart: `document`, `grading`) | replace the exam's grader (GRADE-1): `{running, graded, confirmed}`; 400 with every problem when the package's TODO items or points are not the exam's, 409 while a run is waiting or going and for the grader the exam already has |
 | `GET /admin/workspace/session/{session}/gradings` | the student's runs, newest first, with their results (not what they printed), and the exam's TODOs |
 | `GET /admin/workspace/grading/{id}` | one run with what it printed |
 | `POST /admin/workspace/grading/{id}/confirm`, `.../unconfirm` | confirm a finished run as the student's grade, or take it back; 409 for a run that is not done |

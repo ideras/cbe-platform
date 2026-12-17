@@ -108,6 +108,8 @@ func workspaceRoutes(mux, admin *http.ServeMux, sessions SessionAPI, logger *slo
 	admin.Handle("GET /admin/workspace/session/{id}/report", workspaceReportHandler(workspace, logger))
 	admin.Handle("GET /admin/workspace/terminal/{id}/cast", workspaceCastHandler(workspace, logger))
 	admin.Handle("POST /admin/workspace/exam/{id}/grade", workspaceGradeExamHandler(workspace, logger))
+	admin.Handle("POST /admin/workspace/exam/{id}/grader/check", workspaceGraderCheckHandler(workspace, logger))
+	admin.Handle("PUT /admin/workspace/exam/{id}/grader", workspaceGraderHandler(workspace, logger))
 	admin.Handle("POST /admin/workspace/session/{id}/grade", workspaceGradeSessionHandler(workspace, logger))
 	admin.Handle("GET /admin/workspace/session/{id}/gradings", workspaceGradingsHandler(workspace, logger))
 	admin.Handle("GET /admin/workspace/grading/{id}", workspaceGradingHandler(workspace, logger))
