@@ -245,6 +245,8 @@ func TestStudentEvaluationJSONShowsTheRunsErrorsAsPrinted(t *testing.T) {
 		{"one endless line", Grading{Results: failed, Stderr: "a" + strings.Repeat("ñ", maxRunErrors)}, "a" + strings.Repeat("ñ", maxRunErrors/2-1) + "\n" + outputCut},
 		{"nothing printed", Grading{Results: failed, Stderr: " \n"}, ""},
 		{"every TODO passed", Grading{Results: failed[:1], Stderr: printed}, ""},
+		{"the exam wrote the details of one TODO that failed, and not of the other", Grading{Results: []GradingResult{{TodoID: "t1", Known: true, Details: []EvaluationDetail{{Kind: "output", Text: "error: x"}}}, failed[1]}, Stderr: printed}, ""},
+		{"the exam wrote an empty list", Grading{Results: []GradingResult{{TodoID: "t1", Known: true, Details: []EvaluationDetail{}}}, Stderr: printed}, ""},
 		{"only what is not a TODO failed", Grading{Results: []GradingResult{failed[0], {TodoID: "zz"}}, Stderr: printed}, ""},
 	} {
 		raw, err := renderStudentEvaluationJSON(ExamEntry{}, Student{}, WorkspaceGradings{Todos: []GradingTodo{{ID: "t1"}, {ID: "t2"}}}, test.run, nil)

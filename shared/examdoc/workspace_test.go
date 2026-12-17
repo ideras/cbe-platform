@@ -783,6 +783,20 @@ func TestTheWarningsOfAnImageCanBeSwitchedOff(t *testing.T) {
 	}
 }
 
+// The example whose grade program writes the details of the report (details.py) is a package a teacher can import as it is.
+func TestTheDetailsExampleCompiles(t *testing.T) {
+	exam, bundles, err := CompileWorkspaceDir("../../testdata/workspace/lab-pila")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(exam.Content.Todos) != 2 || exam.Content.Todos[0].ID != "t1" || *exam.Content.Todos[0].Points+*exam.Content.Todos[1].Points != 10 {
+		t.Errorf("todos = %+v", exam.Content.Todos)
+	}
+	if bundles.Grading == nil || !bytes.Contains(bundles.Grading.Data, []byte("details.py")) {
+		t.Error("details.py is not in the grading bundle")
+	}
+}
+
 // The example package with its own image: its compiled document names the image bundle, and the bundle is the context of a Containerfile
 // that builds a library in one stage and installs it in the other, both from the course image.
 func TestTheImageExampleMatchesItsCompiledDocument(t *testing.T) {

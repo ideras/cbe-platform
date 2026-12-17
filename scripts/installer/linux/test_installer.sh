@@ -25,7 +25,7 @@ fi
 
 prefix=$work/opt
 as_root sh "$run" -- --prefix "$prefix" --no-configure --no-link >"$work/install.log" 2>&1 || { cat "$work/install.log"; fail "the install"; }
-for file in bin/cbe-portal-server bin/cbe-runner bin/cbe-quota-helperd bin/cbe-portalctl bin/cbe-agent bin/examc uninstall.sh VERSION ARCH share/docs/deployment-linux.md share/examples/lab-listas/workspace.md share/examples/lab-listas-own-base/image/Containerfile; do
+for file in bin/cbe-portal-server bin/cbe-runner bin/cbe-quota-helperd bin/cbe-portalctl bin/cbe-agent bin/examc uninstall.sh VERSION ARCH share/docs/deployment-linux.md share/examples/lab-listas/workspace.md share/examples/lab-listas-own-base/image/Containerfile share/examples/lab-pila/grading/details.py; do
   [ -e "$prefix/$file" ] || fail "$file was not installed"
 done
 [ -x "$prefix/bin/cbe-portalctl" ] && [ -x "$prefix/uninstall.sh" ] || fail "the programs are not executable"

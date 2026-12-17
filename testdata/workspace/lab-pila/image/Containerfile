@@ -1,0 +1,2 @@
+# Only Python is needed. The server adds the student's account, the agent and the rest of what a workspace has.
+FROM docker.io/library/python:3.12-slim

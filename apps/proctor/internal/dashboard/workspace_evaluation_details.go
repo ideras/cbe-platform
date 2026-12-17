@@ -17,8 +17,9 @@ const (
 	brokenRune    = "\uFFFD"
 )
 
-// checkDetails are how the detail of a check begins, for the grade programs written so far. They tell where a check's name ends,
-// because a name may hold ": " itself, and that a log is a list of checks at all.
+// checkDetails are how the detail of a check begins, for the grade programs written before they could give their own details. They tell
+// where a check's name ends, because a name may hold ": " itself, and that a log is a list of checks at all. The list does not grow: a
+// grade program with other messages writes its details.
 var checkDetails = []string{
 	"Traceback", "esperado ", "OK", "terminate called", "In file included",
 	"contenido incorrecto", "muestras incorrectas", "tamaño o tipo incorrecto", "estado incorrecto",
@@ -46,13 +47,35 @@ var sourceLanguages = map[string]string{
 	".py": "python", ".c": "c", ".cc": "cpp", ".cpp": "cpp", ".cxx": "cpp", ".h": "cpp", ".hpp": "cpp",
 }
 
+// reportDetails are the details blocks of a TODO: those that the grade program wrote, or else what its log says. The grader's frames and
+// paths are left out of both; only the grade program knows what else of it a student may not see.
+func reportDetails(row evaluationRow) []EvaluationDetail {
+	if row.details == nil {
+		return detailsFromLog(row.feedback)
+	}
+	details := make([]EvaluationDetail, 0, len(row.details))
+	for _, given := range row.details {
+		text := given.Text
+		if given.Kind == "text" || given.Kind == "output" {
+			text = strings.Join(withoutGraderFrames(strings.Split(logNewlines.Replace(text), "\n")), "\n")
+		}
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		detail := newEvaluationDetail(given.Kind, text)
+		detail.Lang, detail.Tone = given.Lang, given.Tone
+		details = append(details, detail)
+	}
+	return details
+}
+
 // detailsFromLog is a TODO's log as the details blocks of the evaluation format: the student's lines of a traceback as code, what
 // the checks, the compiler and a crash printed as output. A log that is not a list of checks is one block of text. Nothing of the
 // grader's own files is in them, and a log that says something always gives at least one block.
-func detailsFromLog(log string) []evaluationDetail {
+func detailsFromLog(log string) []EvaluationDetail {
 	log = strings.TrimRight(logColors.ReplaceAllString(logNewlines.Replace(log), ""), " \t\n")
 	if log == "" {
-		return []evaluationDetail{}
+		return []EvaluationDetail{}
 	}
 	body, cut := strings.CutSuffix(log, serverLogCut)
 	checks, known := parseLog(body)
@@ -61,7 +84,7 @@ func detailsFromLog(log string) []evaluationDetail {
 		if strings.TrimSpace(text) == "" {
 			text = outputCut
 		}
-		return []evaluationDetail{newEvaluationDetail("text", text)}
+		return []EvaluationDetail{newEvaluationDetail("text", text)}
 	}
 	checks[len(checks)-1].cut = cut
 	var groups logGroups
@@ -71,8 +94,8 @@ func detailsFromLog(log string) []evaluationDetail {
 	return groups.details()
 }
 
-func newEvaluationDetail(kind, text string) evaluationDetail {
-	return evaluationDetail{Kind: kind, Text: graderPath.ReplaceAllString(text, "…")}
+func newEvaluationDetail(kind, text string) EvaluationDetail {
+	return EvaluationDetail{Kind: kind, Text: graderPath.ReplaceAllString(text, "…")}
 }
 
 type checkKind int
@@ -340,8 +363,8 @@ func withoutHarness(lines []string) []string {
 	return append(messages, kept...)
 }
 
-func (g logGroups) details() []evaluationDetail {
-	details := make([]evaluationDetail, 0, len(g))
+func (g logGroups) details() []EvaluationDetail {
+	details := make([]EvaluationDetail, 0, len(g))
 	for _, group := range g {
 		if len(group.code) > 0 {
 			code := newEvaluationDetail("code", strings.Join(group.code, "\n"))

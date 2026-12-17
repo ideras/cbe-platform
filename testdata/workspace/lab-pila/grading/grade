@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Hidden tests of lab-pila. Standard output is the JSON alone. Each TODO has its log, for the proctor, and its details, for the student
+(details.py)."""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True  # no __pycache__ in the package when you try it on your computer
+from details import details, note  # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+os.chdir(os.environ.get("WORK", "/work"))
+
+TODOS = {
+    # TODO: the function, what each case is worth, and the names the student sees.
+    "t1": ("sumar", 2, ["Varios elementos", "Pila vacía", "Números negativos"]),
+    "t2": ("cima", 2, ["Varios elementos", "Pila vacía"]),
+}
+
+
+def run(function, number):
+    """What the case printed, or "" when it passed."""
+    try:
+        done = subprocess.run([sys.executable, "-B", str(HERE / "cases.py"), function, str(number)],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=5)
+    except subprocess.TimeoutExpired:
+        return "tiempo agotado: ¿hay un ciclo que no termina?"
+    if done.returncode == 0:
+        return ""
+    return done.stdout.decode(errors="replace").strip() or f"el programa terminó con el código {done.returncode}"
+
+
+def evaluate(function, worth, names):
+    checks = [(name, run(function, number)) for number, name in enumerate(names)]
+    passed = sum(not printed for _, printed in checks)
+    blocks = details(checks)
+    if "Pila vacía" in (name for name, printed in checks if printed) and passed:
+        blocks.append(note(f"`{function}` funciona con elementos. Revisa qué devuelve con una pila vacía.", "info"))
+    return {
+        "passed": passed == len(checks),
+        "points": worth * passed,
+        "log": "\n".join(f"{name}: {printed or 'OK'}" for name, printed in checks),
+        "details": blocks,
+    }
+
+
+print(json.dumps({todo: evaluate(*given) for todo, given in TODOS.items()}, ensure_ascii=False))

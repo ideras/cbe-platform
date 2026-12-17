@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -77,6 +78,53 @@ func TestParseGradeReadsTheContractAndRefusesTheRest(t *testing.T) {
 	} {
 		if _, _, _, err := workspace.ParseGrade(bad.output, todos); err == nil || !strings.Contains(err.Error(), bad.mention) {
 			t.Errorf("%s: %v (wanted a mention of %q)", what, err, bad.mention)
+		}
+	}
+}
+
+// The blocks grade writes for the student are kept as they are. A mistake in them leaves them out, with the reason, and the result stands.
+func TestParseGradeKeepsTheDetailsOfAReportOrSaysWhyNot(t *testing.T) {
+	parse := func(details string) workspace.GradingResult {
+		t.Helper()
+		got, total, _, err := workspace.ParseGrade(`{"t1": {"passed": true, "points": 10, "log": "4/4", "details": `+details+`}}`, todos)
+		if err != nil || total != 10 || len(got) != 1 || !got[0].Passed || got[0].Log != "4/4" {
+			t.Fatalf("%s: the result does not stand: %+v %v %v", details, got, total, err)
+		}
+		return got[0]
+	}
+	got := parse(`[{"kind": "text", "text": "a"}, {"kind": "code", "text": "  b\n", "lang": "python"}, {"kind": "code", "text": "c", "lang": null},
+		{"kind": "output", "text": "d", "lang": "python", "tone": "info", "more": 1}, {"kind": "note", "text": "e", "tone": "warning"}]`)
+	want := []workspace.GradingDetail{{Kind: "text", Text: "a"}, {Kind: "code", Text: "  b\n", Lang: "python"}, {Kind: "code", Text: "c"}, {Kind: "output", Text: "d"}, {Kind: "note", Text: "e", Tone: "warning"}}
+	if got.DetailsProblem != "" || !slices.Equal(got.Details, want) {
+		t.Errorf("details = %+v, %q", got.Details, got.DetailsProblem)
+	}
+	// None at all is not the same as an empty list, which says there is nothing to add.
+	if got := parse(`null`); got.Details != nil || got.DetailsProblem != "" {
+		t.Errorf("null: %+v", got)
+	}
+	if got := parse(`[]`); got.Details == nil || len(got.Details) != 0 || got.DetailsProblem != "" {
+		t.Errorf("[]: %+v", got)
+	}
+	block := `{"kind": "output", "text": "x"}`
+	if got := parse(`[` + strings.Repeat(block+",", 49) + block + `]`); len(got.Details) != 50 {
+		t.Errorf("50 blocks: %d, %q", len(got.Details), got.DetailsProblem)
+	}
+	for bad, mention := range map[string]string{
+		`"text"`:                            "not a list of blocks",
+		`["text"]`:                          "not a list of blocks",
+		`[{"kind": "text", "text": 5}]`:     "not a list of blocks",
+		`[` + block + `, {"kind": "text"}]`: `block 2 of "details" has no "text"`,
+		`[null]`:                            `block 1 of "details" has no "text"`,
+		`[{"text": "a"}]`:                   `the "kind" ""`,
+		`[{"kind": "html", "text": "a"}]`:   `the "kind" "html"`,
+		`[{"kind": "note", "text": "a"}]`:   `the "tone" ""`,
+		`[{"kind": "note", "text": "a", "tone": "red"}]`:                                     `the "tone" "red"`,
+		`[{"kind": "code", "text": "a", "lang": "` + strings.Repeat("x", 33) + `"}]`:         `"lang" of more than 32 bytes`,
+		`[` + strings.Repeat(block+",", 50) + block + `]`:                                    "has 51 blocks",
+		`[` + block + `, {"kind": "output", "text": "` + strings.Repeat("x", 16<<10) + `"}]`: "is 16385 bytes",
+	} {
+		if got := parse(bad); got.Details != nil || !strings.Contains(got.DetailsProblem, mention) {
+			t.Errorf("%.60s: %+v (wanted a mention of %q)", bad, got, mention)
 		}
 	}
 }

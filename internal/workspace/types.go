@@ -375,6 +375,19 @@ type GradingResult struct {
 	Passed bool
 	Points float64
 	Log    string
+	// Details are the blocks the student reads, as grade wrote them. nil when it wrote none: the report is then made from the log. An empty
+	// list is grade saying that there is nothing to add.
+	Details []GradingDetail
+	// DetailsProblem says why the details that grade wrote were left out.
+	DetailsProblem string
+}
+
+// GradingDetail is a block of the evaluation report: "text", "code", "output" or "note".
+type GradingDetail struct {
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+	Lang string `json:"lang,omitempty"` // only of "code"; empty when grade did not say
+	Tone string `json:"tone,omitempty"` // only of "note": "info", "warning" or "error"
 }
 
 // GradingRecord is a row of the grading list. Points and Max are set when the run is done: the points of the TODOs it graded, and the

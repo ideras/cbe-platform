@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -177,6 +178,40 @@ func TestAStudentIsGradedFromTheirSubmissionAndTheBundleStaysOnTheServer(t *test
 	for _, name := range []string{"grade", "tests/hidden.txt"} {
 		if _, err := readFileIfThere(f.work(login.SessionID) + "/" + name); err == nil {
 			t.Errorf("%s is in the student's /work", name)
+		}
+	}
+}
+
+// The details grade writes for the student's report reach the proctor as they are, through the database; what it got wrong is said, and a
+// TODO without them has none.
+func TestTheDetailsOfAGradingReachTheProctor(t *testing.T) {
+	f := newWorkspaceFixture(t, withPoints)
+	f.runner.GradeHook = func(context.Context, workspacetest.GradeCall) (runner.GradeResult, error) {
+		return runner.GradeResult{Stdout: `{"t1": {"passed": false, "details": [{"kind": "code", "text": "a <b>\n", "lang": "cpp"}, {"kind": "note", "text": "ñ", "tone": "info"}]},
+			"t2": {"passed": true, "details": []}, "t8": {"passed": true, "details": [{"kind": "html", "text": "x"}]}, "t9": {"passed": true}}`}, nil
+	}
+	login := f.submitted(t, "0012", "int answer = 42;\n")
+	if code, body := f.post(t, "/admin/workspace/session/"+login.SessionID+"/grade", ""); code != http.StatusAccepted {
+		t.Fatalf("grade = %d %s", code, body)
+	}
+	grading := f.gradedWith(t, login.SessionID)
+	if grading.State != workspace.GradingDone || len(grading.Results) != 4 {
+		t.Fatalf("grading = %+v", grading)
+	}
+	one := decoded[workspace.AdminGrading](t, request(f.router, "GET", fmt.Sprintf("/admin/workspace/grading/%d", grading.ID), "", "Bearer "+testAdminToken).Body.Bytes())
+	for _, results := range [][]workspace.AdminGradingResult{grading.Results, one.Results} {
+		want := []workspace.GradingDetail{{Kind: "code", Text: "a <b>\n", Lang: "cpp"}, {Kind: "note", Text: "ñ", Tone: "info"}}
+		if !slices.Equal(results[0].Details, want) || results[0].DetailsProblem != "" {
+			t.Errorf("t1 = %+v", results[0])
+		}
+		if results[1].Details == nil || len(results[1].Details) != 0 {
+			t.Errorf("t2 = %+v, want an empty list", results[1])
+		}
+		if results[2].Details != nil || !strings.Contains(results[2].DetailsProblem, "html") {
+			t.Errorf("t8 = %+v, want the problem", results[2])
+		}
+		if results[3].Details != nil || results[3].DetailsProblem != "" {
+			t.Errorf("t9 = %+v, want none", results[3])
 		}
 	}
 }

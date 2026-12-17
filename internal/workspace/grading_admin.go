@@ -24,6 +24,9 @@ type AdminGradingResult struct {
 	Passed bool    `json:"passed"`
 	Points float64 `json:"points"`
 	Log    string  `json:"log"`
+	// Details is null when grade wrote none, or none that could be used: DetailsProblem then says why.
+	Details        []GradingDetail `json:"details"`
+	DetailsProblem string          `json:"details_problem,omitempty"`
 }
 
 // AdminGrading is one run. Stdout and Stderr are only there when the run is read by itself.
@@ -64,7 +67,8 @@ func adminGrading(record GradingRecord, withOutput bool) AdminGrading {
 		StartedAt: record.StartedAt, FinishedAt: record.FinishedAt, ExitCode: record.ExitCode, TimedOut: record.TimedOut, DurationMS: record.DurationMS, Skipped: record.Skipped,
 		Points: record.Points, Max: record.Max, Confirmed: record.ConfirmedAt != nil, ConfirmedAt: record.ConfirmedAt, Results: []AdminGradingResult{}}
 	for _, item := range record.Results {
-		out.Results = append(out.Results, AdminGradingResult{TodoID: item.TodoID, Known: item.Known, Passed: item.Passed, Points: item.Points, Log: item.Log})
+		out.Results = append(out.Results, AdminGradingResult{TodoID: item.TodoID, Known: item.Known, Passed: item.Passed, Points: item.Points, Log: item.Log,
+			Details: item.Details, DetailsProblem: item.DetailsProblem})
 	}
 	if withOutput {
 		out.Stdout, out.Stderr, out.StdoutTruncated, out.StderrTruncated = record.Stdout, record.Stderr, record.StdoutTruncated, record.StderrTruncated

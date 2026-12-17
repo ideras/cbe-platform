@@ -48,6 +48,7 @@
   const full = $derived(rows.filter(row => row.full).length);
   const partial = $derived(rows.filter(row => row.partial).length);
   const mismatch = $derived(rows.filter(row => row.ticked && !row.full).length);
+  const leftOut = $derived(rows.filter(row => row.result?.details_problem).map(row => row.id));
 
   $effect(() => {
     const current = runs.find(run => run.id === selectedId);
@@ -182,6 +183,7 @@
             <div class="review-tile alert"><span class="key">Ticked, not passed</span><strong class="mono">{mismatch}</strong><span class="sub">student said done</span></div>
           </div>
           {#if mismatch}<p class="insight"><Icon name="warning" size={15} /><span>The student ticked <b>{mismatch}</b> TODO {mismatch === 1 ? 'item' : 'items'} that didn’t get full marks. Ticks are self-reported; this is an observation, not proof of misconduct.</span></p>{/if}
+          {#if leftOut.length}<p class="insight"><Icon name="warning" size={15} /><span>The details that the grade program wrote for <b>{leftOut.join(', ')}</b> could not be used, so the JSON report is made from the log. The points are not affected.</span></p>{/if}
           {#if groups.length}
             <div class="groups">
               <div class="group-tools"><button onclick={() => expandAll(true)}>Expand all</button><button onclick={() => expandAll(false)}>Collapse all</button></div>
@@ -209,6 +211,7 @@
                             <p>{row.text}</p>
                             {#if group.id === 'todos'}<p class="mobile-tick">{row.ticked ? '☑ Ticked' : '☐ Not ticked'} · self-reported</p>{/if}
                             {#if row.result}<span class="review-pill {row.result.passed ? 'ok' : 'alert'}">{row.result.passed ? '✓ Passed' : '✕ Not passed'}</span><pre>{row.result.log || 'No log was reported.'}</pre>
+                              {#if row.result.details_problem}<p class="left-out">Details left out: {row.result.details_problem}.</p>{/if}
                             {:else}<p class="review-hint">The grade program said nothing of it.</p>{/if}
                           </div>
                         {/if}
@@ -286,6 +289,7 @@
   .tick.ok { color: var(--ok-text); } .tick.warn { color: var(--warn-text); }
   .item-log { padding: .5rem .65rem .6rem 1.9rem; background: var(--bg-primary); overflow-wrap: anywhere; }
   .item-log p { margin: 0 0 .35rem; white-space: pre-wrap; }
+  .item-log .left-out { margin: .35rem 0 0; color: var(--warn-text); font-size: .78rem; }
   .item-log pre { margin: .35rem 0 0; max-height: 12rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .78rem; }
   .confirm-body { display: grid; gap: .8rem; padding: 1.05rem; }
   .subject { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; padding: .55rem .65rem; background: var(--bg-primary); border: 1px solid var(--border-subtle); border-radius: 9px; }

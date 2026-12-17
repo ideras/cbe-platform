@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"exam-platform/internal/workspace"
@@ -63,13 +64,22 @@ func (s Workspaces) FinishGrading(ctx context.Context, record workspace.GradingR
 			return err
 		}
 		for _, item := range record.Results {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_grading_results(grading_id, todo_id, known, passed, points, log) VALUES (?, ?, ?, ?, ?, ?)`,
-				record.ID, item.TodoID, item.Known, item.Passed, item.Points, item.Log); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_grading_results(grading_id, todo_id, known, passed, points, log, details, details_problem) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+				record.ID, item.TodoID, item.Known, item.Passed, item.Points, item.Log, detailsColumn(item.Details), item.DetailsProblem); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
+}
+
+// detailsColumn is NULL for a TODO that grade wrote no details of, which is not the same as an empty list.
+func detailsColumn(details []workspace.GradingDetail) any {
+	if details == nil {
+		return nil
+	}
+	blocks, _ := json.Marshal(details)
+	return string(blocks)
 }
 
 func (s Workspaces) ConfirmGrading(ctx context.Context, id int64, now time.Time) error {
@@ -173,7 +183,7 @@ func scanGrading(row scanner, withOutput bool) (workspace.GradingRecord, error) 
 }
 
 func (s Workspaces) resultsOf(ctx context.Context, id int64) ([]workspace.GradingResult, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT todo_id, known, passed, points, log FROM workspace_grading_results WHERE grading_id = ? ORDER BY todo_id`, id)
+	rows, err := s.db.QueryContext(ctx, `SELECT todo_id, known, passed, points, log, details, details_problem FROM workspace_grading_results WHERE grading_id = ? ORDER BY todo_id`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -181,8 +191,14 @@ func (s Workspaces) resultsOf(ctx context.Context, id int64) ([]workspace.Gradin
 	var out []workspace.GradingResult
 	for rows.Next() {
 		var item workspace.GradingResult
-		if err := rows.Scan(&item.TodoID, &item.Known, &item.Passed, &item.Points, &item.Log); err != nil {
+		var details sql.NullString
+		if err := rows.Scan(&item.TodoID, &item.Known, &item.Passed, &item.Points, &item.Log, &details, &item.DetailsProblem); err != nil {
 			return nil, err
+		}
+		if details.Valid {
+			if err := json.Unmarshal([]byte(details.String), &item.Details); err != nil {
+				return nil, fmt.Errorf("the details of %q in grading %d: %w", item.TodoID, id, err)
+			}
 		}
 		out = append(out, item)
 	}

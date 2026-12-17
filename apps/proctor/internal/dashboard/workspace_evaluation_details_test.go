@@ -24,7 +24,7 @@ TypeError: 'builtin_function_or_method' object is not iterable`
 // block is a details block as a test writes it: "kind" or "code:language", then the text.
 func block(kind, text string) string { return "[" + kind + "]\n" + text + "\n" }
 
-func showDetails(details []evaluationDetail) string {
+func showDetails(details []EvaluationDetail) string {
 	var out strings.Builder
 	for _, detail := range details {
 		kind := detail.Kind
@@ -158,15 +158,44 @@ func TestDetailsFromLog(t *testing.T) {
 	}
 }
 
+// The blocks a grade program wrote are the report's, and its log is not read: only the grader's frames and paths are taken out of them.
+func TestTheReportPrefersTheDetailsOfTheGradeProgram(t *testing.T) {
+	log := "Uno: " + sumTraceback
+	for _, test := range []struct {
+		name    string
+		details []EvaluationDetail
+		want    string
+	}{
+		{"none: the log is read", nil, showDetails(detailsFromLog(log))},
+		{"an empty list: nothing to add", []EvaluationDetail{}, ""},
+		{"its own blocks", []EvaluationDetail{{Kind: "code", Text: "total = 0", Lang: new("python")}, {Kind: "code", Text: "x"}, {Kind: "note", Text: "Revisa `sum`.", Tone: new("warning")}},
+			block("code:python", "total = 0") + block("code", "x") + block("note", "Revisa `sum`.")},
+		{"a whole traceback", []EvaluationDetail{{Kind: "output", Text: sumTraceback}, {Kind: "text", Text: "No existe /grading/datos/a.txt"}, {Kind: "output", Text: "  File \"/grading/casos.py\", line 3\n    secreto()"}},
+			block("output", "Traceback (most recent call last):\n  File \"/work/pila.py\", line 9, in sumar_pila\n    total = sum(len, 0)\n            ^^^^^^^^^^^\nTypeError: 'builtin_function_or_method' object is not iterable") +
+				block("text", "No existe …")},
+	} {
+		run := Grading{Results: []GradingResult{{TodoID: "t1", Known: true, Log: log, Details: test.details}}}
+		rows := studentEvaluationRows([]GradingTodo{{ID: "t1"}}, run, nil)
+		details := reportDetails(rows[0])
+		if got := showDetails(details); got != test.want || details == nil {
+			t.Errorf("%s:\n%s\nwant\n%s", test.name, got, test.want)
+		}
+	}
+	note := reportDetails(evaluationRow{details: []EvaluationDetail{{Kind: "note", Text: "a", Tone: new("error")}}})
+	if len(note) != 1 || note[0].Tone == nil || *note[0].Tone != "error" {
+		t.Errorf("the tone of a note is lost: %+v", note)
+	}
+}
+
 func TestEvaluationDetailWritesOnlyTheKeysOfItsKind(t *testing.T) {
 	for _, test := range []struct {
-		detail evaluationDetail
+		detail EvaluationDetail
 		want   string
 	}{
-		{evaluationDetail{Kind: "text", Text: "a"}, `{"kind":"text","text":"a"}`},
-		{evaluationDetail{Kind: "code", Text: "a"}, `{"kind":"code","text":"a","lang":null}`},
-		{evaluationDetail{Kind: "code", Text: "a", Lang: new("python")}, `{"kind":"code","text":"a","lang":"python"}`},
-		{evaluationDetail{Kind: "note", Text: "a", Tone: new("info")}, `{"kind":"note","text":"a","tone":"info"}`},
+		{EvaluationDetail{Kind: "text", Text: "a"}, `{"kind":"text","text":"a"}`},
+		{EvaluationDetail{Kind: "code", Text: "a"}, `{"kind":"code","text":"a","lang":null}`},
+		{EvaluationDetail{Kind: "code", Text: "a", Lang: new("python")}, `{"kind":"code","text":"a","lang":"python"}`},
+		{EvaluationDetail{Kind: "note", Text: "a", Tone: new("info")}, `{"kind":"note","text":"a","tone":"info"}`},
 	} {
 		got, err := json.Marshal(test.detail)
 		if err != nil || string(got) != test.want {

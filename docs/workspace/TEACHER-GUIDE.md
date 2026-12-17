@@ -103,6 +103,22 @@ The example [`testdata/workspace/lab-listas/grading/grade`](../../testdata/works
 and gives partial credit per operation. Two things to know about it: **the student's code runs in the same container as `grade`, so it can read
 `/grading`** (grading measures; it is not a lock), and **`/tmp` cannot run programs** (build into `/work`). More in [grading.md](grading.md).
 
+**What the student reads.** The `log` is for you. If you give the students the JSON evaluation reports (or a PDF made from them), your `grade` can also
+say what those show: add `"details"` to a result, a list of blocks of text, code, output and notes
+([the format](../workspace-format.md#the-details-of-a-result)). The easiest way is to copy
+[`details.py`](../../testdata/workspace/lab-pila/grading/details.py) from the example `lab-pila` into your `grading/` and change it to your taste: it turns what
+each check printed into blocks, with the student's own lines of code and nothing of your tests. Without `details`, the report is made from the log, which works best
+when the log has one line for each check, `name: detail`.
+
+A run has a single standard error, so what your `grade` prints there for every exercise comes out together, above the TODOs. To show the compiler's errors with the exercise they are of, return
+them in its result; then nothing of the standard error is added to the report:
+
+```python
+if build.returncode:
+    errors = build.stderr[:4000].decode(errors="replace")
+    return {"passed": False, "points": 0, "log": "No compiló.", "details": [{"kind": "output", "text": errors}]}
+```
+
 **Try your `grade` on your own solution and on a bad submission before the exam**, the way the platform will run it: import the exam in a test
 class, submit as a student, grade ([The day before](#the-day-before)).
 
