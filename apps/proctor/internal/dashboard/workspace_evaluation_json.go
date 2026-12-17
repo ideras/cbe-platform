@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -81,6 +82,38 @@ func (d evaluationDetail) MarshalJSON() ([]byte, error) {
 	}{fields(d), d.Lang})
 }
 
+// maxRunErrors is how many bytes of a run's standard error a report shows.
+const maxRunErrors = 16 << 10
+
+// needsRunErrors says whether a report shows what the run printed on its standard error: when some TODO did not pass.
+func needsRunErrors(run Grading) bool {
+	return slices.ContainsFunc(run.Results, func(result GradingResult) bool { return result.Known && !result.Passed })
+}
+
+// runErrorDetails is what the run printed on its standard error, as it was printed and cut at maxRunErrors. A grade program often writes
+// the compiler's errors there and only a sentence in the log. It is not read in any way: it is the whole run's, so the report has it
+// once, for all the TODOs together.
+func runErrorDetails(run Grading) []evaluationDetail {
+	printed, cut := strings.TrimRight(run.Stderr, " \t\r\n"), run.StderrTruncated
+	if !needsRunErrors(run) || strings.TrimSpace(printed) == "" {
+		return []evaluationDetail{}
+	}
+	if len(printed) > maxRunErrors {
+		printed, cut = strings.ToValidUTF8(printed[:maxRunErrors], ""), true
+		// End with a whole line, unless the last one is very long.
+		if end := strings.LastIndexByte(printed, '\n'); end > maxRunErrors/2 {
+			printed = printed[:end]
+		}
+	}
+	if cut {
+		printed += "\n" + outputCut
+	}
+	return []evaluationDetail{
+		{Kind: "text", Text: "Errores que imprimió el calificador (de todos los ejercicios):"},
+		{Kind: "output", Text: printed},
+	}
+}
+
 // Workspace rubrics are flat. Each TODO is one evaluated item in a single exercise.
 func renderStudentEvaluationJSON(exam ExamEntry, student Student, gradings WorkspaceGradings, run Grading, ticked map[string]bool) ([]byte, error) {
 	report := evaluationReport{
@@ -129,7 +162,7 @@ func renderStudentEvaluationJSON(exam ExamEntry, student Student, gradings Works
 		exercise := evaluationExercise{
 			Type:                "exercise",
 			evaluationCriterion: evaluationCriterion{Name: "Workspace TODOs", Description: "TODO items in exam order.", Score: report.Exam.Score, TotalPoints: report.Exam.TotalPoints},
-			Details:             []evaluationDetail{},
+			Details:             runErrorDetails(run),
 			Exercises:           []evaluationExercise{}, EvaluatedItems: items,
 		}
 		report.Sections = []evaluationSection{{

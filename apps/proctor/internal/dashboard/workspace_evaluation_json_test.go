@@ -228,3 +228,42 @@ func TestStudentEvaluationJSONNullsForUnavailableFields(t *testing.T) {
 		t.Fatalf("sections = %v, want an empty array", doc["sections"])
 	}
 }
+
+// What a run printed on its standard error is in the report as it was printed, once and above the TODOs, when some TODO did not pass.
+func TestStudentEvaluationJSONShowsTheRunsErrorsAsPrinted(t *testing.T) {
+	const printed = "[pila] In file included from /grading/tests/pila.cpp:3:\npila.hpp:7:5: error: ‘x’ was not declared\n    7 |     x = 1;\n      |     ^\n"
+	failed := []GradingResult{{TodoID: "t1", Known: true, Passed: true}, {TodoID: "t2", Known: true, Log: "No compiló."}}
+	long := strings.Repeat("a line of ñ\n", 3000)
+	for _, test := range []struct {
+		name string
+		run  Grading
+		want string // of the block of output; "" for no details
+	}{
+		{"as printed", Grading{Results: failed, Stderr: printed}, strings.TrimSuffix(printed, "\n")},
+		{"cut by the server", Grading{Results: failed, Stderr: printed, StderrTruncated: true}, printed + outputCut},
+		{"cut here, at the end of a line", Grading{Results: failed, Stderr: long}, long[:maxRunErrors/13*13] + outputCut},
+		{"one endless line", Grading{Results: failed, Stderr: "a" + strings.Repeat("ñ", maxRunErrors)}, "a" + strings.Repeat("ñ", maxRunErrors/2-1) + "\n" + outputCut},
+		{"nothing printed", Grading{Results: failed, Stderr: " \n"}, ""},
+		{"every TODO passed", Grading{Results: failed[:1], Stderr: printed}, ""},
+		{"only what is not a TODO failed", Grading{Results: []GradingResult{failed[0], {TodoID: "zz"}}, Stderr: printed}, ""},
+	} {
+		raw, err := renderStudentEvaluationJSON(ExamEntry{}, Student{}, WorkspaceGradings{Todos: []GradingTodo{{ID: "t1"}, {ID: "t2"}}}, test.run, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var report evaluationReport
+		if err := json.Unmarshal(raw, &report); err != nil {
+			t.Fatal(err)
+		}
+		details := report.Sections[0].Exercises[0].Details
+		if test.want == "" {
+			if details == nil || len(details) != 0 {
+				t.Errorf("%s: details = %+v, want an empty list", test.name, details)
+			}
+			continue
+		}
+		if len(details) != 2 || details[0].Kind != "text" || details[1].Kind != "output" || details[1].Text != test.want {
+			t.Errorf("%s: details = %+v\nwant %s", test.name, details, test.want)
+		}
+	}
+}

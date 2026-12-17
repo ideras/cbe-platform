@@ -65,6 +65,10 @@ repository; its section 6 is the blocks). A TODO's `comment` is only the verdict
 or a crash printed as `output`, at most 30 lines; checks that failed in the same way once, with all their names. A log in any other shape is one block of `text`. The grader's own frames,
 source and paths (`/grading/…`) are left out. The Markdown report has the log as it was printed.
 
+When some TODO did not pass, the JSON report also has **what the run printed on its standard error**, once and above the TODOs (the `details` of the exercise that holds them): many `grade`
+programs print the compiler's errors there, and only a sentence in the log. It is copied as it was printed, up to 16 KiB, and nothing is taken out of it: it can show parts of the hidden tests
+and their paths, so read the reports before you give them to the students. The Markdown report does not have it.
+
 ## Limits and known limits
 
 | | |
