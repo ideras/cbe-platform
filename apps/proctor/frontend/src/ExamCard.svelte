@@ -5,11 +5,13 @@
   import { localDateTime, localDay } from './dates.js';
   import { imageChip, publishBlock } from './image-build.js';
   let { entry, monitored = false, locked = false, deemphasized = false, monitorable, calculator, logins, admission,
-    onMonitor, onPreview, onPublish, onUnpublish, onDownload, onPurge, onDelete, onImage, onErase } = $props();
+    onMonitor, onPreview, onPublish, onUnpublish, onDownload, onPurge, onDelete, onImage, onErase, onGrader } = $props();
   // A workspace exam (Phase 7) has TODO items where a question exam has exercises, and may have an image of its own, built before it is published.
   const workspace = $derived(entry.kind === 'workspace');
   const chip = $derived(imageChip(entry.image));
   const blocked = $derived(publishBlock(entry));
+  // A workspace exam is graded by the grading folder of its package, which can be replaced while there is work to grade.
+  const gradable = $derived(workspace && !entry.erased_at);
   // The students' work of a finished workspace exam can be erased, once.
   const erasable = $derived(workspace && entry.total_sessions > 0 && !entry.published && !entry.erased_at);
   let copying = $state(false);
@@ -53,6 +55,7 @@
       {#if chip}<button disabled={locked} aria-label="Image of {entry.title}…" title={entry.image.state === 'not_built' ? `Build the image of ${entry.title}…` : `The image of ${entry.title}: build, log…`} onclick={() => onImage(entry)}><Icon name="server" size="1.35rem" /></button>{/if}
       {#if !entry.published}<button disabled={locked || !!blocked} aria-label="Publish {entry.title}…" title={blocked || `Publish ${entry.title}…`} onclick={() => onPublish(entry)}><Icon name="publish" size="1.35rem" /></button>{/if}
       {#if entry.published}<button disabled={locked} aria-label="Close admission to {entry.title}…" title="Close admission to {entry.title}…" onclick={() => onUnpublish(entry)}><Icon name="closeAdmission" class="close-admission" size="1.35rem" /></button>{/if}
+      {#if gradable}<button disabled={locked} aria-label="Replace grader of {entry.title}…" title="Replace the hidden tests that grade {entry.title} with those of a corrected package…" onclick={() => onGrader(entry)}><Icon name="fileCheck" size="1.35rem" /></button>{/if}
       {#if entry.total_sessions > 0}<button disabled={locked} aria-label={workspace ? `Download grades of ${entry.title}…` : `Download submissions of ${entry.title}…`} title={workspace ? `Download the grades of ${entry.title} as a spreadsheet file (CSV)…` : `Download submissions of ${entry.title}…`} onclick={() => onDownload(entry)}><Icon name="download" class="download" size="1.35rem" /></button>{/if}
       {#if entry.total_sessions > 0}<button class="purge" disabled={locked || entry.active_sessions > 0} aria-label="Purge screenshots of {entry.title}…" title={entry.active_sessions > 0 ? 'Students are still working in this exam; purge once grades are final' : `Delete the screenshots of ${entry.title} after grading`} onclick={() => onPurge(entry)}><Icon name="purge" size="1.35rem" /></button>{/if}
       {#if erasable}<button class="purge" disabled={locked || entry.active_sessions > 0} aria-label="Erase student work of {entry.title}…" title={entry.active_sessions > 0 ? 'Students are still working in this exam; erase their work once they have finished' : `Erase the students’ files of ${entry.title}; grades are kept…`} onclick={() => onErase(entry)}><Icon name="eraser" size="1.35rem" /></button>{/if}

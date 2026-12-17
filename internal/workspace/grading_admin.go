@@ -31,22 +31,24 @@ type AdminGradingResult struct {
 
 // AdminGrading is one run. Stdout and Stderr are only there when the run is read by itself.
 type AdminGrading struct {
-	ID              int64                `json:"id"`
-	SubmissionID    int64                `json:"submission"`
-	State           string               `json:"state"`
-	Failure         string               `json:"failure,omitempty"`
-	FailureText     string               `json:"failure_text,omitempty"`
-	QueuedAt        time.Time            `json:"queued_at"`
-	StartedAt       *time.Time           `json:"started_at,omitempty"`
-	FinishedAt      *time.Time           `json:"finished_at,omitempty"`
-	ExitCode        *int                 `json:"exit_code,omitempty"`
-	TimedOut        bool                 `json:"timed_out,omitempty"`
-	DurationMS      int64                `json:"duration_ms,omitempty"`
-	Skipped         []string             `json:"skipped,omitempty"`
-	Points          *float64             `json:"points,omitempty"`
-	Max             *float64             `json:"max_points,omitempty"`
-	Confirmed       bool                 `json:"confirmed"`
-	ConfirmedAt     *time.Time           `json:"confirmed_at,omitempty"`
+	ID           int64      `json:"id"`
+	SubmissionID int64      `json:"submission"`
+	State        string     `json:"state"`
+	Failure      string     `json:"failure,omitempty"`
+	FailureText  string     `json:"failure_text,omitempty"`
+	QueuedAt     time.Time  `json:"queued_at"`
+	StartedAt    *time.Time `json:"started_at,omitempty"`
+	FinishedAt   *time.Time `json:"finished_at,omitempty"`
+	ExitCode     *int       `json:"exit_code,omitempty"`
+	TimedOut     bool       `json:"timed_out,omitempty"`
+	DurationMS   int64      `json:"duration_ms,omitempty"`
+	Skipped      []string   `json:"skipped,omitempty"`
+	Points       *float64   `json:"points,omitempty"`
+	Max          *float64   `json:"max_points,omitempty"`
+	Confirmed    bool       `json:"confirmed"`
+	ConfirmedAt  *time.Time `json:"confirmed_at,omitempty"`
+	// EarlierGrader says that the exam's grader was replaced since this run was made.
+	EarlierGrader   bool                 `json:"earlier_grader,omitempty"`
 	Results         []AdminGradingResult `json:"results"`
 	Stdout          string               `json:"stdout,omitempty"`
 	Stderr          string               `json:"stderr,omitempty"`
@@ -62,10 +64,12 @@ type AdminGradings struct {
 	Gradings  []AdminGrading     `json:"gradings"`
 }
 
-func adminGrading(record GradingRecord, withOutput bool) AdminGrading {
+// adminGrading is a run of the exam as a proctor reads it.
+func adminGrading(exam ExamRecord, record GradingRecord, withOutput bool) AdminGrading {
 	out := AdminGrading{ID: record.ID, SubmissionID: record.SubmissionID, State: record.State, Failure: record.Failure, FailureText: record.FailureText, QueuedAt: record.QueuedAt,
 		StartedAt: record.StartedAt, FinishedAt: record.FinishedAt, ExitCode: record.ExitCode, TimedOut: record.TimedOut, DurationMS: record.DurationMS, Skipped: record.Skipped,
-		Points: record.Points, Max: record.Max, Confirmed: record.ConfirmedAt != nil, ConfirmedAt: record.ConfirmedAt, Results: []AdminGradingResult{}}
+		Points: record.Points, Max: record.Max, Confirmed: record.ConfirmedAt != nil, ConfirmedAt: record.ConfirmedAt,
+		EarlierGrader: record.GradingHash != exam.GradingHash, Results: []AdminGradingResult{}}
 	for _, item := range record.Results {
 		out.Results = append(out.Results, AdminGradingResult{TodoID: item.TodoID, Known: item.Known, Passed: item.Passed, Points: item.Points, Log: item.Log,
 			Details: item.Details, DetailsProblem: item.DetailsProblem})
@@ -76,16 +80,12 @@ func adminGrading(record GradingRecord, withOutput bool) AdminGrading {
 	return out
 }
 
-func (s *Service) todosOf(ctx context.Context, examID string) ([]AdminGradingTodo, error) {
-	exam, err := s.Repo.Exam(ctx, examID)
-	if err != nil {
-		return nil, err
-	}
+func gradingTodos(exam ExamRecord) []AdminGradingTodo {
 	out := make([]AdminGradingTodo, 0, len(exam.Document.Content.Todos))
 	for _, todo := range exam.Document.Content.Todos {
 		out = append(out, AdminGradingTodo{ID: todo.ID, Text: strings.TrimSpace(markdownOf(todo.TextHTML)), Points: todo.Points})
 	}
-	return out, nil
+	return out
 }
 
 // Gradings reads a student's runs, without what they printed.
@@ -94,7 +94,7 @@ func (s *Service) Gradings(ctx context.Context, session string) (AdminGradings, 
 	if err != nil {
 		return AdminGradings{}, err
 	}
-	todos, err := s.todosOf(ctx, info.ExamID)
+	exam, err := s.Repo.Exam(ctx, info.ExamID)
 	if err != nil {
 		return AdminGradings{}, err
 	}
@@ -102,9 +102,9 @@ func (s *Service) Gradings(ctx context.Context, session string) (AdminGradings, 
 	if err != nil {
 		return AdminGradings{}, err
 	}
-	out := AdminGradings{SessionID: session, CanvasID: info.CanvasID, Todos: todos, Gradings: []AdminGrading{}}
+	out := AdminGradings{SessionID: session, CanvasID: info.CanvasID, Todos: gradingTodos(exam), Gradings: []AdminGrading{}}
 	for _, record := range records {
-		out.Gradings = append(out.Gradings, adminGrading(record, false))
+		out.Gradings = append(out.Gradings, adminGrading(exam, record, false))
 	}
 	return out, nil
 }
@@ -115,7 +115,15 @@ func (s *Service) Grading(ctx context.Context, id int64) (AdminGrading, error) {
 	if err != nil {
 		return AdminGrading{}, err
 	}
-	return adminGrading(record, true), nil
+	info, err := s.Repo.Session(ctx, record.SessionID)
+	if err != nil {
+		return AdminGrading{}, err
+	}
+	exam, err := s.Repo.Exam(ctx, info.ExamID)
+	if err != nil {
+		return AdminGrading{}, err
+	}
+	return adminGrading(exam, record, true), nil
 }
 
 func (s *Service) grader() (*Grader, error) {

@@ -43,13 +43,15 @@ type RosterEntry struct {
 
 // RosterGrade is a student's grade in the roster.
 type RosterGrade struct {
-	GradingID int64     `json:"grading"`
-	State     string    `json:"state"`
-	Failure   string    `json:"failure,omitempty"`
-	Points    *float64  `json:"points,omitempty"`
-	Max       *float64  `json:"max_points,omitempty"`
-	Confirmed bool      `json:"confirmed"`
-	At        time.Time `json:"at"`
+	GradingID int64    `json:"grading"`
+	State     string   `json:"state"`
+	Failure   string   `json:"failure,omitempty"`
+	Points    *float64 `json:"points,omitempty"`
+	Max       *float64 `json:"max_points,omitempty"`
+	Confirmed bool     `json:"confirmed"`
+	// EarlierGrader says that the exam's grader was replaced since this run was made.
+	EarlierGrader bool      `json:"earlier_grader,omitempty"`
+	At            time.Time `json:"at"`
 }
 
 // Roster lists the workspaces of an exam's students, those who have logged in. ErrNotFound says the exam is not a workspace exam.
@@ -73,7 +75,7 @@ func (s *Service) Roster(ctx context.Context, examID string) ([]RosterEntry, err
 			}
 		}
 		if g := row.Grade; g != nil {
-			entry.Grade = &RosterGrade{GradingID: g.GradingID, State: g.State, Failure: g.Failure, Points: g.Points, Max: g.Max, Confirmed: g.Confirmed, At: g.At}
+			entry.Grade = &RosterGrade{GradingID: g.GradingID, State: g.State, Failure: g.Failure, Points: g.Points, Max: g.Max, Confirmed: g.Confirmed, EarlierGrader: g.Earlier, At: g.At}
 		}
 		entry.Connected = s.Manager.Connected(row.SessionID)
 		last := s.Manager.LastActivity(row.SessionID)

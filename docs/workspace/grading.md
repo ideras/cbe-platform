@@ -23,6 +23,20 @@ proctor app ──"grade the class"──▶ exam server ──queue──▶ gr
 5. A **grade is advisory** until the proctor **confirms** a run. Confirming one run of a student takes the confirmation from another run of theirs; a run
    that did not finish cannot be confirmed. A student can be graded again at any time; every run is kept.
 
+## Replacing the grader (GRADE-1)
+
+The grading folder of an exam that is already in its class can be replaced: with **Replace grader…** on the exam's card, the proctor chooses the corrected
+package's `workspace.md`, and the application sends the server its compiled document and its grading bundle. The exam then has that bundle and the package's
+`grade_timeout`, and nothing else of the package. An exam that was imported without a grading folder is given one the same way.
+
+- **It must fit the exam:** the package's TODO items and their points are the exam's. Otherwise nothing is changed, and every difference is named. Students, their
+  work and the exam's instructions, starter project and image are not touched, so a `grade` that needs a tool the exam's image does not have fails.
+- **No run may be waiting or going**, which the server asks in the transaction that replaces the bundle: it would be unclear which grader made it.
+- **The grades there are stay, and so do their confirmations.** Each run keeps the hash of the bundle it was queued with (`workspace_gradings.grading_hash`, migration
+  028), and one whose hash is not the exam's says **Earlier grader** in the roster and in the Grading tab. Grade the class again, and confirm the new runs: until then
+  a confirmed grade stands, in the grade sheet and in the reports too.
+- The earlier bundle is removed from the server when no other exam uses it. Keep the package it came from if you may want it back.
+
 ## The grading container
 
 Made from the exam's image (its own image when the package has `image/`, `images.md`: the hidden tests may need the library the exam added), by the same function as a student's container (`hardened` in `internal/runner/policy.go`), so a grading run cannot be given what a student's cannot:

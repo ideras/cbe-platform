@@ -193,10 +193,7 @@ func (im *Importer) checkBundles(doc Document, starter, grading, image []byte, p
 	hashes := bundleHashes{starter: im.checkBundle("starter", starter, doc.StarterBundle, true, problems)}
 	switch {
 	case len(grading) > 0:
-		hashes.grading = im.checkBundle("grading", grading, doc.GradingBundle, false, problems)
-		if err := runner.CheckGrading(bytes.NewReader(grading)); err != nil {
-			problems.add("grading bundle: %v", strings.TrimPrefix(err.Error(), "bad request: "))
-		}
+		hashes.grading = im.checkGradingBundle(grading, doc.GradingBundle, problems)
 	case doc.GradingBundle != "":
 		problems.add("the document names a grading bundle but none came with it")
 	}
@@ -258,11 +255,16 @@ func (im *Importer) checkWorkspace(ctx context.Context, w Settings, hasImageBund
 	for name, globs := range map[string][]string{"submit": w.Submit, "ignore": w.Ignore} {
 		checkGlobs(name, globs, problems)
 	}
-	if w.GradeTimeoutSeconds != nil && (*w.GradeTimeoutSeconds < minGradeTimeoutSeconds || *w.GradeTimeoutSeconds > maxGradeTimeoutSeconds) {
-		problems.add("workspace.grade_timeout_seconds must be %d to %d", minGradeTimeoutSeconds, maxGradeTimeoutSeconds)
-	}
+	checkGradeTimeout(w.GradeTimeoutSeconds, problems)
 	if w.SnapshotSeconds != nil && (*w.SnapshotSeconds < minSnapshotSeconds || *w.SnapshotSeconds > maxSnapshotSeconds) {
 		problems.add("workspace.snapshot_seconds must be %d to %d", minSnapshotSeconds, maxSnapshotSeconds)
+	}
+}
+
+// checkGradeTimeout checks how long a grading may take, when the exam says it.
+func checkGradeTimeout(seconds *int64, problems *ValidationError) {
+	if seconds != nil && (*seconds < minGradeTimeoutSeconds || *seconds > maxGradeTimeoutSeconds) {
+		problems.add("workspace.grade_timeout_seconds must be %d to %d", minGradeTimeoutSeconds, maxGradeTimeoutSeconds)
 	}
 }
 

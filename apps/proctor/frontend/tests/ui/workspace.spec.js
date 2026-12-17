@@ -512,7 +512,7 @@ test('the roster says each student\'s grade in words: waiting, being graded, adv
   await page.getByRole('table', { name: /All sessions/ }).waitFor();
   const rosterOf = grades => ({ students: grades.map((grade, i) => ({ ...workspaceStudent(i), account_number: students2[i].account_number, submissions: i === 5 ? 0 : 1, grade })) });
   await page.evaluate(({ sessions, roster, observed }) => { window.ProctorHarness.workspace(roster); window.ProctorHarness.monitoringRoster(sessions, [], observed); },
-    { sessions: students2, roster: rosterOf([{ grading: 1, state: 'done', points: 28, max_points: 40, confirmed: false, at: observed }, { grading: 2, state: 'done', points: 40, max_points: 40, confirmed: true, at: observed },
+    { sessions: students2, roster: rosterOf([{ grading: 1, state: 'done', points: 28, max_points: 40, confirmed: false, at: observed }, { grading: 2, state: 'done', points: 40, max_points: 40, confirmed: true, earlier_grader: true, at: observed },
       { grading: 3, state: 'queued', at: observed }, { grading: 4, state: 'running', at: observed }, { grading: 5, state: 'failed', failure: 'timeout', at: observed }, null]), observed });
   await openTab(page, 'Grading');
   const grades = page.getByRole('table', { name: 'Class grading' });
@@ -522,6 +522,9 @@ test('the roster says each student\'s grade in words: waiting, being graded, adv
   await expect(gradeRow('Ada Lovelace')).toContainText('28 of 40 points');
   await expect(gradeRow('Alan Turing')).toContainText('40 of 40 points');
   await expect(gradeRow('Alan Turing')).toContainText('Confirmed');
+  // The exam's grader was replaced since that one.
+  await expect(gradeRow('Alan Turing')).toContainText('Earlier grader');
+  await expect(gradeRow('Ada Lovelace')).not.toContainText('Earlier grader');
   await expect(gradeRow('Grace Hopper')).toContainText('Waiting');
   await expect(gradeRow('Joan Clarke')).toContainText('Being graded');
   await expect(gradeRow('Linus T')).toContainText('Grading failed: it did not end in time');
@@ -907,6 +910,17 @@ test('details of the report that the grade program got wrong are said, next to t
   await expect(results).not.toContainText('html');
   await results.getByRole('button', { name: 'Expand all' }).click();
   await expect(results.getByText(`Details left out: ${problem}.`)).toHaveCount(1);
+});
+
+test('a run of an earlier grader says so, and that the student can be graded again', async ({ page }) => {
+  await review(page, gradedData([run(5), run(4, { confirmed: true, earlier_grader: true })]));
+  await openTab(page, 'Grading');
+  const runs = page.getByRole('tablist', { name: 'Grading runs' });
+  await expect(page.getByRole('region', { name: 'Results of run 5' })).not.toContainText('replaced');
+  await expect(runs.getByRole('tab', { name: /^#5/ })).not.toContainText('Earlier grader');
+  await runs.getByRole('tab', { name: /^#4/ }).click();
+  await expect(runs.getByRole('tab', { name: /^#4/ })).toContainText('Earlier grader');
+  await expect(page.getByRole('region', { name: 'Results of run 4' })).toContainText('The exam’s grader was replaced after this run. Grade the student again for a grade from the present one; this one stands until you confirm that.');
 });
 
 test('a student who was never graded says so', async ({ page }) => {

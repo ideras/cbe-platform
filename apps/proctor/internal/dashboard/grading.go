@@ -16,13 +16,15 @@ import (
 
 // WorkspaceGrade is a student's grade in the roster: the confirmed run, or the latest.
 type WorkspaceGrade struct {
-	GradingID int64     `json:"grading"`
-	State     string    `json:"state"`
-	Failure   string    `json:"failure"`
-	Points    *float64  `json:"points"`
-	Max       *float64  `json:"max_points"`
-	Confirmed bool      `json:"confirmed"`
-	At        time.Time `json:"at"`
+	GradingID int64    `json:"grading"`
+	State     string   `json:"state"`
+	Failure   string   `json:"failure"`
+	Points    *float64 `json:"points"`
+	Max       *float64 `json:"max_points"`
+	Confirmed bool     `json:"confirmed"`
+	// EarlierGrader says that the exam's grader was replaced since this run was made.
+	EarlierGrader bool      `json:"earlier_grader"`
+	At            time.Time `json:"at"`
 }
 
 func finite(value *float64) bool {
@@ -59,22 +61,24 @@ type GradingResult struct {
 
 // Grading is one run. Stdout and Stderr are only there when the run is read by itself (WorkspaceGrading).
 type Grading struct {
-	ID              int64           `json:"id"`
-	SubmissionID    int64           `json:"submission"`
-	State           string          `json:"state"`
-	Failure         string          `json:"failure"`
-	FailureText     string          `json:"failure_text"`
-	QueuedAt        time.Time       `json:"queued_at"`
-	StartedAt       *time.Time      `json:"started_at"`
-	FinishedAt      *time.Time      `json:"finished_at"`
-	ExitCode        *int            `json:"exit_code"`
-	TimedOut        bool            `json:"timed_out"`
-	DurationMS      int64           `json:"duration_ms"`
-	Skipped         []string        `json:"skipped"`
-	Points          *float64        `json:"points"`
-	Max             *float64        `json:"max_points"`
-	Confirmed       bool            `json:"confirmed"`
-	ConfirmedAt     *time.Time      `json:"confirmed_at"`
+	ID           int64      `json:"id"`
+	SubmissionID int64      `json:"submission"`
+	State        string     `json:"state"`
+	Failure      string     `json:"failure"`
+	FailureText  string     `json:"failure_text"`
+	QueuedAt     time.Time  `json:"queued_at"`
+	StartedAt    *time.Time `json:"started_at"`
+	FinishedAt   *time.Time `json:"finished_at"`
+	ExitCode     *int       `json:"exit_code"`
+	TimedOut     bool       `json:"timed_out"`
+	DurationMS   int64      `json:"duration_ms"`
+	Skipped      []string   `json:"skipped"`
+	Points       *float64   `json:"points"`
+	Max          *float64   `json:"max_points"`
+	Confirmed    bool       `json:"confirmed"`
+	ConfirmedAt  *time.Time `json:"confirmed_at"`
+	// EarlierGrader says that the exam's grader was replaced since this run was made.
+	EarlierGrader   bool            `json:"earlier_grader"`
 	Results         []GradingResult `json:"results"`
 	Stdout          string          `json:"stdout"`
 	Stderr          string          `json:"stderr"`

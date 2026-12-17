@@ -164,7 +164,8 @@ In the proctor application, open the class and use **Import exam…**:
    last printed. A first build that installs packages takes minutes; the same files built again are instant (cached).
 4. **Try it as a student**, in a test class with your own account: log in, work, **Save**, finish. Then, as proctor, open the student's **Review**
    window: the Files tab shows what was submitted, **Grade this student** runs `grade`, and the Grading tab shows each TODO. If your own solution does not score
-   what you expect, fix `grade` and import again (it is a new exam); do not discover it with forty students waiting.
+   what you expect, fix `grade`, press **Replace grader…** on the exam's card, choose the package again and grade again; do not discover it with forty students waiting.
+   Anything else of the package (a TODO item, its points, the starter, the image) needs a new import.
 5. Check the machine: **how many students, how much memory each** (`resources`), against what the server's owner has (the runner's `host_memory_mb`).
    The load test (`docs/workspace/load-test.md`) is what the platform was measured with: 40 students, each building every few seconds, on a machine of
    12 threads and 64 GiB.
@@ -193,6 +194,8 @@ In the proctor application, open the class and use **Import exam…**:
    A run takes about as long as your `grade` does. The **Grading** line counts the class: graded, waiting, failed, submitted and not graded.
    A **failed** run says why (it printed something that is not the JSON, it took too long, it ran out of memory, the runner could not run it) and shows what it printed;
    fix `grade` or ask again for that student, and the others are not affected.
+   **If `grade` itself was wrong,** correct it in your package and use **Replace grader…** on the exam's card. It takes only the `grading` folder (and `grade_timeout`), and
+   refuses a package whose TODO items or points are not the exam's. The grades there are stay, marked *Earlier grader*: press **Grade submissions…** again and confirm the new ones.
 2. **Read the review window of any student.** Four tabs:
    - **History**: what they did, in words: files saved with the size change, a terminal opened, a TODO ticked, a paste blocked, the final submission.
    - **Files**: what they had (the newest snapshot), or what they submitted (each submission), as a read-only tree. A file that is binary or over 1 MiB is named and left for the zip.

@@ -141,7 +141,7 @@
   <div class="runs" role="tablist" aria-label="Grading runs">
     {#each runs as run, index (run.id)}
       <button class="run" type="button" role="tab" id="review-run-{run.id}" aria-selected={selectedId === run.id} aria-controls="review-run-panel-{run.id}" tabindex={selectedId === run.id || selectedId === null && index === 0 ? 0 : -1} onkeydown={event => runKeys(event, index)} onclick={() => open(run.id)}>
-        <span class="run-id mono">#{run.id}</span><strong class="mono">{run.state === 'done' ? score(run.points, run.max_points) : '—'}</strong><span class="review-pill {tone(run)}">{runState(run)}</span><span class="review-hint">{localDateTime(run.queued_at)}</span>
+        <span class="run-id mono">#{run.id}</span><strong class="mono">{run.state === 'done' ? score(run.points, run.max_points) : '—'}</strong><span class="review-pill {tone(run)}">{runState(run)}</span>{#if run.earlier_grader}<span class="review-pill">Earlier grader</span>{/if}<span class="review-hint">{localDateTime(run.queued_at)}</span>
       </button>
     {/each}
   </div>
@@ -168,6 +168,7 @@
             </div>
           {/if}
         </header>
+        {#if detail.earlier_grader}<p class="insight"><Icon name="info" size={15} /><span>The exam’s grader was replaced after this run. Grade the student again for a grade from the present one{detail.confirmed ? '; this one stands until you confirm that' : ''}.</span></p>{/if}
         {#if detail.state === 'queued' || detail.state === 'running'}
           <div class="pending" role="status">
             <strong class="review-progress"><span class="review-spinner" aria-hidden="true"></span>{detail.state === 'queued' ? 'Queued. The result appears here when it ends.' : 'Running the hidden tests in a fresh container…'}</strong>

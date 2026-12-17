@@ -173,7 +173,8 @@
                 <small>{workspace.submissions} total{workspace.submitted_final ? ' · final made' : ''}</small>
               {:else}<span class="tool-note">{student.session_id ? 'Nothing submitted yet' : 'Not logged in'}</span>{/if}</td>
               <td><span class="roster-badge {status[id][1]}">{status[id][0]}</span>
-                {#if id === 'failed'}<small>{grade.text}</small>{:else if id === 'advisory'}<small>Confirm in Review</small>{/if}</td>
+                {#if id === 'failed'}<small>{grade.text}</small>{:else if id === 'advisory'}<small>Confirm in Review</small>{/if}
+                {#if (id === 'advisory' || id === 'confirmed') && workspace.grade.earlier_grader}<small class="earlier" title="The exam’s grader was replaced since: grade again and confirm the new grade">Earlier grader</small>{/if}</td>
               <td>{#if id === 'advisory' || id === 'confirmed'}<strong class="score">{grade.text}</strong>
                 {#if workspace.grade.points != null && workspace.grade.max_points > 0}
                   <span class="mini-bar" aria-hidden="true"><span style:width={`${Math.min(100, 100 * workspace.grade.points / workspace.grade.max_points)}%`}></span></span>
@@ -208,6 +209,7 @@
   .running td:first-child { box-shadow: inset 4px 0 var(--accent-cyan); }
   .failed td:first-child { box-shadow: inset 4px 0 var(--alert); }
   small { display: block; color: var(--text-muted); font-size: .76rem; }
+  .earlier { color: var(--warn-text); }
   .account, .score { font-family: var(--font-mono); }
   .account { color: var(--action-hover); }
   @media (max-width: 560px) { .action-bar > span { margin-left: 0; width: 100%; } }

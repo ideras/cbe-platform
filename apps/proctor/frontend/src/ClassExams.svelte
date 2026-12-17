@@ -11,6 +11,7 @@
   import ImageBuildDialog from './ImageBuildDialog.svelte';
   import DownloadDialog from './DownloadDialog.svelte';
   import ExamRemovals from './ExamRemovals.svelte';
+  import GraderDialog from './GraderDialog.svelte';
   import PreviewDialog from './PreviewDialog.svelte';
   import { parseTime } from './dates.js';
   import { monitorExam } from './monitor.js';
@@ -31,6 +32,8 @@
   let workspaceShowPin = $state(false);
   // The exam whose own image is open in the image dialog.
   let imageExam = $state(null);
+  // The exam whose grader is being replaced.
+  let graderExam = $state(null);
   let showPin = $state(false);
   let pin = $state('');
   let forwardOnly = $state(false);
@@ -230,6 +233,11 @@
     status = `Student work of “${removal.exam.title}” erased for ${plural(result.students, 'student')}. The grades are still here.`;
     await onRefresh().catch(() => {});
   }
+  // An exam has a new grader: the status line, which stays after the dialog closes, says what is left to do.
+  function graderReplaced(result) {
+    lastFolder = '';
+    status = `The grader of “${graderExam.title}” was replaced.${result.graded ? ' Grade the class again in the monitoring window and confirm the new grades.' : ''}`;
+  }
   function ask(kind, exam = null) {
     modalError = '';
     modal = { kind, entry: exam, klass, current, currentClass: view.catalog?.current_class_name ?? '', serverTime: view.catalog?.server_time, admission: exam ? admission(exam) : 'open' };
@@ -289,7 +297,7 @@
         <ExamCard {entry} monitored={entry.exam_id === view.exam_id} {locked} deemphasized={!!examPreview?.valid}
           monitorable={monitorable(entry)} calculator={calculatorText(entry.tools?.calculator)} logins={span(entry)} admission={admission(entry)}
           onMonitor={monitor} onPreview={entry => previewEntry = entry} onPublish={entry => ask('publish', entry)} onUnpublish={entry => ask('unpublish', entry)}
-          onImage={entry => imageExam = entry} onDownload={download} onPurge={entry => removal = { kind: 'purge', exam: entry }} onDelete={entry => { deleteDownload = ''; removal = { kind: 'delete', exam: entry }; }} onErase={entry => removal = { kind: 'erase', exam: entry }} />
+          onImage={entry => imageExam = entry} onGrader={entry => graderExam = entry} onDownload={download} onPurge={entry => removal = { kind: 'purge', exam: entry }} onDelete={entry => { deleteDownload = ''; removal = { kind: 'delete', exam: entry }; }} onErase={entry => removal = { kind: 'erase', exam: entry }} />
       {/each}</div>
     {/if}
   {/if}
@@ -305,6 +313,7 @@
 <ExamRemovals bind:removal exams={view.catalog?.exams ?? []} className={klass.name} server={view.server} downloadNote={deleteDownload} onDownload={download}
   onPurged={purged} onDeleted={deleted} onErased={erased} onChanged={() => onRefresh().catch(() => {})} />
 {#if imageExam}<ImageBuildDialog entry={imageExam} {locked} onClose={() => imageExam = null} onChanged={() => onRefresh().catch(() => {})} />{/if}
+{#if graderExam}<GraderDialog exam={graderExam} className={klass.name} onClose={() => graderExam = null} onReplaced={graderReplaced} onMonitor={monitor} />{/if}
 {#if previewEntry}<PreviewDialog entry={previewEntry} onClose={() => previewEntry = null} />{/if}
 
 <style>

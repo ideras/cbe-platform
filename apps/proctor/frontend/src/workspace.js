@@ -151,7 +151,7 @@ export function gradeLine(grade) {
     case 'queued': return { text: 'Waiting to be graded', note: '', tone: 'neutral' };
     case 'running': return { text: 'Being graded…', note: '', tone: 'active' };
     case 'failed': return { text: `Grading failed: ${failureLabel(grade.failure)}`, note: '', tone: 'lock' };
-    default: return { text: pointsText(grade.points, grade.max_points), note: grade.confirmed ? 'confirmed' : gradeNote, tone: grade.confirmed ? 'ok' : 'neutral' };
+    default: return { text: pointsText(grade.points, grade.max_points), note: (grade.confirmed ? 'confirmed' : gradeNote) + (grade.earlier_grader ? ', from an earlier grader' : ''), tone: grade.confirmed ? 'ok' : 'neutral' };
   }
 }
 
