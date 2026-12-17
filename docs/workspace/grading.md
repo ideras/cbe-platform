@@ -59,6 +59,12 @@ A failed run **never holds up another student's**: the runs are independent, and
 whether it is confirmed) and `workspace_grading_results` (for each key the output had: whether it is a TODO of the exam, passed, points, and the log up to 8 KiB).
 The history of the student has `grading.finished`, `grading.confirmed` and `grading.unconfirmed`.
 
+The **evaluation report in JSON** (*Download all evaluation reports…* → JSON) follows the teacher's evaluation format (`Evaluation_Json_Format.md`, kept outside this
+repository; its section 6 is the blocks). A TODO's `comment` is only the verdict, and its log goes in `details`, read by `detailsFromLog`
+(`apps/proctor/internal/dashboard/workspace_evaluation_details.go`): the student's lines of a Python traceback as `code`; what the checks (`name: detail`, one a line), the compiler
+or a crash printed as `output`, at most 30 lines; checks that failed in the same way once, with all their names. A log in any other shape is one block of `text`. The grader's own frames,
+source and paths (`/grading/…`) are left out. The Markdown report has the log as it was printed.
+
 ## Limits and known limits
 
 | | |

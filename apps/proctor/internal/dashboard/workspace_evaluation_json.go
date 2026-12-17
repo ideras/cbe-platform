@@ -40,6 +40,7 @@ type evaluationCriterion struct {
 type evaluationSection struct {
 	Type string `json:"type"`
 	evaluationCriterion
+	Details   []evaluationDetail   `json:"details"`
 	Sections  []evaluationSection  `json:"sections"`
 	Exercises []evaluationExercise `json:"exercises"`
 }
@@ -47,14 +48,37 @@ type evaluationSection struct {
 type evaluationExercise struct {
 	Type string `json:"type"`
 	evaluationCriterion
+	Details        []evaluationDetail   `json:"details"`
+	Bonus          bool                 `json:"bonus"`
 	Exercises      []evaluationExercise `json:"exercises"`
 	EvaluatedItems []evaluationItem     `json:"evaluated_items"`
 }
 
 type evaluationItem struct {
 	evaluationCriterion
-	Comment        string           `json:"comment"`
-	EvaluatedItems []evaluationItem `json:"evaluated_items"`
+	Comment        string             `json:"comment"`
+	Details        []evaluationDetail `json:"details"`
+	EvaluatedItems []evaluationItem   `json:"evaluated_items"`
+}
+
+// evaluationDetail is a block shown below the comment: "text", "code", "output" or "note".
+type evaluationDetail struct {
+	Kind string  `json:"kind"`
+	Text string  `json:"text"`
+	Lang *string `json:"lang,omitempty"` // only of "code"; null when unknown
+	Tone *string `json:"tone,omitempty"` // only of "note": "info", "warning" or "error"
+}
+
+// MarshalJSON writes lang on every block of code, also when it is null: the format requires the key there.
+func (d evaluationDetail) MarshalJSON() ([]byte, error) {
+	type fields evaluationDetail
+	if d.Kind != "code" {
+		return json.Marshal(fields(d))
+	}
+	return json.Marshal(struct {
+		fields
+		Lang *string `json:"lang"`
+	}{fields(d), d.Lang})
 }
 
 // Workspace rubrics are flat. Each TODO is one evaluated item in a single exercise.
@@ -79,6 +103,7 @@ func renderStudentEvaluationJSON(exam ExamEntry, student Student, gradings Works
 		item := evaluationItem{
 			evaluationCriterion: evaluationCriterion{Name: row.todo.ID, Description: row.todo.Text},
 			Comment:             row.verdict + ". Marked as done: " + row.tick + ".",
+			Details:             detailsFromLog(row.feedback),
 			EvaluatedItems:      []evaluationItem{},
 		}
 		if row.earned != nil {
@@ -88,9 +113,6 @@ func renderStudentEvaluationJSON(exam ExamEntry, student Student, gradings Works
 			item.TotalPoints = *row.todo.Points
 		} else {
 			item.Comment += " No maximum points were specified."
-		}
-		if strings.TrimSpace(row.feedback) != "" {
-			item.Comment += "\n" + row.feedback
 		}
 		report.Exam.Score += item.Score
 		report.Exam.TotalPoints += item.TotalPoints
@@ -107,11 +129,13 @@ func renderStudentEvaluationJSON(exam ExamEntry, student Student, gradings Works
 		exercise := evaluationExercise{
 			Type:                "exercise",
 			evaluationCriterion: evaluationCriterion{Name: "Workspace TODOs", Description: "TODO items in exam order.", Score: report.Exam.Score, TotalPoints: report.Exam.TotalPoints},
+			Details:             []evaluationDetail{},
 			Exercises:           []evaluationExercise{}, EvaluatedItems: items,
 		}
 		report.Sections = []evaluationSection{{
 			Type:                "section",
 			evaluationCriterion: evaluationCriterion{Name: "Grader feedback", Description: "Evaluation of the submitted workspace.", Score: report.Exam.Score, TotalPoints: report.Exam.TotalPoints},
+			Details:             []evaluationDetail{},
 			Sections:            []evaluationSection{}, Exercises: []evaluationExercise{exercise},
 		}}
 	}

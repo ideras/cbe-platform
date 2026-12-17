@@ -33,6 +33,16 @@ func jsonNumber(t *testing.T, value any) float64 {
 	return number
 }
 
+// jsonDetails is a node's details blocks. The spec requires the array on every section, exercise and item, empty when there are none.
+func jsonDetails(t *testing.T, node map[string]any) []any {
+	t.Helper()
+	details, ok := jsonField(t, node, "details").([]any)
+	if !ok {
+		t.Fatalf("details = %v, want an array", node["details"])
+	}
+	return details
+}
+
 func TestStudentEvaluationJSONConformsToSpec(t *testing.T) {
 	exam := ExamEntry{ID: "exam-1", ClassName: "Computer Science", Title: "Compiler Lab"}
 	student := Student{Account: "977183", Name: "Sam & Lee"}
@@ -44,7 +54,7 @@ func TestStudentEvaluationJSONConformsToSpec(t *testing.T) {
 		},
 	}
 	run := Grading{SubmissionID: 42, Confirmed: true, Points: new(6.256), Max: new(14.0), Results: []GradingResult{
-		{TodoID: "parse", Known: true, Passed: true, Points: 5, Log: "all cases passed"},
+		{TodoID: "parse", Known: true, Passed: true, Points: 5, Log: "Uno: OK\nDos: OK"},
 		{TodoID: "format", Known: true, Points: 1.256},
 	}}
 	raw, err := renderStudentEvaluationJSON(exam, student, gradings, run, map[string]bool{"parse": true})
@@ -100,6 +110,9 @@ func TestStudentEvaluationJSONConformsToSpec(t *testing.T) {
 	if section["type"] != "section" {
 		t.Fatalf("section.type = %v, want section", section["type"])
 	}
+	if details := jsonDetails(t, section); len(details) != 0 {
+		t.Fatalf("section.details = %v, want []", details)
+	}
 	if _, hasExercises := section["sections"].([]any); !hasExercises {
 		t.Fatal("section.sections is missing; the spec requires the key even when empty")
 	}
@@ -110,6 +123,12 @@ func TestStudentEvaluationJSONConformsToSpec(t *testing.T) {
 	exercise, _ := exercises[0].(map[string]any)
 	if exercise["type"] != "exercise" {
 		t.Fatalf("exercise.type = %v, want exercise", exercise["type"])
+	}
+	if details := jsonDetails(t, exercise); len(details) != 0 {
+		t.Fatalf("exercise.details = %v, want []", details)
+	}
+	if bonus := jsonField(t, exercise, "bonus"); bonus != false {
+		t.Fatalf("exercise.bonus = %v, want false", bonus)
 	}
 	items, ok := exercise["evaluated_items"].([]any)
 	if !ok || len(items) != 2 {
@@ -136,8 +155,47 @@ func TestStudentEvaluationJSONConformsToSpec(t *testing.T) {
 			t.Fatalf("item[%d] is missing evaluated_items; the spec requires the key", i)
 		}
 	}
-	if second, _ := items[1].(map[string]any); second["comment"] == "" {
-		t.Fatal("item[1].comment is empty")
+	// The comment is the short verdict; what the grader printed is only in the details.
+	second, _ := items[1].(map[string]any)
+	if first["comment"] != "Passed. Marked as done: Yes." {
+		t.Fatalf("item[0].comment = %q, want only the verdict", first["comment"])
+	}
+	if second["comment"] != "Not passed. Marked as done: No. No maximum points were specified." {
+		t.Fatalf("item[1].comment = %q, want only the verdict", second["comment"])
+	}
+	details := jsonDetails(t, first)
+	if len(details) != 1 {
+		t.Fatalf("item[0].details = %v, want one block", details)
+	}
+	if output, _ := details[0].(map[string]any); output["kind"] != "output" || output["text"] != "Uno: OK\nDos: OK" {
+		t.Fatalf("item[0].details = %v, want the checks as output", details)
+	}
+	if details := jsonDetails(t, second); len(details) != 0 {
+		t.Fatalf("item[1].details = %v, want [] without feedback", details)
+	}
+}
+
+func TestStudentEvaluationJSONDetailsWhenNothingWasGraded(t *testing.T) {
+	gradings := WorkspaceGradings{Todos: []GradingTodo{{ID: "parse", Text: "Parse input", Points: new(5.0)}}}
+	// A result that is not one of the exam's TODOs is not reported, nor is its log.
+	run := Grading{SubmissionID: 1, Results: []GradingResult{{TodoID: "parse", Log: "Uno: OK"}}}
+	raw, err := renderStudentEvaluationJSON(ExamEntry{ID: "exam-1"}, Student{Name: "Sam"}, gradings, run, nil)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	var doc struct {
+		Sections []struct {
+			Exercises []struct {
+				Items []map[string]any `json:"evaluated_items"`
+			} `json:"exercises"`
+		} `json:"sections"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("output does not parse as JSON: %v\n%s", err, raw)
+	}
+	item := doc.Sections[0].Exercises[0].Items[0]
+	if details := jsonDetails(t, item); len(details) != 0 || item["comment"] != "No result. Marked as done: Not available." {
+		t.Fatalf("item = %v, want no details", item)
 	}
 }
 
