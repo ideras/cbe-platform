@@ -40,7 +40,7 @@ real container: `deploy/workspace/test-grading.sh`).
 ## What `grade` must do
 
 Said to teachers in `docs/workspace-format.md` ("The `grade` program"). In short: **standard output is one JSON object and nothing else**, `grade` ends with
-exit code 0, and each TODO's value has `passed` (required), `points` and `log`. The server fails a run, with the reason and what it printed, when:
+exit code 0, and each TODO's value has `passed` (required), `points`, `log` and `details`. The server fails a run, with the reason and what it printed, when:
 
 | Failure | When |
 |---|---|
@@ -56,16 +56,21 @@ A failed run **never holds up another student's**: the runs are independent, and
 ## What is kept
 
 `workspace_gradings` (the run's state, failure, times, exit code, what it printed up to 256 KiB of each stream, points and the points the TODOs are worth, and
-whether it is confirmed) and `workspace_grading_results` (for each key the output had: whether it is a TODO of the exam, passed, points, and the log up to 8 KiB).
+whether it is confirmed) and `workspace_grading_results` (for each key the output had: whether it is a TODO of the exam, passed, points, the log up to 8 KiB, and the details).
 The history of the student has `grading.finished`, `grading.confirmed` and `grading.unconfirmed`.
 
 The **evaluation report in JSON** (*Download all evaluation reports…* → JSON) follows the teacher's evaluation format (`Evaluation_Json_Format.md`, kept outside this
-repository; its section 6 is the blocks). A TODO's `comment` is only the verdict, and its log goes in `details`, read by `detailsFromLog`
-(`apps/proctor/internal/dashboard/workspace_evaluation_details.go`): the student's lines of a Python traceback as `code`; what the checks (`name: detail`, one a line), the compiler
-or a crash printed as `output`, at most 30 lines; checks that failed in the same way once, with all their names. A log in any other shape is one block of `text`. The grader's own frames,
-source and paths (`/grading/…`) are left out. The Markdown report has the log as it was printed.
+repository; its section 6 is the blocks). A TODO's `comment` is only the verdict. Its `details` are, in this order:
 
-When some TODO did not pass, the JSON report also has **what the run printed on its standard error**, once and above the TODOs (the `details` of the exercise that holds them): many `grade`
+1. **the blocks that `grade` wrote** (`details` of the result, [the format](../workspace-format.md#the-details-of-a-result)). The server checks them when it reads the output and keeps them with the result
+   (`details`; NULL when there are none, which is not an empty list). Blocks it cannot use are left out and `details_problem` says why: the run is not failed for how a report looks, and the Grading tab shows it;
+2. without them, **what the log says**, read by `detailsFromLog` (`apps/proctor/internal/dashboard/workspace_evaluation_details.go`): the student's lines of a Python traceback as `code`; what the checks
+   (`name: detail`, one a line), the compiler or a crash printed as `output`, at most 30 lines; checks that failed in the same way once, with all their names. A log in any other shape is one block of `text`.
+   This is for the exams and the results from before `details`, and its list of messages (`checkDetails`) does not grow: an exam with other messages writes its details.
+
+The grader's own frames and paths (`/grading/…`) are left out of both. The Markdown report has the log as it was printed.
+
+When some TODO did not pass and `grade` wrote `details` of none, the JSON report also has **what the run printed on its standard error**, once and above the TODOs (the `details` of the exercise that holds them): many `grade`
 programs print the compiler's errors there, and only a sentence in the log. It is copied as it was printed, up to 16 KiB, and nothing is taken out of it: it can show parts of the hidden tests
 and their paths, so read the reports before you give them to the students. The Markdown report does not have it.
 

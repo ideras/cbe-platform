@@ -162,10 +162,39 @@ The keys are TODO IDs; a key that is not an ID is reported, not dropped. The con
 
 - **Standard output is the JSON alone.** One object, nothing before it and nothing after it: the output of `make` or a compiler goes to **standard error**, where the proctor can read it next to the result.
 - Each value has `"passed"` (`true` or `false`, required), `"points"` (a number, zero or more) and `"log"` (text, kept up to 8 KiB). A `points` that is left out is what the TODO is worth when it passed, and nothing when it did not; points over what the TODO is worth are capped, and the log says so. Partial credit is a `points` between the two.
+- `"details"` is what the **student** reads of the TODO in the JSON evaluation report, as a list of blocks (next section). It is optional: without it, the report is made from the log.
 - **`grade` ends with exit code 0** once it has printed its JSON. Any other exit, a crash, running out of memory, or not ending within `grade_timeout` fails the run. (A student's code that crashes is not that: `grade` should run it, see it crash, and say so in the result.)
 - It runs as the student user, in a fresh container with **no network**, the same limits as the student's own, `/work` holding the submission (the files the exam submits, as the student left them), your `grading/` folder **read-only at `/grading`**, and `HOME=/work`. `/tmp` is small and cannot run programs; build into `/work`. Whatever it does to `/work` is thrown away with the container.
 - A TODO the output does not mention has no result; a key that is not a TODO is shown and not counted. The total is the sum of the points of the TODOs graded; a grade is **advisory** until the proctor confirms it.
 - The student's code runs in the same container as `grade`, so it can read `/grading`. Grading is a way to measure, not a lock: the same rule as for a student's own test run. `grade` counts as **executable** when it starts with `#!` or is an ELF program, or when its executable bit is set on the computer that compiles the package. The first rule means a package written on a computer without executable bits still works.
+
+### The `details` of a result
+
+The `log` is for the proctor. `details` is for the student: the blocks that the JSON evaluation report shows below the verdict, in order.
+
+```json
+{"t1": {"passed": false, "points": 6, "log": "everything the cases printed",
+        "details": [
+          {"kind": "code",   "text": "return pila[-1]", "lang": "python"},
+          {"kind": "output", "text": "pila.py, línea 5, en cima\nIndexError: list index out of range"},
+          {"kind": "note",   "text": "Revisa qué devuelve `cima` con una pila vacía.", "tone": "warning"}]}}
+```
+
+| `kind` | What it is | Also has |
+|--------|------------|----------|
+| `text` | feedback in your words; `` `backticks` `` are inline code | |
+| `code` | source code | `lang`: `"python"`, `"cpp"`, `"c"`...; `null` or left out when unknown |
+| `output` | what a test, the compiler or the program printed, as it printed it; about 30 lines at most, and say when you cut it | |
+| `note` | a callout; `` `backticks` `` are inline code | `tone` (required): `"info"`, `"warning"` or `"error"` |
+
+- A TODO may have up to **50 blocks** and **16 KiB** of text in them.
+- **A mistake in `details` does not fail the run.** The points and the log stand, the details of that TODO are left out, the report is made from its log, and the proctor's Grading tab says why.
+- `"details": []` says that there is nothing to add. Leaving `details` out says that the exam does not write them.
+- **The student reads all of it.** The platform takes out the frames of a Python traceback that are in `/grading`, and the paths of that folder; it cannot know what else in a block is yours.
+- A server from before this release ignores `details`.
+
+[`testdata/workspace/lab-pila/grading/details.py`](../testdata/workspace/lab-pila/grading/details.py) makes them from what each check printed (the student's lines of a traceback, a compiler's errors, checks
+that failed in the same way shown once). Copy it into your `grading/` and change it as your exam needs; `lab-pila` is a whole exam that uses it.
 
 ### Bundles
 

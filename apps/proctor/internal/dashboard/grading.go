@@ -51,6 +51,10 @@ type GradingResult struct {
 	Passed bool    `json:"passed"`
 	Points float64 `json:"points"`
 	Log    string  `json:"log"`
+	// Details are the blocks of the report that the grade program wrote; nil when it wrote none, and the report is made from the log.
+	// DetailsProblem says why the server left out the ones it wrote.
+	Details        []EvaluationDetail `json:"details"`
+	DetailsProblem string             `json:"details_problem"`
 }
 
 // Grading is one run. Stdout and Stderr are only there when the run is read by itself (WorkspaceGrading).
@@ -92,11 +96,36 @@ func validGrading(g Grading) bool {
 		return false
 	}
 	for _, r := range g.Results {
-		if r.TodoID == "" || len(r.TodoID) > 256 || !utf8.ValidString(r.TodoID) || r.Points < 0 || math.IsNaN(r.Points) || math.IsInf(r.Points, 0) || len(r.Log) > 64<<10 || !utf8.ValidString(r.Log) {
+		if r.TodoID == "" || len(r.TodoID) > 256 || !utf8.ValidString(r.TodoID) || r.Points < 0 || math.IsNaN(r.Points) || math.IsInf(r.Points, 0) || len(r.Log) > 64<<10 || !utf8.ValidString(r.Log) ||
+			!validDetails(r.Details) || len(r.DetailsProblem) > 1024 || !utf8.ValidString(r.DetailsProblem) {
 			return false
 		}
 	}
 	return !g.Confirmed || g.State == "done"
+}
+
+// validDetails checks the blocks of a TODO as the evaluation format has them: what reads a report refuses any other kind or tone.
+func validDetails(details []EvaluationDetail) bool {
+	if len(details) > 200 {
+		return false
+	}
+	size := 0
+	for _, detail := range details {
+		size += len(detail.Text)
+		if detail.Text == "" || !utf8.ValidString(detail.Text) || detail.Lang != nil && (detail.Kind != "code" || len(*detail.Lang) > 64) || (detail.Tone != nil) != (detail.Kind == "note") {
+			return false
+		}
+		switch detail.Kind {
+		case "text", "code", "output":
+		case "note":
+			if *detail.Tone != "info" && *detail.Tone != "warning" && *detail.Tone != "error" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return size <= 64<<10
 }
 
 // WorkspaceGradings reads a student's runs without what they printed.

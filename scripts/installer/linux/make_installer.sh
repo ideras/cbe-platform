@@ -45,6 +45,7 @@ for doc in TEACHER-GUIDE.md RELEASE.md deployment.md; do
 done
 cp -R "$repo/testdata/workspace/lab-listas" "$stage/share/examples/lab-listas"
 cp -R "$repo/testdata/workspace/lab-listas-own-base" "$stage/share/examples/lab-listas-own-base"
+cp -R "$repo/testdata/workspace/lab-pila" "$stage/share/examples/lab-pila"
 install -m 0755 "$here/install.sh" "$stage/install.sh"
 install -m 0755 "$here/uninstall.sh" "$stage/uninstall.sh"
 printf '%s\n' "$version" > "$stage/VERSION"

@@ -41,7 +41,7 @@ type evaluationCriterion struct {
 type evaluationSection struct {
 	Type string `json:"type"`
 	evaluationCriterion
-	Details   []evaluationDetail   `json:"details"`
+	Details   []EvaluationDetail   `json:"details"`
 	Sections  []evaluationSection  `json:"sections"`
 	Exercises []evaluationExercise `json:"exercises"`
 }
@@ -49,7 +49,7 @@ type evaluationSection struct {
 type evaluationExercise struct {
 	Type string `json:"type"`
 	evaluationCriterion
-	Details        []evaluationDetail   `json:"details"`
+	Details        []EvaluationDetail   `json:"details"`
 	Bonus          bool                 `json:"bonus"`
 	Exercises      []evaluationExercise `json:"exercises"`
 	EvaluatedItems []evaluationItem     `json:"evaluated_items"`
@@ -58,12 +58,12 @@ type evaluationExercise struct {
 type evaluationItem struct {
 	evaluationCriterion
 	Comment        string             `json:"comment"`
-	Details        []evaluationDetail `json:"details"`
+	Details        []EvaluationDetail `json:"details"`
 	EvaluatedItems []evaluationItem   `json:"evaluated_items"`
 }
 
-// evaluationDetail is a block shown below the comment: "text", "code", "output" or "note".
-type evaluationDetail struct {
+// EvaluationDetail is a block shown below the comment: "text", "code", "output" or "note".
+type EvaluationDetail struct {
 	Kind string  `json:"kind"`
 	Text string  `json:"text"`
 	Lang *string `json:"lang,omitempty"` // only of "code"; null when unknown
@@ -71,8 +71,8 @@ type evaluationDetail struct {
 }
 
 // MarshalJSON writes lang on every block of code, also when it is null: the format requires the key there.
-func (d evaluationDetail) MarshalJSON() ([]byte, error) {
-	type fields evaluationDetail
+func (d EvaluationDetail) MarshalJSON() ([]byte, error) {
+	type fields EvaluationDetail
 	if d.Kind != "code" {
 		return json.Marshal(fields(d))
 	}
@@ -85,18 +85,22 @@ func (d evaluationDetail) MarshalJSON() ([]byte, error) {
 // maxRunErrors is how many bytes of a run's standard error a report shows.
 const maxRunErrors = 16 << 10
 
-// needsRunErrors says whether a report shows what the run printed on its standard error: when some TODO did not pass.
+// needsRunErrors says whether a report shows what the run printed on its standard error: when some TODO did not pass, and the grade program
+// wrote the details of none. One that writes them, even of a single TODO, has put there what the student reads of these errors.
 func needsRunErrors(run Grading) bool {
+	if slices.ContainsFunc(run.Results, func(result GradingResult) bool { return result.Details != nil }) {
+		return false
+	}
 	return slices.ContainsFunc(run.Results, func(result GradingResult) bool { return result.Known && !result.Passed })
 }
 
 // runErrorDetails is what the run printed on its standard error, as it was printed and cut at maxRunErrors. A grade program often writes
 // the compiler's errors there and only a sentence in the log. It is not read in any way: it is the whole run's, so the report has it
 // once, for all the TODOs together.
-func runErrorDetails(run Grading) []evaluationDetail {
+func runErrorDetails(run Grading) []EvaluationDetail {
 	printed, cut := strings.TrimRight(run.Stderr, " \t\r\n"), run.StderrTruncated
 	if !needsRunErrors(run) || strings.TrimSpace(printed) == "" {
-		return []evaluationDetail{}
+		return []EvaluationDetail{}
 	}
 	if len(printed) > maxRunErrors {
 		printed, cut = strings.ToValidUTF8(printed[:maxRunErrors], ""), true
@@ -108,7 +112,7 @@ func runErrorDetails(run Grading) []evaluationDetail {
 	if cut {
 		printed += "\n" + outputCut
 	}
-	return []evaluationDetail{
+	return []EvaluationDetail{
 		{Kind: "text", Text: "Errores que imprimió el calificador (de todos los ejercicios):"},
 		{Kind: "output", Text: printed},
 	}
@@ -136,7 +140,7 @@ func renderStudentEvaluationJSON(exam ExamEntry, student Student, gradings Works
 		item := evaluationItem{
 			evaluationCriterion: evaluationCriterion{Name: row.todo.ID, Description: row.todo.Text},
 			Comment:             row.verdict + ". Marked as done: " + row.tick + ".",
-			Details:             detailsFromLog(row.feedback),
+			Details:             reportDetails(row),
 			EvaluatedItems:      []evaluationItem{},
 		}
 		if row.earned != nil {
@@ -168,7 +172,7 @@ func renderStudentEvaluationJSON(exam ExamEntry, student Student, gradings Works
 		report.Sections = []evaluationSection{{
 			Type:                "section",
 			evaluationCriterion: evaluationCriterion{Name: "Grader feedback", Description: "Evaluation of the submitted workspace.", Score: report.Exam.Score, TotalPoints: report.Exam.TotalPoints},
-			Details:             []evaluationDetail{},
+			Details:             []EvaluationDetail{},
 			Sections:            []evaluationSection{}, Exercises: []evaluationExercise{exercise},
 		}}
 	}

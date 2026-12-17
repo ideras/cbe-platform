@@ -34,6 +34,11 @@ const (
 	DefaultGradeTimeout = 5 * time.Minute
 	// maxResultLog is the most of a TODO's log that is kept.
 	maxResultLog = 8 << 10
+	// maxResultDetails is how many blocks of details a TODO may have, maxDetailsText the bytes of their text together, and maxDetailLang
+	// those of the name of a language. Details past them are left out, not cut: a cut block would say something else.
+	maxResultDetails = 50
+	maxDetailsText   = 16 << 10
+	maxDetailLang    = 32
 	// maxGradingQueue is how many runs may wait for a worker; more than a whole school's exams at once.
 	maxGradingQueue = 10000
 )
@@ -381,7 +386,7 @@ func (g *Grader) finishFailed(ctx context.Context, record GradingRecord, failure
 }
 
 // ParseGrade reads what grade printed (plan, 5.3): one JSON object whose keys are TODO IDs and whose values are
-// {"passed": true|false, "points": number, "log": text}. It says what is wrong with anything else, in words a teacher can act on:
+// {"passed": true|false, "points": number, "log": text, "details": blocks}. It says what is wrong with anything else, in words a teacher can act on:
 // nothing but the JSON may be on standard output (noise belongs on standard error), "passed" is required, and points are numbers
 // that are not negative. A TODO's points are capped at what it is worth. A key that is not a TODO of the exam is kept and said so
 // (Known false) and does not count; a TODO the output does not mention has no result. It returns the results, the points of the TODOs
@@ -446,9 +451,10 @@ func decodeGrade(output string) (map[string]json.RawMessage, error) {
 // A passed TODO with no points gets what it is worth, and points past that are cut to it, with a line in the log that says so.
 func gradeResult(id string, raw json.RawMessage, todo Todo, known bool) (GradingResult, error) {
 	var item struct {
-		Passed *bool    `json:"passed"`
-		Points *float64 `json:"points"`
-		Log    *string  `json:"log"`
+		Passed  *bool           `json:"passed"`
+		Points  *float64        `json:"points"`
+		Log     *string         `json:"log"`
+		Details json.RawMessage `json:"details"`
 	}
 	if err := json.Unmarshal(raw, &item); err != nil || item.Passed == nil {
 		return GradingResult{}, fmt.Errorf("the result of %q is not {\"passed\": true or false, \"points\": a number, \"log\": text}", truncate(id, 40))
@@ -471,7 +477,58 @@ func gradeResult(id string, raw json.RawMessage, todo Todo, known bool) (Grading
 		result.Points = *todo.Points
 	}
 	result.Log = cutLog(result.Log)
+	result.Details, result.DetailsProblem = gradeDetails(item.Details)
 	return result, nil
+}
+
+// gradeDetails reads the blocks grade wrote for the student. They only decide how a report looks, so a mistake in them does not fail the
+// run: they are left out, and the problem says why.
+func gradeDetails(raw json.RawMessage) (details []GradingDetail, problem string) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, ""
+	}
+	var blocks []GradingDetail
+	if err := json.Unmarshal(raw, &blocks); err != nil {
+		return nil, `"details" is not a list of blocks such as {"kind": "output", "text": "…"}`
+	}
+	if len(blocks) > maxResultDetails {
+		return nil, fmt.Sprintf(`"details" has %d blocks; it may have %d`, len(blocks), maxResultDetails)
+	}
+	size := 0
+	for i := range blocks {
+		if problem := blocks[i].check(); problem != "" {
+			return nil, fmt.Sprintf(`block %d of "details" %s`, i+1, problem)
+		}
+		size += len(blocks[i].Text)
+	}
+	if size > maxDetailsText {
+		return nil, fmt.Sprintf(`the text of "details" is %d bytes; it may be %d`, size, maxDetailsText)
+	}
+	return blocks, ""
+}
+
+// check says what is wrong with a block, or drops what its kind does not have.
+func (d *GradingDetail) check() string {
+	if strings.TrimSpace(d.Text) == "" {
+		return `has no "text"`
+	}
+	switch d.Kind {
+	case "text", "output":
+		d.Lang, d.Tone = "", ""
+	case "code":
+		if len(d.Lang) > maxDetailLang {
+			return fmt.Sprintf(`has a "lang" of more than %d bytes`, maxDetailLang)
+		}
+		d.Tone = ""
+	case "note":
+		if d.Tone != "info" && d.Tone != "warning" && d.Tone != "error" {
+			return fmt.Sprintf(`is a note with the "tone" %q; it is info, warning or error`, truncate(d.Tone, 40))
+		}
+		d.Lang = ""
+	default:
+		return fmt.Sprintf(`has the "kind" %q; it is text, code, output or note`, truncate(d.Kind, 40))
+	}
+	return ""
 }
 
 // cutLog keeps the first maxResultLog bytes of a TODO's log, whole characters, and says it cut.

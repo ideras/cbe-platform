@@ -896,6 +896,19 @@ test('a run that failed says why, and shows what the grade program printed', asy
   await expect(page.getByRole('region', { name: 'Summary' })).toContainText('Grading failed: its output was not what a grade program must print');
 });
 
+test('details of the report that the grade program got wrong are said, next to the result they belong to', async ({ page }) => {
+  const problem = 'block 1 of "details" has the "kind" "html"; it is text, code, output or note';
+  const wrong = run(4);
+  wrong.results[1].details_problem = problem;
+  await review(page, gradedData([wrong]));
+  await openTab(page, 'Grading');
+  const results = page.getByRole('region', { name: 'Results of run 4' });
+  await expect(results).toContainText('wrote for t2 could not be used, so the JSON report is made from the log. The points are not affected.');
+  await expect(results).not.toContainText('html');
+  await results.getByRole('button', { name: 'Expand all' }).click();
+  await expect(results.getByText(`Details left out: ${problem}.`)).toHaveCount(1);
+});
+
 test('a student who was never graded says so', async ({ page }) => {
   await review(page, gradedData([]));
   await openTab(page, 'Grading');

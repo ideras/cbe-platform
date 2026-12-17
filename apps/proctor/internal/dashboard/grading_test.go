@@ -102,6 +102,29 @@ func TestAStudentsGradingsAreReadForTheReviewWindow(t *testing.T) {
 	}
 }
 
+// What reads a report refuses a kind or a tone it does not know, so a run that has one is not taken from a server.
+func TestTheDetailsOfAGradingAreChecked(t *testing.T) {
+	with := func(details string) (Grading, bool) {
+		t.Helper()
+		run := Grading{}
+		if err := json.Unmarshal([]byte(`{"id": 4, "submission": 7, "state": "done", "results": [{"todo_id": "t1", "known": true, "details": `+details+`}]}`), &run); err != nil {
+			t.Fatal(err)
+		}
+		return run, validGrading(run)
+	}
+	for _, good := range []string{`null`, `[]`, `[{"kind": "text", "text": "a"}, {"kind": "code", "text": "b"}, {"kind": "code", "text": "b", "lang": "cpp"}, {"kind": "output", "text": "c"}, {"kind": "note", "text": "d", "tone": "error"}]`} {
+		if run, ok := with(good); !ok || (run.Results[0].Details == nil) != (good == `null`) {
+			t.Errorf("%s: %+v, %v", good, run.Results[0].Details, ok)
+		}
+	}
+	for _, bad := range []string{`[{"kind": "html", "text": "a"}]`, `[{"kind": "text", "text": ""}]`, `[{"kind": "note", "text": "a"}]`, `[{"kind": "note", "text": "a", "tone": "red"}]`,
+		`[{"kind": "text", "text": "a", "tone": "info"}]`, `[{"kind": "output", "text": "a", "lang": "cpp"}]`, `[{"kind": "text", "text": "` + strings.Repeat("x", 65<<10) + `"}]`} {
+		if _, ok := with(bad); ok {
+			t.Errorf("%.60s is taken", bad)
+		}
+	}
+}
+
 func TestTheProctorStartsGradingAndConfirmsAGrade(t *testing.T) {
 	var gradedClass, gradedStudent, confirmed, unconfirmed atomic.Int32
 	var classBody, studentBody atomic.Value

@@ -48,6 +48,7 @@ type evaluationRow struct {
 	todo                    GradingTodo
 	earned                  *float64
 	verdict, tick, feedback string
+	details                 []EvaluationDetail // as the grade program wrote them; nil when it wrote none
 }
 
 func studentEvaluationRows(todos []GradingTodo, run Grading, ticked map[string]bool) []evaluationRow {
@@ -61,7 +62,7 @@ func studentEvaluationRows(todos []GradingTodo, run Grading, ticked map[string]b
 	for _, todo := range todos {
 		row := evaluationRow{todo: todo, verdict: "No result", tick: "Not available"}
 		if result, found := results[todo.ID]; found {
-			row.earned, row.feedback = &result.Points, result.Log
+			row.earned, row.feedback, row.details = &result.Points, result.Log, result.Details
 			row.verdict = "Not passed"
 			if result.Passed {
 				row.verdict = "Passed"
