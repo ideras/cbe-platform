@@ -75,6 +75,9 @@ func tryGrade(exam examdoc.WorkspaceExam, bundles examdoc.WorkspaceBundles, subm
 		return err
 	}
 	defer os.RemoveAll(folder)
+	if folder, err = filepath.EvalSymlinks(folder); err != nil { // on macOS the temporary folders are under a link: grade sees the real path
+		return err
+	}
 	hidden, project, work := filepath.Join(folder, "grading"), filepath.Join(folder, "project"), filepath.Join(folder, "work")
 	if err := errors.Join(unpack(bundles.Grading.Data, hidden), unpack(bundles.Starter.Data, project)); err != nil {
 		return err
@@ -120,7 +123,7 @@ func execGrade(folder, work string, timeout time.Duration) (string, error) {
 	defer cancel()
 	command := exec.CommandContext(ctx, filepath.Join(folder, "grading", "grade"))
 	command.Dir = work
-	command.Env = append(os.Environ(), "HOME="+work, "WORK="+work, "CBE_GRADING=1")
+	command.Env = append(os.Environ(), "HOME="+work, "WORK="+work, "PWD="+work, "CBE_GRADING=1")
 	var out bytes.Buffer
 	command.Stdout, command.Stderr = &out, os.Stderr
 	command.WaitDelay = 2 * time.Second // a program that grade left running may hold its output open
