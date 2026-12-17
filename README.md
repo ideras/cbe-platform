@@ -14,6 +14,8 @@ For grace extensions, class-wide end times and their effect on late arrivals, se
 
 For downloading finished submissions, either as the complete exam or as answers only, see [Downloading submissions](docs/submission-downloads.md).
 
+To write an exam, by hand or with an AI agent, see the [question exam format](docs/exam-format.md) and the [workspace exam format](docs/workspace-format.md); for a workspace exam from the package to the grades, the [teacher guide](docs/workspace/TEACHER-GUIDE.md).
+
 The student app and proctor dashboard are native desktop applications. Each embeds its frontend and communicates with the server through Go services exposed by Wails.
 
 ## Development stack

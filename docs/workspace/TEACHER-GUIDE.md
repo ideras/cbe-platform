@@ -12,10 +12,10 @@ file with answer fields) is a different kind of exam and works as it always did;
 | When | What | Where |
 |---|---|---|
 | Weeks before | Write the package (`workspace.md`, `project/`, `grading/`, maybe `image/`) and check it with `build/examc` | [Writing a package](#writing-a-package) |
-| Weeks before | Make sure the course image has what the lab needs, or add it to the exam | [Course images](#course-images-and-an-exams-own-image) |
+| Weeks before | Make sure the course image has what the lab needs, or add it to the exam | [Course images](#the-image-of-an-exam) |
 | A day before | Import the exam, **build its image** if it has one, try the grading on your own solution | [The day before](#the-day-before) |
 | The exam | Publish, watch the **Workspace** column, answer students | [During the exam](#during-the-exam) |
-| After | Grade the class, read what each student did, confirm the grades, download | [After the exam](#after-the-exam) |
+| After | Grade the class, read what each student did, confirm the grades, download them and the students' reports | [After the exam](#after-the-exam) |
 
 ## Writing a package
 
@@ -81,7 +81,7 @@ The full specification, with every rule the compiler enforces, is [`docs/workspa
 `grading/` folder, read-only, at `/grading`. It must:
 
 1. print **one JSON object and nothing else on standard output**, keyed by TODO ID: `{"t1": {"passed": true, "points": 10, "log": "4/4 tests passed"}, "t2": {"passed": false, "points": 6, "log": "3/5"}}`
-   (`passed` is required; `points` and `log` are optional; partial credit is a `points` between 0 and what the TODO is worth);
+   (`passed` is required; `points`, `log` and `details`, what the student reads, are optional; partial credit is a `points` between 0 and what the TODO is worth);
 2. send everything else (compiler output, diagnostics) to **standard error**: the proctor reads both;
 3. **exit with 0** once it has printed. A student's program that crashes is a result to report (`"passed": false, "log": "crashed"`), not a reason to
    fail yourself;
@@ -108,7 +108,8 @@ say what those show: add `"details"` to a result, a list of blocks of text, code
 ([the format](../workspace-format.md#the-details-of-a-result)). The easiest way is to copy
 [`details.py`](../../testdata/workspace/lab-pila/grading/details.py) from the example `lab-pila` into your `grading/` and change it to your taste: it turns what
 each check printed into blocks, with the student's own lines of code and nothing of your tests. Without `details`, the report is made from the log, which works best
-when the log has one line for each check, `name: detail`.
+when the log has one line for each check, `name: detail`. What makes good feedback, and how to show a C++ student the line that does not compile, is in
+[Feedback that helps the student](../workspace-format.md#feedback-that-helps-the-student). If an AI agent writes your exam, give it that document and the example `lab-pila`: the document has the steps and the checklist to follow.
 
 A run has a single standard error, so what your `grade` prints there for every exercise comes out together, above the TODOs. To show the compiler's errors with the exercise they are of, return
 them in its result; then nothing of the standard error is added to the report:
@@ -144,8 +145,8 @@ A workspace runs in an **image**, and there are two ways to say which.
   students and its grading containers get it. Rules, an example and the checks: [images.md](images.md).
 - **A lab whose students draw something** (the automaton of a lexer, a parse tree) has them write an **SVG**: the IDE shows an `.svg` file as its
   picture, with zoom and its source a click away. Graphviz makes one (`dot -Tsvg automaton.gv -o automaton.svg`), so the image needs the
-  `graphviz` package (`cbe/cpp20` does not have it: one line in your `image/Containerfile`, see [images.md](images.md)). PNG and PDF files are
-  not shown (they are not text); ask for SVG.
+  `graphviz` package (`cbe/cpp20` does not have it: one line in your `image/Containerfile`, see [images.md](images.md)). A PNG is
+  shown too, without its source; a PDF is not.
 - **The network is off for students and graders always**, whatever the image was built with. A student cannot install anything during the exam;
   if they might need a library, put it in the image.
 - Pin versions in an image you write (`apt-get install name=version`, `pip install name==version`): the build warns about a package with no version, because a
@@ -163,7 +164,7 @@ In the proctor application, open the class and use **Import exam…**:
 3. If the exam has its own image, press **Image**, then **Build the image**. You can watch the log as it grows: the step the build is at, the command, and when it
    last printed. A first build that installs packages takes minutes; the same files built again are instant (cached).
 4. **Try it as a student**, in a test class with your own account: log in, work, **Save**, finish. Then, as proctor, open the student's **Review**
-   window: the Files tab shows what was submitted, **Grade this student** runs `grade`, and the Grading tab shows each TODO. If your own solution does not score
+   window: the Files tab shows what was submitted, **Grade this student** runs `grade`, and the Grading tab shows each TODO. Submit something wrong too, and read what the student would: **Download all evaluation reports…**, as JSON. If your own solution does not score
    what you expect, fix `grade`, press **Replace grader…** on the exam's card, choose the package again and grade again; do not discover it with forty students waiting.
    Anything else of the package (a TODO item, its points, the starter, the image) needs a new import.
 5. Check the machine: **how many students, how much memory each** (`resources`), against what the server's owner has (the runner's `host_memory_mb`).
@@ -218,8 +219,11 @@ In the proctor application, open the class and use **Import exam…**:
 
    The two columns of points exist so that a grade you have not confirmed cannot reach the gradebook by mistake; take `points` for the final grades. Excel drops the leading zeros of an
    account number such as `001234` unless the column is imported as text.
-5. **Download a student's work** from their review window: the submitted files as a zip, and a Markdown report of the submission.
-6. The students' containers are removed after the exam's retention time (48 hours by default); their snapshots and submissions are kept with the exam.
+5. **Download the evaluation reports**, what you give back to the students: in the monitoring window, **Download all evaluation reports…**, as Markdown (the log of each TODO) or as JSON (its `details`, to make a PDF with your template).
+   Each report is made from the confirmed grade of the latest submission, or from its latest run when none is confirmed. **Read them before you hand them out.** Confirm the grades first, and change the files by hand last:
+   a report that is downloaded again is made anew, without the adjusted grade or the comments you wrote in the earlier file.
+6. **Download a student's work** from their review window: the submitted files as a zip, and a Markdown report of the submission.
+7. The students' containers are removed after the exam's retention time (48 hours by default); their snapshots and submissions are kept with the exam.
 
 ## What the platform does not do
 
@@ -238,6 +242,7 @@ In the proctor application, open the class and use **Import exam…**:
 | Build failed: "the image is not the course image" | The Containerfile changed the user, the entrypoint or the agent | Make it end with `USER 1000:1000` and keep the course image's `ENTRYPOINT`; [images.md](images.md) |
 | A student's badge is *Failed* | Their workspace could not be made | Open their Review window: the Container row has the reason; most often the memory budget or the image; ask them to log in again |
 | A graded run says *malformed* | `grade` printed something besides the JSON on standard output | Send diagnostics to standard error |
+| The Grading tab says *Details left out* | `grade` wrote a block the server cannot use; the points and the log are right | It says which block and why; correct `grade`, **Replace grader…** and grade again |
 | A graded run says *timeout* | `grade` did not end in `grade_timeout` | Make it faster, or set `grade_timeout:` in `workspace.md` |
 | A run says *crash* with 137 | Memory: the container's limit was reached | Raise `resources: memory=` for the exam (within the server's maximum) |
 | "Workspace restarted" counts go up for a student | Their container's agent was lost and started again; files are kept | Nothing; it is noted in their history |

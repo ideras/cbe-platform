@@ -2,7 +2,7 @@
 
 This document specifies how to write a **workspace exam**: an exam in which each student gets a project, an editor and a terminal inside a container, and works on a TODO list. It is written for **AI agents that generate exams** and for **instructors who write or edit them by hand**; both follow the same rules. A question exam (a single Markdown file with answer fields) is described in [exam-format.md](exam-format.md); the two kinds are never mixed.
 
-- **Agents:** read [Rules at a glance](#rules-at-a-glance), the [authoring workflow](#authoring-workflow-for-agents) and the [delivery checklist](#delivery-checklist). Everything else is reference. Treat every "must" as enforced by the compiler: a package that breaks one cannot be imported.
+- **Agents:** read [Rules at a glance](#rules-at-a-glance), the [authoring workflow](#authoring-workflow-for-agents) and the [delivery checklist](#delivery-checklist); for an exam with hidden tests, also [Feedback that helps the student](#feedback-that-helps-the-student). Everything else is reference. Treat every "must" as enforced by the compiler: a package that breaks one cannot be imported.
 - **Instructors:** start with the [minimal package](#a-minimal-package), then read [workspace.md](#workspacemd) and [project/ and grading/](#project-and-grading).
 
 The package is only the authoring format. `examc` (`shared/examdoc`) compiles it into one JSON document and two archives; the server never reads the package folder. [`testdata/workspace/lab-listas/`](../testdata/workspace/lab-listas) is a complete example package and [`testdata/workspace/lab-listas.json`](../testdata/workspace/lab-listas.json) is the document it compiles to.
@@ -15,7 +15,7 @@ The package is only the authoring format. `examc` (`shared/examdoc`) compiles it
 4. A TODO item is **one line**. Its points and ID go at the end, in braces: `[ ] Implement push_front {#t1 points=10}`.
 5. **No links, no raw HTML, no `#` heading, no `{{blank}}` fields and no `answer` blocks.** Pictures are allowed as `![alt text](file.svg)` with a PNG, JPEG, GIF or SVG file in the package, never from `grading/`.
 6. `project/` holds the **starter files** that are copied into `/work`. It may be empty. At most **20 MiB and 2,000 files**, no device files or pipes, and no symbolic link that points outside the folder.
-7. `grading/`, when present, holds the **hidden tests**. It must hold an executable file called `grade`. Students never receive it, and no part of it is in the compiled document.
+7. `grading/`, when present, holds the **hidden tests**. It must hold an executable file called `grade`. Students never receive it, and no part of it is in the compiled document. `grade` also writes what each student reads of their result: its [`details`](#the-details-of-a-result).
 8. **No secrets in the workspace.md or in `project/`:** no PIN, no solutions, no grading rubric. Everything in `project/` is given to every student.
 9. Validate with `build/examc lab/` before delivering. Deliver only a package that passes.
 
@@ -191,10 +191,93 @@ The `log` is for the proctor. `details` is for the student: the blocks that the 
 - **A mistake in `details` does not fail the run.** The points and the log stand, the details of that TODO are left out, the report is made from its log, and the proctor's Grading tab says why.
 - `"details": []` says that there is nothing to add. Leaving `details` out says that the exam does not write them.
 - **The student reads all of it.** The platform takes out the frames of a Python traceback that are in `/grading`, and the paths of that folder; it cannot know what else in a block is yours.
-- A server from before this release ignores `details`.
+- They need release v0.36.0 of the server and the proctor application; an earlier server ignores `details`.
 
 [`testdata/workspace/lab-pila/grading/details.py`](../testdata/workspace/lab-pila/grading/details.py) makes them from what each check printed (the student's lines of a traceback, a compiler's errors, checks
 that failed in the same way shown once). Copy it into your `grading/` and change it as your exam needs; `lab-pila` is a whole exam that uses it.
+
+### Feedback that helps the student
+
+Points say how much; `details` should say **what happened and where to look**. Learned from grading a real exam:
+
+| Do | Why |
+|----|-----|
+| Build and run **each TODO by itself** | One exercise that does not compile then costs its own points, not everybody else's, and its errors are shown with it. |
+| When nothing ran, say so first: a `note` with the tone `error` | "0/6 tests" looks like six wrong answers; "it did not compile, so no test ran" is what happened. |
+| Show the **student's own line** as `code`, then what the compiler or Python says of it as `output` | They see where to look without opening the project again. |
+| Return a compiler's errors in the `details` of their TODO. Also print them to standard error if the proctor should have them whole | When no TODO has `details`, the report shows the run's standard error once, above all the TODOs, and it is hard to tell which one an error is of. |
+| Show what the student's program printed with its **standard output and standard error apart**, each after a `text` that says which it is | An error message in the middle of the output is hard to find. |
+| Name each test in the student's words ("Pila vacía"), with what was expected and what came out | The name of a function of the hidden tests says nothing to them. |
+| Show the same failure **once**, with the names of the tests that had it | Ten copies of one error hide the other one. |
+| For a test that ran out of time, add a `note`: is there a loop that does not end? | There is no output to learn from. |
+| Cut what is long, and say that you cut it | Over 50 blocks or 16 KiB, **all** the details of the TODO are left out. |
+| Never let the details cost the grade: catch what goes wrong while making them, and print it to standard error | An exception in `grade` fails the whole run. |
+
+Do not give the solution, the source of a hidden test, or what is in `grading/`. Write in the language of the exam.
+
+**Python.** `details(checks)` of [`details.py`](../testdata/workspace/lab-pila/grading/details.py) does most of this table from what each check printed.
+
+**C and C++.** g++ can give its errors as data (GCC 9 or later), so nothing has to be read out of its text. Beside `details.py` in `grading/`:
+
+```python
+import json
+import subprocess
+from pathlib import Path
+
+from details import code, details, note, output
+
+
+def compile_errors(command, source, printed):
+    """The details of a TODO that did not compile: `command` is the g++ command without -o, `source` the student's file as the command
+    names it, and `printed` what g++ said when it built it."""
+    check = subprocess.run([*command, "-fsyntax-only", "-fdiagnostics-format=json"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=30)
+    lines = Path(source).read_text(errors="replace").splitlines()
+    places = []  # (line, message) of each error that is on a line of the student's
+    for printed_line in check.stderr.decode(errors="replace").splitlines():
+        for error in json.loads(printed_line) if printed_line.startswith("[") else []:
+            caret = error["locations"][0]["caret"] if error["locations"] else {}
+            if "error" in error["kind"] and caret.get("file") == source and 0 < caret["line"] <= len(lines):
+                places.append((caret["line"], error["message"]))
+    blocks = [note("Este ejercicio no compiló, así que no se ejecutó ninguna prueba.", "error")]
+    for number, message in places[:5]:
+        if lines[number - 1].strip():  # a block with no text is a mistake, and the server leaves all the details out
+            blocks.append(code(lines[number - 1].strip(), "cpp"))
+        blocks.append(output(f"{source}, línea {number}\n{message}"))
+    return blocks if places else blocks + details([("Compilación", printed)])  # a function that is missing is said by the linker
+```
+
+Run the command in `/work`, with the student's file named from there:
+
+```python
+command = ["g++", "-std=c++20", "src/list.cpp", "/grading/tests/push_front.cpp"]
+build = subprocess.run([*command, "-o", "unit"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60)
+if build.returncode:
+    printed = build.stderr.decode(errors="replace")
+    return {"passed": False, "points": 0, "log": "No compiló.", "details": compile_errors(command, "src/list.cpp", printed)}
+```
+
+### Trying `grade` before the exam
+
+`grade` starts in `/work`, with `HOME=/work` and `CBE_GRADING=1`. If it takes the folder of the submission from a variable, as `lab-listas` and `lab-pila` do (`WORK`, `/work` when it is not set), it can be tried on any computer with the
+tools of the exam:
+
+```bash
+cp -r lab/project /tmp/try                                   # the starter; then put a solution, or a mistake, in it
+WORK=/tmp/try lab/grading/grade > /tmp/out.json; echo "exit $?"
+python3 -m json.tool --no-ensure-ascii /tmp/out.json         # fails when standard output is not the JSON alone
+```
+
+Try **at least these six** submissions. Each must end with exit 0 and the points you expect, and its `details` must be something you would hand to a student:
+
+1. your solution (all the points);
+2. the starter as it is;
+3. one file that does not compile, or that Python cannot read (the other TODOs keep their points);
+4. a wrong answer in one test;
+5. a program that crashes;
+6. a program that never ends.
+
+The computer you try it on is not the exam's image: the compiler and Python may be other versions. Try it once more on the server, in a test class, before the exam. The Grading tab shows the log, and says when details were left out;
+to read the details themselves, download the evaluation reports as JSON.
 
 ### Bundles
 
@@ -220,10 +303,14 @@ The bytes themselves travel next to the document when an exam is imported. `exam
 
 1. Write `project/` first: the starter files, a `Makefile` or script behind `run` and `check`, and sample tests the student can run.
 2. Write one TODO item per task a student can finish and a hidden test can check. Give each a short ID that the grading script will use, and points that add up to `points`.
-3. Write `grading/grade` and its tests. They never go in `project/`.
+3. Write `grading/grade` and its tests. They never go in `project/`. Give every result `details`, as [Feedback that helps the student](#feedback-that-helps-the-student) says: start from `details.py` of `lab-pila`.
 4. Write `workspace.md` last, with the front matter, a short instructions text and the TODO list.
 5. Run `build/examc lab/`. Fix every problem it lists; each names its line or its path. Run it again until it prints the summary.
 6. Check the bundles with `build/examc -bundles /tmp/lab-bundles lab/` and `tar -tvf /tmp/lab-bundles/starter.tar`: nothing a student must not have is in the starter, and `grade` is in the grading bundle.
+7. [Try `grade`](#trying-grade-before-the-exam) on the six submissions, and read the `details` of each as the student would.
+
+**Correcting the `grade` of an exam that was already taken:** change only `grading/`, and `grade_timeout` if it needs more time. Keep the ID and the points of every TODO item, or the server refuses the grader, and do not count on a tool that the
+exam's image does not have: the image is not replaced. Say in your delivery which results should change and which should not, so that the instructor can compare the grades. They use **Replace grader…** with the corrected package.
 
 ### Common errors and fixes
 
@@ -246,6 +333,19 @@ The bytes themselves travel next to the document when an exam is imported. `exam
 | `links are not allowed` | Remove the link; write the address as text if students need it. |
 | `answer fields ({{name}}) are not allowed in a workspace exam` | Remove the field; a workspace exam has no answer fields. |
 
+### Problems when `grade` runs
+
+`examc` does not run `grade`. These are shown in the proctor's Grading tab, after a student is graded:
+
+| Problem | Fix |
+|---------|-----|
+| *malformed* | Standard output is not one JSON object alone. Send the output of `make`, the compiler and the tests to standard error, and check that every result has `passed`. |
+| *timeout* | Give each test its own time limit, a few seconds, and set `grade_timeout` for all of them together. |
+| *crash* | `grade` did not end with exit code 0: an exception of its own, or 137, the memory limit. A student's program that crashes is a result to report, not a reason to fail. |
+| `Details left out: block 3 of "details" has no "text"` | A block may not be empty: leave it out. |
+| `Details left out: … is a note with the "tone" ""…` | A `note` needs `"tone"`: `"info"`, `"warning"` or `"error"`. |
+| `Details left out: the text of "details" is … bytes…` | Show fewer errors, or cut each output: 16 KiB is for all the blocks of a TODO together. |
+
 ## Delivery checklist
 
 - [ ] `build/examc lab/` prints the summary with no problems.
@@ -253,6 +353,8 @@ The bytes themselves travel next to the document when an exam is imported. `exam
 - [ ] Every TODO item has an ID the grading script uses, and its points add up.
 - [ ] `project/` holds what every student should start with and nothing else: no solution, no build output.
 - [ ] `grading/grade` runs on the course image (or on the exam's own image) and prints the JSON above.
+- [ ] `grade` was tried on the solution, the starter, a file that does not compile, a wrong answer, a crash and a program that never ends.
+- [ ] Every result has `details` that say what happened and where to look, with nothing of `grading/` and no solution in them.
 - [ ] If the package has `image/`: `build/examc lab/` says its warnings (a package installed without a version), and the image has been built before publishing.
 - [ ] No PIN, solution or rubric in `workspace.md`.
 
@@ -285,8 +387,9 @@ and `build/examc -json testdata/workspace/lab-listas` prints [`lab-listas.json`]
 3. **First login.** The student's container is created from the course image (or from the exam's own image, when it has one), with the limits of `resources`, and the starter bundle is copied into `/work`.
 4. **During the exam.** The student edits files and runs commands in the container; the server snapshots `/work` at the interval of `snapshot` and on Submit.
 5. **Grading.** The proctor asks for one student or the class to be graded. For each, `grading/grade` runs in a fresh container, offline, against the student's latest submission, with at most a few runs at once (`-workspace-grade-parallel` on the server, `grade_parallel` on the runner); the result of each TODO and the logs are read in the proctor's review window, and a grade counts once the proctor confirms it. Students can be graded again.
-
-Steps 2 to 5 are built in later phases of the workspace plan; this document defines the package they all start from.
+6. **Reports.** **Download all evaluation reports…** writes a report for each graded student, in Markdown or JSON. The JSON one has the `details` of each TODO, for a template to make a PDF of.
+7. **Correcting the grader.** When `grade` was wrong, **Replace grader…** on the exam's card gives the exam the `grading/` folder and the `grade_timeout` of the corrected package, and nothing else of it. The grades there are stay until the class is
+   graded again and the new runs are confirmed ([grading.md](workspace/grading.md#replacing-the-grader-grade-1)).
 
 ## Checking a package outside the dashboard
 
