@@ -31,12 +31,11 @@ jobs:
           - {runner: ubuntu-24.04-arm, os: linux, arch: arm64, userarch: arm64, setup_arch: arm64}
           - {runner: windows-2025, os: windows, arch: amd64, userarch: x64, setup_arch: x64}
           - {runner: windows-11-arm, os: windows, arch: arm64, userarch: arm64, setup_arch: arm64}
-          - {runner: macos-15-intel, os: darwin, arch: amd64, userarch: x64, setup_arch: x64}
-          - {runner: macos-15, os: darwin, arch: arm64, userarch: arm64, setup_arch: arm64}
     defaults:
       run:
         shell: bash
-    steps:
+    # The macos job below runs these same steps.
+    steps: &native-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -152,13 +151,6 @@ jobs:
         run: |
           npm --prefix apps/student/frontend test
           npm --prefix apps/proctor/frontend test
-      - name: Browser tests on Linux x64
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.os == 'linux' && matrix.arch == 'amd64' }}
-        timeout-minutes: 30
-        run: |
-          npx --prefix apps/student/frontend playwright install --with-deps chromium
-          npm --prefix apps/student/frontend run test:ui
-          npm --prefix apps/proctor/frontend run test:ui
       - name: Smoke test native server
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 3
@@ -187,19 +179,82 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-logs-${{ matrix.os }}-${{ matrix.userarch }}
-          path: |
-            build/ci/reports/
-            apps/student/frontend/test-results/
-            apps/proctor/frontend/test-results/
+          path: build/ci/reports/
           if-no-files-found: warn
       - name: Summarize
         if: always()
         run: |
           echo '${{ matrix.os }} / ${{ matrix.userarch }}: ${{ job.status }}' >> "$GITHUB_STEP_SUMMARY"
+  # GitHub has few macOS arm64 machines, and a job that gets none fails after a long wait. So a pull request runs the macOS jobs only when
+  # it touches what is particular to macOS (scripts/ci/macos_needed.py says what that is). main and the release tags always run them.
+  macos-needed:
+    name: Is macOS needed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ steps.rule.outputs.macos }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2 # a pull request's merge commit and its parents
+      - id: rule
+        run: python3 scripts/ci/macos_needed.py --event '${{ github.event_name }}' >> "$GITHUB_OUTPUT"
+  macos:
+    name: darwin ${{ matrix.userarch }}
+    needs: macos-needed
+    if: needs.macos-needed.outputs.macos == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: macos-15-intel, os: darwin, arch: amd64, userarch: x64, setup_arch: x64}
+          - {runner: macos-15, os: darwin, arch: arm64, userarch: arm64, setup_arch: arm64}
+    defaults:
+      run:
+        shell: bash
+    steps: *native-steps
+  # The pages of both applications in Chromium, over a fake of their Go side (tests/fake-api.js), so with no Go and no desktop libraries.
+  browser:
+    name: Browser tests ${{ matrix.app }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [student, proctor]
+    defaults:
+      run:
+        working-directory: apps/${{ matrix.app }}/frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22.22.3'
+          cache: npm
+          cache-dependency-path: apps/${{ matrix.app }}/frontend/package-lock.json
+      - name: Install pinned npm
+        run: npm install --global npm@11.17.0
+      - name: Install the dependencies and Chromium
+        run: |
+          # Without Microsoft's repository, as for the desktop dependencies above: Playwright runs apt-get update.
+          { grep -rlF packages.microsoft.com /etc/apt/sources.list.d || true; } | xargs -r sudo rm -f
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Browser tests
+        run: npm run test:ui
+      - name: Upload what the failed tests left
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-logs-browser-${{ matrix.app }}
+          path: apps/${{ matrix.app }}/frontend/test-results/
+          if-no-files-found: ignore
   macos-universal:
     name: macOS universal packaging
-    needs: native
-    if: ${{ always() && !cancelled() }}
+    needs: macos
+    if: ${{ !cancelled() && needs.macos.result != 'skipped' }}
     # Merging, signing and zipping the slices runs no arm64 code (universal-smoke does that, on both architectures), so this job uses
     # the Intel image. GitHub's macOS arm64 runners are often short of capacity, and a job waiting for one fails after a long queue
     # with "The job was not acquired by Runner of type hosted", and the run ends without its universal packages.
@@ -328,7 +383,7 @@ jobs:
         run: scripts/ci/test_image_build.sh
   release:
     name: Publish GitHub Release
-    needs: [native, macos-universal, universal-smoke, installer, images]
+    needs: [native, macos, browser, macos-universal, universal-smoke, installer, images]
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 15

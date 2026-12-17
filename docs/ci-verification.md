@@ -28,6 +28,19 @@ CI-only bundle identifiers `org.cbeportal.ci.student` and `org.cbeportal.ci.proc
 signed. Those identifiers are placeholders, not production identifiers; changing them affects macOS permission
 grants. The workflow needs no repository secrets.
 
+## When the macOS jobs run
+
+GitHub has few macOS ARM64 machines, and a job that gets none fails after a long wait ("The job was not acquired by Runner of type
+hosted"). From 2 November to 17 December 2026, 30 of 231 runs (13%) lost a job that way. So:
+
+- **`main` and the release tags run everything**, so a problem particular to macOS is seen after the merge and before a release.
+- **A pull request runs macOS only when it changes** the pipeline (`.github/workflows/`, `scripts/ci/`), a `go.mod`, or code that names `darwin`.
+  `scripts/ci/macos_needed.py` decides it, and the log of the job *Is macOS needed* says which file asked for it. In other pull requests the macOS
+  jobs are shown as skipped.
+- A macOS job that got no machine is run again with `gh run rerun <run> --failed`. Nothing else has to be repeated.
+
+A manual run of the workflow publishes a release: it is not a way to try macOS.
+
 ## Test coverage
 
 - `go vet` and `go test` in all seven modules; the race detector everywhere except Windows ARM64, which has no
@@ -41,8 +54,8 @@ grants. The workflow needs no repository secrets.
   `scripts/ci/test_image_build.sh` checks an image, installs it as root in another account's storage and looks into it.
 - Windows private-input policy: a restricted temporary directory, plus checks that a private file is accepted and a
   file readable by `Everyone` is refused.
-- Frontend unit suites per platform; both Playwright suites with Chromium on Linux x64 (73 student and 125 proctor
-  tests).
+- Frontend unit suites per platform. Both Playwright suites with Chromium on Linux x64, each in a job of its own (*Browser tests*): they run
+  over a fake of the Go side, so these jobs need neither Go nor the desktop libraries.
 - Archive validation as described above, so a missing file, an unexpected architecture or a lost executable mode
   fails the job instead of producing a green result.
 
