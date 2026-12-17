@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"exam-platform/shared/calc"
+	"exam-platform/shared/gradeoutput"
 )
 
 // ErrNotFound is returned for an exam or a session that is not a workspace one.
@@ -372,27 +373,11 @@ const (
 	FailInterrupted = "interrupted"
 )
 
-// GradingResult is what a done run said of one TODO. Known is false for a key of the output that is not a TODO of the exam.
-type GradingResult struct {
-	TodoID string
-	Known  bool
-	Passed bool
-	Points float64
-	Log    string
-	// Details are the blocks the student reads, as grade wrote them. nil when it wrote none: the report is then made from the log. An empty
-	// list is grade saying that there is nothing to add.
-	Details []GradingDetail
-	// DetailsProblem says why the details that grade wrote were left out.
-	DetailsProblem string
-}
-
-// GradingDetail is a block of the evaluation report: "text", "code", "output" or "note".
-type GradingDetail struct {
-	Kind string `json:"kind"`
-	Text string `json:"text"`
-	Lang string `json:"lang,omitempty"` // only of "code"; empty when grade did not say
-	Tone string `json:"tone,omitempty"` // only of "note": "info", "warning" or "error"
-}
+// GradingResult is what a done run said of one TODO, and GradingDetail a block of what the student reads of it.
+type (
+	GradingResult = gradeoutput.Result
+	GradingDetail = gradeoutput.Detail
+)
 
 // GradingRecord is a row of the grading list. Points and Max are set when the run is done: the points of the TODOs it graded, and the
 // points the TODOs are worth together (nil when they have none). Results are only set when the record is read with them.

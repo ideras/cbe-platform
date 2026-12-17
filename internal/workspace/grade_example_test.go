@@ -89,6 +89,9 @@ func TestTheExampleGradeScoresAKnownGoodAndAKnownBadSubmission(t *testing.T) {
 			if result.Passed != test.passed[result.TodoID] || result.Points != test.points[result.TodoID] || !result.Known || result.Log == "" {
 				t.Errorf("%s: %+v", test.name, result)
 			}
+			if result.DetailsProblem != "" || len(result.Details) == 0 {
+				t.Errorf("%s: the student reads nothing of %s: %q", test.name, result.TodoID, result.DetailsProblem)
+			}
 		}
 		// Standard output is the JSON alone, and says nothing of the hidden cases.
 		if strings.Contains(stdout, "hidden") || strings.Contains(stdout, "HIDDEN") || strings.Contains(stdout, "FAILED:") {
@@ -117,6 +120,41 @@ func TestTheExampleGradeAnswersForSubmissionsThatDoNotCompileOrCrash(t *testing.
 	results, _, _, err = workspace.ParseGrade(stdout, exampleTodos)
 	if err != nil || results[0].Passed || !strings.Contains(stderr, "crashed or did not end") {
 		t.Errorf("a crash: %v %+v\n%s", err, results, stderr)
+	}
+}
+
+// The details say what happened and where to look, in the student's own files: a shell script can write them too.
+func TestTheExampleGradeTellsTheStudentWhereToLook(t *testing.T) {
+	good := readText(t, filepath.Join(example, "lab-listas-submissions/good/src/list.cpp"))
+	front := func(body string) string { return strings.Replace(good, "head_ = new Node{value, head_};", body, 1) }
+	for _, test := range []struct {
+		name string
+		file string
+		text string
+		want [3]string // what the details of each TODO have
+	}{
+		{"an error, with characters JSON escapes", "src/list.cpp", front("\tint \"x\" = valor; // ñ \\ "), [3]string{"src/list.cpp:12:", "shown with `push_front`", "compiles by itself, but not together"}},
+		{"a function that is not there", "src/list.cpp", strings.Replace(good, "List::insert_sorted(int value)", "List::insert_sorted(long value)", 1), [3]string{"src/list.cpp:", "shown with", ""}},
+		{"a crash", "src/list.cpp", front("*(volatile int*)0 = 1;"), [3]string{"crashed or did not end in the tests of `push_front`", "All the 5 tests passed.", "one of them fails"}},
+		{"something printed by the student's code", "src/list.cpp", "#include <iostream>\n" + front("std::cout << 7; head_ = new Node{value, head_};"), [3]string{"All the 4 tests passed.", "All the 5 tests passed.", "and passes"}},
+		{"a test of the student's that fails", "tests/mine.cpp", "#include \"list.hpp\"\n#include <cstdio>\nint main() { List l; l.push_front(1);\nl.push_front(2);\nl.insert_sorted(3); std::puts(\"case \\\"2\\\"\\tfails\"); return 1; }\n",
+			[3]string{"All the 4 tests passed.", "All the 5 tests passed.", "[output]\ncase \"2\" fails\n"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			stdout, stderr, err := runGrade(t, "good", map[string]string{test.file: test.text})
+			if err != nil {
+				t.Fatalf("%v\n%s", err, stderr)
+			}
+			results, _, _, err := workspace.ParseGrade(stdout, exampleTodos)
+			if err != nil || len(results) != 3 {
+				t.Fatalf("%v\n%s", err, stdout)
+			}
+			for i, result := range results {
+				if got := shown(result); result.DetailsProblem != "" || !strings.Contains(got, test.want[i]) || strings.Contains(got, "driver") || strings.Contains(got, "grading") {
+					t.Errorf("%s: %q\n%s", result.TodoID, result.DetailsProblem, got)
+				}
+			}
+		})
 	}
 }
 

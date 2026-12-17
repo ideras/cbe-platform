@@ -19,7 +19,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-GO_MODULES = (".", "shared/calc", "shared/clientwire", "shared/containerfile", "shared/examdoc", "shared/examimage", "apps/student", "apps/proctor")
+GO_MODULES = (".", "shared/calc", "shared/clientwire", "shared/containerfile", "shared/examdoc", "shared/examimage", "shared/gradeoutput", "apps/student", "apps/proctor")
 FRONTENDS = ("apps/proctor/frontend", "apps/student/frontend")
 # The tools, pinned. The Go tools must be built with a Go at least as new as the one that runs them (an older build cannot read
 # the standard library), so they are built here with `go install`, not downloaded.

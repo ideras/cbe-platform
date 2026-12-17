@@ -1,5 +1,5 @@
 // The hidden driver of lab-listas (HIDDEN-CASES-MARKER-4f1c9a: it never reaches a student). It runs the cases of one operation against the
-// student's List and prints "passed total" on standard output; what each case did goes to standard error.
+// student's List and prints "passed total" as the last line of standard output; what each case did goes to standard error.
 // Usage: driver OPERATION CASES-FILE
 #include <fstream>
 #include <iostream>
@@ -50,6 +50,6 @@ int main(int argc, char** argv) {
             std::cerr << "FAILED: " << line << '\n';
         }
     }
-    std::cout << passed << ' ' << total << '\n';
+    std::cout << '\n' << passed << ' ' << total << '\n';
     return 0;
 }

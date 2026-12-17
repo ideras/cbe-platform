@@ -42,3 +42,5 @@ replace exam-platform/shared/examdoc => ../../shared/examdoc
 replace exam-platform/shared/containerfile => ../../shared/containerfile
 
 replace exam-platform/shared/examimage => ../../shared/examimage
+
+replace exam-platform/shared/gradeoutput => ../../shared/gradeoutput

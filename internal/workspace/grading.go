@@ -2,19 +2,16 @@ package workspace
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"exam-platform/internal/runner"
+	"exam-platform/shared/gradeoutput"
 )
 
 // Grading (workspace plan, Phase 6). A proctor asks for one student or the whole class to be graded; each submission becomes a run of
@@ -32,13 +29,6 @@ var ErrNoSubmission = errors.New("workspace: the student has no submission")
 const (
 	// DefaultGradeTimeout is the plan's timeout of a grading run (Appendix A); an exam may set its own (grade_timeout).
 	DefaultGradeTimeout = 5 * time.Minute
-	// maxResultLog is the most of a TODO's log that is kept.
-	maxResultLog = 8 << 10
-	// maxResultDetails is how many blocks of details a TODO may have, maxDetailsText the bytes of their text together, and maxDetailLang
-	// those of the name of a language. Details past them are left out, not cut: a cut block would say something else.
-	maxResultDetails = 50
-	maxDetailsText   = 16 << 10
-	maxDetailLang    = 32
 	// maxGradingQueue is how many runs may wait for a worker; more than a whole school's exams at once.
 	maxGradingQueue = 10000
 )
@@ -385,170 +375,14 @@ func (g *Grader) finishFailed(ctx context.Context, record GradingRecord, failure
 	g.log.Warn("workspace: a grading failed", "grading", record.ID, "session", record.SessionID, "failure", failure, "why", text)
 }
 
-// ParseGrade reads what grade printed (plan, 5.3): one JSON object whose keys are TODO IDs and whose values are
-// {"passed": true|false, "points": number, "log": text, "details": blocks}. It says what is wrong with anything else, in words a teacher can act on:
-// nothing but the JSON may be on standard output (noise belongs on standard error), "passed" is required, and points are numbers
-// that are not negative. A TODO's points are capped at what it is worth. A key that is not a TODO of the exam is kept and said so
-// (Known false) and does not count; a TODO the output does not mention has no result. It returns the results, the points of the TODOs
-// graded, and the points the TODOs are worth together (nil when none has points).
+// ParseGrade reads what grade printed against the exam's TODO items (gradeoutput.Parse): the results, the points of the TODOs graded, and the
+// points the TODOs are worth together, nil when none has points.
 func ParseGrade(output string, todos []Todo) ([]GradingResult, float64, *float64, error) {
-	raw, err := decodeGrade(output)
-	if err != nil {
-		return nil, 0, nil, err
-	}
-	byID := map[string]Todo{}
-	var max float64
-	anyPoints := false
+	items := make([]gradeoutput.Todo, 0, len(todos))
 	for _, todo := range todos {
-		byID[todo.ID] = todo
-		if todo.Points != nil {
-			max += *todo.Points
-			anyPoints = true
-		}
+		items = append(items, gradeoutput.Todo{ID: todo.ID, Points: todo.Points})
 	}
-	ids := make([]string, 0, len(raw))
-	for id := range raw {
-		ids = append(ids, id)
-	}
-	sortStrings(ids)
-	var results []GradingResult
-	var points float64
-	for _, id := range ids {
-		todo, known := byID[id]
-		result, err := gradeResult(id, raw[id], todo, known)
-		if err != nil {
-			return nil, 0, nil, err
-		}
-		if known {
-			points += result.Points
-		}
-		results = append(results, result)
-	}
-	if !anyPoints {
-		return results, points, nil, nil
-	}
-	return results, points, &max, nil
-}
-
-// decodeGrade reads what grade printed as one JSON object and nothing else, keyed by what it graded.
-func decodeGrade(output string) (map[string]json.RawMessage, error) {
-	trimmed := strings.TrimSpace(output)
-	if trimmed == "" {
-		return nil, errors.New("grade printed nothing on standard output; it must print one JSON object")
-	}
-	decoder := json.NewDecoder(strings.NewReader(trimmed))
-	var raw map[string]json.RawMessage
-	if err := decoder.Decode(&raw); err != nil {
-		return nil, fmt.Errorf("what grade printed is not one JSON object: %v (anything else on standard output, such as the output of make, spoils it: print that to standard error)", err)
-	}
-	if decoder.More() {
-		return nil, errors.New("grade printed something after its JSON object; nothing else may be on standard output")
-	}
-	return raw, nil
-}
-
-// gradeResult reads the result grade printed for id: todo is the exam's TODO item of that ID, when known says there is one.
-// A passed TODO with no points gets what it is worth, and points past that are cut to it, with a line in the log that says so.
-func gradeResult(id string, raw json.RawMessage, todo Todo, known bool) (GradingResult, error) {
-	var item struct {
-		Passed  *bool           `json:"passed"`
-		Points  *float64        `json:"points"`
-		Log     *string         `json:"log"`
-		Details json.RawMessage `json:"details"`
-	}
-	if err := json.Unmarshal(raw, &item); err != nil || item.Passed == nil {
-		return GradingResult{}, fmt.Errorf("the result of %q is not {\"passed\": true or false, \"points\": a number, \"log\": text}", truncate(id, 40))
-	}
-	result := GradingResult{TodoID: id, Known: known, Passed: *item.Passed}
-	switch {
-	case item.Points != nil:
-		if math.IsNaN(*item.Points) || math.IsInf(*item.Points, 0) || *item.Points < 0 {
-			return GradingResult{}, fmt.Errorf("the points of %q are not a number that is zero or more", truncate(id, 40))
-		}
-		result.Points = *item.Points
-	case result.Passed && known && todo.Points != nil:
-		result.Points = *todo.Points
-	}
-	if item.Log != nil {
-		result.Log = *item.Log
-	}
-	if known && todo.Points != nil && result.Points > *todo.Points {
-		result.Log = strings.TrimRight(result.Log, "\n") + fmt.Sprintf("\n(the points were %g; this TODO is worth %g, so %g are counted)", result.Points, *todo.Points, *todo.Points)
-		result.Points = *todo.Points
-	}
-	result.Log = cutLog(result.Log)
-	result.Details, result.DetailsProblem = gradeDetails(item.Details)
-	return result, nil
-}
-
-// gradeDetails reads the blocks grade wrote for the student. They only decide how a report looks, so a mistake in them does not fail the
-// run: they are left out, and the problem says why.
-func gradeDetails(raw json.RawMessage) (details []GradingDetail, problem string) {
-	if len(raw) == 0 || string(raw) == "null" {
-		return nil, ""
-	}
-	var blocks []GradingDetail
-	if err := json.Unmarshal(raw, &blocks); err != nil {
-		return nil, `"details" is not a list of blocks such as {"kind": "output", "text": "…"}`
-	}
-	if len(blocks) > maxResultDetails {
-		return nil, fmt.Sprintf(`"details" has %d blocks; it may have %d`, len(blocks), maxResultDetails)
-	}
-	size := 0
-	for i := range blocks {
-		if problem := blocks[i].check(); problem != "" {
-			return nil, fmt.Sprintf(`block %d of "details" %s`, i+1, problem)
-		}
-		size += len(blocks[i].Text)
-	}
-	if size > maxDetailsText {
-		return nil, fmt.Sprintf(`the text of "details" is %d bytes; it may be %d`, size, maxDetailsText)
-	}
-	return blocks, ""
-}
-
-// check says what is wrong with a block, or drops what its kind does not have.
-func (d *GradingDetail) check() string {
-	if strings.TrimSpace(d.Text) == "" {
-		return `has no "text"`
-	}
-	switch d.Kind {
-	case "text", "output":
-		d.Lang, d.Tone = "", ""
-	case "code":
-		if len(d.Lang) > maxDetailLang {
-			return fmt.Sprintf(`has a "lang" of more than %d bytes`, maxDetailLang)
-		}
-		d.Tone = ""
-	case "note":
-		if d.Tone != "info" && d.Tone != "warning" && d.Tone != "error" {
-			return fmt.Sprintf(`is a note with the "tone" %q; it is info, warning or error`, truncate(d.Tone, 40))
-		}
-		d.Lang = ""
-	default:
-		return fmt.Sprintf(`has the "kind" %q; it is text, code, output or note`, truncate(d.Kind, 40))
-	}
-	return ""
-}
-
-// cutLog keeps the first maxResultLog bytes of a TODO's log, whole characters, and says it cut.
-func cutLog(log string) string {
-	if len(log) <= maxResultLog {
-		return log
-	}
-	cut := log[:maxResultLog]
-	for !utf8.ValidString(cut) && len(cut) > 0 {
-		cut = cut[:len(cut)-1]
-	}
-	return cut + "\n… (the log was cut here)"
-}
-
-func sortStrings(s []string) {
-	for i := 1; i < len(s); i++ {
-		for j := i; j > 0 && s[j] < s[j-1]; j-- {
-			s[j], s[j-1] = s[j-1], s[j]
-		}
-	}
+	return gradeoutput.Parse(output, items)
 }
 
 // Confirm makes a finished grading the student's grade, as the proctor says it stands: any other confirmation of the same student is

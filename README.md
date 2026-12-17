@@ -58,6 +58,7 @@ shared/calc/         Calculator engine
 shared/clientwire/   Shared desktop HTTP transport and wire contracts
 shared/examdoc/      Markdown exam compiler and examc command
 shared/examimage/    Checks and writes the pictures embedded in exams
+shared/gradeoutput/  Reads what the grade program of a workspace exam prints (the server and examc share it)
 shared/containerfile/ Reads and checks the Containerfile of a workspace exam's image/ folder (the compiler, the server and the runner share it)
 shared/exam/         Shared exam rendering helpers
 shared/theme/        Shared styles and Svelte components
@@ -175,7 +176,7 @@ make test
 make vet
 ```
 
-These targets cover the server, `shared/clientwire`, `shared/containerfile`, `shared/examdoc` and `shared/examimage`. Desktop modules and the calculator module have separate checks:
+These targets cover the server, `shared/clientwire`, `shared/containerfile`, `shared/examdoc`, `shared/examimage` and `shared/gradeoutput`. Desktop modules and the calculator module have separate checks:
 
 ```sh
 make desktop-test
