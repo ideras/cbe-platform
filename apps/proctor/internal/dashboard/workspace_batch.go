@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -413,6 +414,9 @@ func (s *Service) exportWorkspaceReport(ctx context.Context, base, token string,
 	}
 	var data []byte
 	if kind == "reports-json" {
+		if run, err = s.batchRunErrors(ctx, base, token, run); err != nil {
+			return err
+		}
 		data, err = renderStudentEvaluationJSON(exam, student.Student, gradings, run, ticked)
 		if err != nil {
 			return err
@@ -506,6 +510,22 @@ func (s *Service) batchReportGrading(ctx context.Context, base, token, session s
 		return out, Grading{}, errBatchNotGraded
 	}
 	return out, selected, nil
+}
+
+// batchRunErrors completes a run with its standard error, which a student's list of runs does not have. It asks only when the report shows it.
+func (s *Service) batchRunErrors(ctx context.Context, base, token string, run Grading) (Grading, error) {
+	if !needsRunErrors(run) {
+		return run, nil
+	}
+	var full Grading
+	if err := getJSON(ctx, s.client, base, token, http.MethodGet, "/admin/workspace/grading/"+strconv.FormatInt(run.ID, 10), nil, &full); err != nil {
+		return run, batchContextError(ctx, fmt.Errorf("Could not read what the grading run printed: %w", err))
+	}
+	if full.ID != run.ID || !validGrading(full) {
+		return run, errors.New("Invalid grading response.")
+	}
+	run.Stderr, run.StderrTruncated = full.Stderr, full.StderrTruncated
+	return run, nil
 }
 
 // Read the same last recorded submission as Student Review, using the batch's captured connection, not a new link lookup.

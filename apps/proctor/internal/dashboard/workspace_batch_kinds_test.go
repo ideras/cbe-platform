@@ -109,3 +109,52 @@ func TestWorkspaceBatchJSONReportsNameTheExamFromTheList(t *testing.T) {
 	}
 	batchCheckAbsent(t, dir, "One_Student-report.md")
 }
+
+// The errors of a run are asked for only when a TODO did not pass, and a report is not written without them when they cannot be read.
+func TestWorkspaceBatchJSONReportsAskForTheErrorsOfTheRun(t *testing.T) {
+	dir := t.TempDir()
+	r := batchTestRoster("All Passed", "One Failed", "No Answer", "Other Run")
+	s, _ := batchTestService(t, func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/admin/sessions" {
+			reply(w, r)
+			return
+		}
+		for i, session := range r.Sessions {
+			run := Grading{ID: int64(10 + i), SubmissionID: 1, State: "done", Results: []GradingResult{{TodoID: "parse", Known: true, Passed: i == 0}}}
+			if batchTestReportMetadata(w, req, session, []WorkspaceSubmission{{ID: 1}}, []Grading{run}) {
+				return
+			}
+		}
+		switch req.URL.Path {
+		case "/admin/workspace/grading/11":
+			reply(w, Grading{ID: 11, SubmissionID: 1, State: "done", Stdout: "{}", Stderr: "parse.cpp:3:1: error: it does not compile\n"})
+		case "/admin/workspace/grading/12":
+			w.WriteHeader(http.StatusInternalServerError)
+		case "/admin/workspace/grading/13":
+			reply(w, Grading{ID: 11, SubmissionID: 1, State: "done", Stderr: "of another student"})
+		default:
+			t.Errorf("unexpected request %s", req.URL)
+			http.NotFound(w, req)
+		}
+	}, func(FolderDialog) (string, error) { return dir, nil })
+	out, err := s.DownloadWorkspaceBatch(examID, s.view.Server, "reports-json", false)
+	if err != nil || out.Written != 2 || out.Failed != 2 || out.Skipped != 1 {
+		t.Fatalf("result = %+v, %v", out, err)
+	}
+	for name, want := range map[string]int{"All_Passed-report.json": 0, "One_Failed-report.json": 2} {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var report evaluationReport
+		if err := json.Unmarshal(data, &report); err != nil {
+			t.Fatal(err)
+		}
+		details := report.Sections[0].Exercises[0].Details
+		if len(details) != want || want > 0 && details[1].Text != "parse.cpp:3:1: error: it does not compile" {
+			t.Errorf("%s: details = %+v", name, details)
+		}
+	}
+	batchCheckAbsent(t, dir, "No_Answer-report.json")
+	batchCheckAbsent(t, dir, "Other_Run-report.json")
+}
