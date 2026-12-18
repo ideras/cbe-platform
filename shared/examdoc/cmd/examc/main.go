@@ -7,6 +7,10 @@
 //	examc lab/                       check a workspace package: a folder that holds workspace.md (or the path of workspace.md)
 //	examc -json lab/                 print the compiled workspace document (it holds the hashes of the bundles, not the bundles)
 //	examc -bundles out/ lab/         also write the bundles (starter.tar, grading.tar, image.tar) to out/
+//	examc -grade files/ lab/         run the package's grade on the starter with the files of a folder on top, and print the results
+//
+// -grade runs grade, and the code in the folder, on this computer and not in a container. It is for a teacher's own solution and mistakes,
+// never for the files of a student.
 //
 // The pictures of an exam (![alt](figure.svg)) are read from the folder of the exam file, so examc finds them from any working
 // directory. -json prints them embedded in the exam's HTML, as the proctor application imports them.
@@ -35,15 +39,20 @@ func main() {
 	asJSON := flag.Bool("json", false, "print the compiled exam document instead of a summary")
 	fill := flag.String("fill", "", "print the exam with the answers of this JSON file (slot ID to answer) filled in")
 	bundles := flag.String("bundles", "", "for a workspace package: write its starter, grading and image bundles (tar files) to this folder")
+	grade := flag.String("grade", "", "for a workspace package: run its grade on the starter with the files of this folder on top, as a student would submit them, and print the results.\nIt runs them on this computer, not in a container: use it with your own files, never with a student's")
 	flag.Usage = func() {
 		fmt.Fprintln(flag.CommandLine.Output(), "usage: examc [-json | -fill answers.json] exam.md")
 		fmt.Fprintln(flag.CommandLine.Output(), "       examc [-json] [-bundles folder] package-folder")
+		fmt.Fprintln(flag.CommandLine.Output(), "       examc -grade folder package-folder")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	if flag.NArg() != 1 || *asJSON && *fill != "" {
+	if flag.NArg() != 1 || *asJSON && *fill != "" || *grade != "" && (*asJSON || *fill != "" || *bundles != "") {
 		flag.Usage()
 		os.Exit(2)
+	}
+	if *grade != "" {
+		os.Exit(runGrade(flag.Arg(0), *grade))
 	}
 	os.Exit(runWith(flag.Arg(0), *asJSON, *fill, *bundles))
 }

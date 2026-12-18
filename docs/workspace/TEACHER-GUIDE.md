@@ -120,7 +120,8 @@ if build.returncode:
     return {"passed": False, "points": 0, "log": "No compiló.", "details": [{"kind": "output", "text": errors}]}
 ```
 
-**Try your `grade` on your own solution and on a bad submission before the exam**, the way the platform will run it: import the exam in a test
+**Try your `grade` on your own solution and on your own mistakes while you write it:** `build/examc -grade my-solution/ lab-listas/` prints the points and what the student would read
+([how](../workspace-format.md#trying-grade-before-the-exam)). It runs on your computer, so never give it a student's files. **Before the exam, try it the way the platform will run it:** import the exam in a test
 class, submit as a student, grade ([The day before](#the-day-before)).
 
 ## The image of an exam

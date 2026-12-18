@@ -215,6 +215,9 @@ Points say how much; `details` should say **what happened and where to look**. L
 
 Do not give the solution, the source of a hidden test, or what is in `grading/`. Write in the language of the exam.
 
+**The image must have Python** for the two helpers below. The course image `cbe/cpp20` does not: give the exam an `image/Containerfile` that starts `FROM cbe/cpp20` and installs `python3` ([images.md](workspace/images.md)), or write `grade` in shell and print the same blocks, as
+[`lab-listas`](../testdata/workspace/lab-listas/grading/grade) does.
+
 **Python.** `details(checks)` of [`details.py`](../testdata/workspace/lab-pila/grading/details.py) does most of this table from what each check printed.
 
 **C and C++.** g++ can give its errors as data (GCC 9 or later), so nothing has to be read out of its text. Beside `details.py` in `grading/`:
@@ -258,26 +261,41 @@ if build.returncode:
 
 ### Trying `grade` before the exam
 
-`grade` starts in `/work`, with `HOME=/work` and `CBE_GRADING=1`. If it takes the folder of the submission from a variable, as `lab-listas` and `lab-pila` do (`WORK`, `/work` when it is not set), it can be tried on any computer with the
-tools of the exam:
+`examc` runs `grade` on your computer, and prints what the server would read of it: the points and the log of each TODO, the blocks the student reads, and what is wrong with them.
 
 ```bash
-cp -r lab/project /tmp/try                                   # the starter; then put a solution, or a mistake, in it
-WORK=/tmp/try lab/grading/grade > /tmp/out.json; echo "exit $?"
-python3 -m json.tool --no-ensure-ascii /tmp/out.json         # fails when standard output is not the JSON alone
+build/examc -grade tries/solution lab/
 ```
 
-Try **at least these six** submissions. Each must end with exit 0 and the points you expect, and its `details` must be something you would hand to a student:
+The folder holds **only the files that a student would have changed**, with their paths (`tries/solution/src/list.cpp`). They are put on top of the starter, and `grade` gets the files that `submit` and `ignore` let through, as on the server:
+the first line names the files left out, so a `Makefile` that is missing from `submit` is seen here. Keep the tries **outside** the package. For `lab-listas`, with a `push_front` that writes through a null pointer, it prints:
+
+```text
+the starter with the files of tries/crash: submitted 6
+t1: not passed, 0 of 10 points
+  log          0/4 tests passed
+  note error   The program crashed or did not end in the tests of `push_front`.
+  text         Look for a null pointer that is followed, and for a loop that never reaches the end of the list.
+...
+total: 15 of 40 points in 0.9 s
+```
+
+It exits with 0 when the server would take the run whole, and with 1 when the run would fail, when details would be left out, and when a TODO has no result.
+
+Try **at least these six**. Each must give the points you expect, and `details` that you would hand to a student:
 
 1. your solution (all the points);
-2. the starter as it is;
+2. the starter as it is (`build/examc -grade lab/project lab/`);
 3. one file that does not compile, or that Python cannot read (the other TODOs keep their points);
 4. a wrong answer in one test;
 5. a program that crashes;
 6. a program that never ends.
 
-The computer you try it on is not the exam's image: the compiler and Python may be other versions. Try it once more on the server, in a test class, before the exam. The Grading tab shows the log, and says when details were left out;
-to read the details themselves, download the evaluation reports as JSON.
+- **`-grade` runs the code on your computer, not in a container.** Use it with your own solution and mistakes, **never with the files of a student**: those are graded by the server.
+- `grade` starts in the folder of the submission, with `HOME` and `WORK` set to it, `CBE_GRADING=1`, and `grading/` beside it. On the server those folders are `/work` and `/grading`, and `WORK` is not set. A `grade` that writes `/work` or `/grading` by hand
+  works only on the server: take the first from `WORK`, or from the folder it starts in, and the second from where `grade` is, as `lab-listas` and `lab-pila` do.
+- When `grade` ends, reaches its time or is stopped with Ctrl+C, so do the programs it started (on macOS, a program under GNU `timeout` ends at its own time).
+- It needs Linux or macOS and the tools of the exam. They may be other versions than the image's, so try it once more on the server, in a test class, before the exam.
 
 ### Bundles
 
@@ -307,7 +325,7 @@ The bytes themselves travel next to the document when an exam is imported. `exam
 4. Write `workspace.md` last, with the front matter, a short instructions text and the TODO list.
 5. Run `build/examc lab/`. Fix every problem it lists; each names its line or its path. Run it again until it prints the summary.
 6. Check the bundles with `build/examc -bundles /tmp/lab-bundles lab/` and `tar -tvf /tmp/lab-bundles/starter.tar`: nothing a student must not have is in the starter, and `grade` is in the grading bundle.
-7. [Try `grade`](#trying-grade-before-the-exam) on the six submissions, and read the `details` of each as the student would.
+7. [Try `grade`](#trying-grade-before-the-exam) on the six submissions with `build/examc -grade`, and read the `details` of each as the student would.
 
 **Correcting the `grade` of an exam that was already taken:** change only `grading/`, and `grade_timeout` if it needs more time. Keep the ID and the points of every TODO item, or the server refuses the grader, and do not count on a tool that the
 exam's image does not have: the image is not replaced. Say in your delivery which results should change and which should not, so that the instructor can compare the grades. They use **Replace grader…** with the corrected package.
@@ -335,7 +353,7 @@ exam's image does not have: the image is not replaced. Say in your delivery whic
 
 ### Problems when `grade` runs
 
-`examc` does not run `grade`. These are shown in the proctor's Grading tab, after a student is graded:
+`examc -grade` says these before the exam, and the proctor's Grading tab after a student is graded:
 
 | Problem | Fix |
 |---------|-----|
@@ -352,15 +370,15 @@ exam's image does not have: the image is not replaced. Say in your delivery whic
 - [ ] `title` and `duration` are set, and so is the image: a course image the server has (`image:`), or an `image/Containerfile` with a base of its own (no `image:`).
 - [ ] Every TODO item has an ID the grading script uses, and its points add up.
 - [ ] `project/` holds what every student should start with and nothing else: no solution, no build output.
-- [ ] `grading/grade` runs on the course image (or on the exam's own image) and prints the JSON above.
-- [ ] `grade` was tried on the solution, the starter, a file that does not compile, a wrong answer, a crash and a program that never ends.
+- [ ] `grading/grade` runs on the course image (or on the exam's own image), which has the interpreter its first line names, and prints the JSON above.
+- [ ] `build/examc -grade` was run on the solution, the starter, a file that does not compile, a wrong answer, a crash and a program that never ends.
 - [ ] Every result has `details` that say what happened and where to look, with nothing of `grading/` and no solution in them.
 - [ ] If the package has `image/`: `build/examc lab/` says its warnings (a package installed without a version), and the image has been built before publishing.
 - [ ] No PIN, solution or rubric in `workspace.md`.
 
 ## Complete example
 
-[`testdata/workspace/lab-listas/`](../testdata/workspace/lab-listas) is the package of the front-matter example above, with a starter project that builds (its sample test fails until the first TODO item is done) and a grading folder. `build/examc testdata/workspace/lab-listas` prints:
+[`testdata/workspace/lab-listas/`](../testdata/workspace/lab-listas) is the package of the front-matter example above, with a starter project that builds (its sample test fails until the first TODO item is done) and a grading folder whose `grade` writes its `details` in shell. `build/examc testdata/workspace/lab-listas` prints:
 
 ```text
 Laboratorio 2 – Listas enlazadas
@@ -372,7 +390,7 @@ Laboratorio 2 – Listas enlazadas
   t3   Add tests/mine.cpp with at least three cases of your own [15 pts]
   total: 40 points
   starter bundle: 5 files, 2110 bytes, sha256:a8f8de68…
-  grading bundle: 3 files, 5129 bytes, sha256:37c718d1…
+  grading bundle: 3 files, 8045 bytes, sha256:e217501c…
 ```
 
 and `build/examc -json testdata/workspace/lab-listas` prints [`lab-listas.json`](../testdata/workspace/lab-listas.json).
@@ -398,6 +416,7 @@ build/examc lab/                      # check the package and print a summary
 build/examc lab/workspace.md          # the same, naming the file
 build/examc -json lab/                # print the compiled document
 build/examc -bundles out/ lab/        # also write out/starter.tar and out/grading.tar
+build/examc -grade tries/crash lab/   # run grade on the starter with these files on top, and print the results
 ```
 
 `examc` exits with 0 when the package compiles, 1 with the list of problems on the standard error when it does not, and 2 for a mistake in the command line.

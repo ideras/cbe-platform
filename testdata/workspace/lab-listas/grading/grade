@@ -1,6 +1,7 @@
 #!/bin/sh
 # Hidden tests of lab-listas. It builds the student's list.cpp with a hidden driver and prints one JSON object on standard output (the
 # plan's 5.3: the key is a TODO id). Standard output is for that alone; everything else goes to standard error, where the proctor can read it.
+# Each result has its log, for the proctor, and its details, for the student: what happened and where to look, and nothing of the cases.
 # The cases live in tests/hidden_cases.txt (HIDDEN-CASES-MARKER-4f1c9a: nothing of this folder may reach a student).
 here=$(cd "$(dirname "$0")" && pwd)
 work=${WORK:-/work}
@@ -21,42 +22,80 @@ else
   cat "$tmp/build.log" >&2
 fi
 
-# score OPERATION: "passed total" for the hidden cases of one operation; a program that crashes or does not end scores none.
+# The details of a TODO are blocks TEXT...: text and note make one of what they are given, output of what it reads (none of nothing).
+json() { tr '\t' ' ' | tr -d '\000-\010\013-\037' | sed 's/\\/\\\\/g; s/"/\\"/g' | awk '{ printf "%s%s", (NR > 1 ? "\\n" : ""), $0 }'; }
+text() { printf '{"kind": "text", "text": "%s"}' "$(echo "$1" | json)"; }
+note() { printf '{"kind": "note", "tone": "%s", "text": "%s"}' "$1" "$(echo "$2" | json)"; }
+output() {
+  printed=$(sed "s|$work/||g" | cut -c1-300 | awk 'NR <= 20 { print } NR == 21 { print "(the rest was cut)" }' | json)
+  [ -z "$printed" ] || printf '{"kind": "output", "text": "%s"}' "$printed"
+}
+blocks() {
+  separator=
+  for block; do
+    [ -z "$block" ] || { printf '%s%s' "$separator" "$block"; separator=', '; }
+  done
+}
+# errors FILE: what the compiler says of the student's file by itself, so that it can say nothing of the hidden driver.
+errors() { (cd "$work" && $cxx -fsyntax-only -fmax-errors=5 "$1" 2>&1) | output; }
+
+# feedback OPERATION PASSED TOTAL [crashed]: the details of the TODO of that operation.
+feedback() {
+  if [ "$built" = no ]; then
+    found=$(errors src/list.cpp)
+    [ -z "$found" ] || [ "$1" = push_front ] || found=$(text 'The errors are shown with `push_front`: both are in the same file.')
+    [ -n "$found" ] || found=$(text 'The file compiles by itself, but not with the tests: is every function of `include/list.hpp` there, with the same parameters?')
+    blocks "$(note error '`src/list.cpp` does not compile with the tests, so none of them ran.')" "$found"
+  elif [ "$4" = crashed ]; then
+    blocks "$(note error "The program crashed or did not end in the tests of \`$1\`.")" "$(text 'Look for a null pointer that is followed, and for a loop that never reaches the end of the list.')"
+  elif [ "$2" -eq "$3" ]; then
+    text "All the $3 tests passed."
+  else
+    blocks "$(text "$2 of $3 tests passed.")" "$(note info "Try \`$1\` yourself with an empty list, one value, repeated values, and values in any order.")"
+  fi
+}
+
+# score OPERATION: "passed total" for the hidden cases of one operation; a program that crashes or does not end scores none, and "crashed" follows.
 score() {
   total=$(cases "$1")
   passed=0
+  ended=
   if [ "$built" = yes ]; then
     got=$(timeout 10 "$tmp/driver" "$1" "$here/tests/hidden_cases.txt" 2>&1 >"$tmp/out" || true)
     [ -n "$got" ] && echo "$got" >&2
-    passed=$(awk 'NR == 1 { print $1 }' "$tmp/out" 2>/dev/null)
-    [ -n "$passed" ] || { passed=0; echo "$1: the program crashed or did not end" >&2; }
+    passed=$(awk 'END { if ($0 ~ /^[0-9]+ [0-9]+$/) print $1 }' "$tmp/out") # the last line: the student's code may print too
+    [ -n "$passed" ] || { passed=0; ended=crashed; echo "$1: the program crashed or did not end" >&2; }
   fi
-  echo "$passed $total"
+  echo "$passed $total $ended"
 }
 
-set -- $(score push_front); p1=$1; n1=$2
-set -- $(score insert_sorted); p2=$1; n2=$2
+set -- $(score push_front); p1=$1; n1=$2; details1=$(feedback push_front "$@")
+set -- $(score insert_sorted); p2=$1; n2=$2; details2=$(feedback insert_sorted "$@")
 log1="$p1/$n1 tests passed"; log2="$p2/$n2 tests passed"
 [ "$built" = yes ] || { log1="src/list.cpp does not compile"; log2="src/list.cpp does not compile"; }
 ok1=false; [ "$n1" -gt 0 ] && [ "$p1" -eq "$n1" ] && ok1=true
 ok2=false; [ "$n2" -gt 0 ] && [ "$p2" -eq "$n2" ] && ok2=true
 
 # t3: tests/mine.cpp is there, has at least three cases of the student's own, compiles with their list and passes.
-ok3=false; log3="tests/mine.cpp is not there"
+ok3=false; log3="tests/mine.cpp is not there"; printed3=
 if [ -f "$work/tests/mine.cpp" ]; then
   calls=$(grep -c -E 'push_front\(|insert_sorted\(' "$work/tests/mine.cpp")
   if [ "$calls" -lt 3 ]; then
     log3="tests/mine.cpp has $calls cases; at least 3 are needed"
   elif ! $cxx -o "$tmp/mine" "$work/tests/mine.cpp" "$work/src/list.cpp" 2>>"$tmp/build.log"; then
-    log3="tests/mine.cpp does not compile"
-  elif ! timeout 10 "$tmp/mine" >&2; then
-    log3="tests/mine.cpp has $calls cases and one of them fails"
+    log3="tests/mine.cpp does not compile"; printed3=$(errors tests/mine.cpp)
+    [ -n "$printed3" ] || printed3=$(text 'It compiles by itself, but not together with `src/list.cpp`.')
+  elif ! timeout 10 "$tmp/mine" >"$tmp/mine.out" 2>&1; then
+    log3="tests/mine.cpp has $calls cases and one of them fails"; printed3=$(output <"$tmp/mine.out")
+    [ -n "$printed3" ] || printed3=$(text 'It printed nothing: it found an error, it crashed or it did not end.')
   else
     ok3=true; log3="tests/mine.cpp has $calls cases and passes"
   fi
 fi
-pt3=0; [ "$ok3" = true ] && pt3=15
+[ ! -f "$tmp/mine.out" ] || cat "$tmp/mine.out" >&2
+pt3=0; tone3=warning; [ "$ok3" = true ] && pt3=15 && tone3=info
+details3=$(blocks "$(note "$tone3" "$log3")" "$printed3")
 
-printf '{"t1": {"passed": %s, "points": %s, "log": "%s"},\n' "$ok1" "$(points "$p1" "$n1" 10)" "$log1"
-printf ' "t2": {"passed": %s, "points": %s, "log": "%s"},\n' "$ok2" "$(points "$p2" "$n2" 15)" "$log2"
-printf ' "t3": {"passed": %s, "points": %s, "log": "%s"}}\n' "$ok3" "$pt3" "$log3"
+printf '{"t1": {"passed": %s, "points": %s, "log": "%s", "details": [%s]},\n' "$ok1" "$(points "$p1" "$n1" 10)" "$log1" "$details1"
+printf ' "t2": {"passed": %s, "points": %s, "log": "%s", "details": [%s]},\n' "$ok2" "$(points "$p2" "$n2" 15)" "$log2" "$details2"
+printf ' "t3": {"passed": %s, "points": %s, "log": "%s", "details": [%s]}}\n' "$ok3" "$pt3" "$log3" "$details3"

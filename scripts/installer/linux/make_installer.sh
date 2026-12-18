@@ -40,6 +40,9 @@ for program in cbe-portal-server cbe-runner cbe-quota-helperd cbe-portalctl cbe-
   install -m 0755 "$bin_dir/$program" "$stage/bin/$program"
 done
 install -m 0644 "$repo/docs/deployment-linux.md" "$stage/share/docs/deployment-linux.md"
+for doc in exam-format.md workspace-format.md; do
+  install -m 0644 "$repo/docs/$doc" "$stage/share/docs/$doc"
+done
 for doc in TEACHER-GUIDE.md RELEASE.md deployment.md; do
   install -m 0644 "$repo/docs/workspace/$doc" "$stage/share/docs/$doc"
 done

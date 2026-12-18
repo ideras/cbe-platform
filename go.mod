@@ -6,6 +6,7 @@ require (
 	exam-platform/shared/calc v0.0.0-00010101000000-000000000000
 	exam-platform/shared/containerfile v0.0.0-00010101000000-000000000000
 	exam-platform/shared/examimage v0.0.0-00010101000000-000000000000
+	exam-platform/shared/gradeoutput v0.0.0-00010101000000-000000000000
 	modernc.org/sqlite v1.60.1
 )
 
@@ -49,3 +50,5 @@ replace exam-platform/shared/calc => ./shared/calc
 replace exam-platform/shared/containerfile => ./shared/containerfile
 
 replace exam-platform/shared/examimage => ./shared/examimage
+
+replace exam-platform/shared/gradeoutput => ./shared/gradeoutput
